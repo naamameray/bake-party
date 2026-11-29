@@ -6817,7 +6817,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
     from fastapi.responses import Response
     from openpyxl import Workbook
     from openpyxl.styles import Font
-    wolt_skus, wolt_names = set(), set()
+    wolt_skus, wolt_names, wolt_items = set(), set(), []
     if file is not None and file.filename:
         data = await file.read(15 * 1024 * 1024 + 1)
         try:
@@ -6837,6 +6837,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
             raise HTTPException(status_code=400, detail="בקובץ אין עמודה name עם שמות המוצרים בוולט")
     elif _wolt_menu().get("state") == "ready" and "wolt_names" in _wolt_menu_job:
         wolt_skus, wolt_names = _wolt_menu_job["wolt_skus"], _wolt_menu_job["wolt_names"]
+        wolt_items = list((_wolt_menu_job.get("wolt_items") or {}).values())
     else:
         raise HTTPException(status_code=400, detail="צריך לדעת מה כבר יש בוולט: מריצים קודם \"בדיקת התפריט בוולט\", או מעלים קובץ ייצוא מוולט")
 
@@ -6844,11 +6845,57 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
     cur.execute("""SELECT p.id, p.name, p.price, p.stock_quantity, p.notes, p.barcode, p.weight_grams, p.units_per_package,
                           p.image_url, p.category_id, p.created_at FROM Products p ORDER BY p.id;""")
     products = cur.fetchall()
+    # Beyond the same SKU or the exact same name: the same barcode, or a very similar name, also means
+    # the product is probably on Wolt already (renamed, or created a second time on the site, e.g. from
+    # an invoice). Those go to a separate sheet to check, not to the list Wolt adds.
+    import difflib
+    wolt_gtins = {(w.get("gtin") or "").lstrip("0") for w in wolt_items if w.get("gtin")}
+    import re as _re
+    def simkey(n):
+        # quotes inside abbreviations (ק"ג, גר') are dropped, not turned into spaces
+        return _name_key(_re.sub(r"[\"'״׳`]", "", str(n or "")))
+    token_index = defaultdict(list)
+    for w in wolt_items:
+        key = simkey(w.get("name"))
+        for t in set(key.split()):
+            if len(t) > 1:
+                token_index[t].append((key, w))
+    def similar_on_wolt(name):
+        key = simkey(name); toks = {t for t in key.split() if len(t) > 1}
+        nums = set(_re.findall(r"\d+(?:\.\d+)?", key))
+        seen, best = set(), (0.0, None)
+        for t in toks:
+            for wkey, w in token_index.get(t, ()):
+                if id(w) in seen:
+                    continue
+                seen.add(id(w))
+                wt = {x for x in wkey.split() if len(x) > 1}
+                if nums and _re.findall(r"\d+(?:\.\d+)?", wkey) and set(_re.findall(r"\d+(?:\.\d+)?", wkey)) != nums:
+                    continue                       # different size / weight / count: a different product
+                overlap = len(toks & wt) / max(len(toks), len(wt), 1)
+                if overlap < 0.5:
+                    continue
+                score = 0.5 * overlap + 0.5 * difflib.SequenceMatcher(None, key, wkey).ratio()
+                if score > best[0]:
+                    best = (score, w)
+        return best if best[0] >= 0.78 else (0.0, None)
     chains = {}
-    rows = []
+    rows, maybe, no_category, by_barcode = [], [], 0, 0
     for pid, name, price, stock, notes, barcode, weight, units, image, cat_id, created in products:
         if pid in wolt_skus or _name_key(name) in wolt_names:
             continue                                   # already on Wolt
+        if not cat_id:
+            no_category += 1                           # not shown on the site either: not sent to Wolt
+            continue
+        if barcode and barcode.lstrip("0") in wolt_gtins:
+            by_barcode += 1
+            continue
+        score, w = similar_on_wolt(name)
+        if w is not None:
+            maybe.append({"id": pid, "name": name, "price": float(price), "wolt_name": w.get("name"),
+                          "wolt_price": w.get("price"), "wolt_sku": wolt_sku(w["pid"]) if w.get("pid") is not None else None,
+                          "score": round(score * 100)})
+            continue
         if cat_id not in chains:
             chain = [n for _, n in _category_chain(cur, cat_id)] if cat_id else []
             chains[cat_id] = (chain[-1] if chain else "", " > ".join(chain))
@@ -6857,7 +6904,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
                      "category": chains[cat_id][0], "category_path": chains[cat_id][1],
                      "created": created})
     cur.close(); conn.close()
-    if not rows:
+    if not rows and not maybe:
         raise HTTPException(status_code=400, detail="✓ אין מוצרים באתר שחסרים בוולט")
 
     zbuf = io.BytesIO()
@@ -6899,7 +6946,23 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
             ws.column_dimensions[col[0].column_letter].width = min(60, max(10, max(len(str(c.value or "")) for c in col) + 2))
         xbuf = io.BytesIO(); wb.save(xbuf)
         z.writestr("bake-party-new-products.xlsx", xbuf.getvalue())
-    summary = {"products": len(rows), "with_image": len(rows) - no_image, "without_image": no_image}
+        if maybe:
+            # For the shop only (not for Wolt): site products that look like something already on Wolt
+            wb2 = Workbook(); ws2 = wb2.active; ws2.title = "אולי כבר בוולט"; ws2.sheet_view.rightToLeft = True
+            ws2.append(["מספר באתר", "שם באתר", "מחיר באתר", "דומה לפריט בוולט", "מחיר בוולט", "SKU של הפריט בוולט", "דמיון %", "מה לעשות"])
+            for m in sorted(maybe, key=lambda x: -x["score"]):
+                todo = ((f"אם זה אותו מוצר: כפילות באתר של {m['wolt_sku']}, למחוק אחד מהם. " if m["wolt_sku"]
+                         else "אם זה אותו מוצר: הוא כבר בוולט, לא לשלוח. ")
+                        + "אם זה מוצר אחר: להעתיק את השורה שלו לקובץ לוולט (או לשנות לו שם שמבדיל ולייצא שוב)")
+                ws2.append([m["id"], m["name"], m["price"], m["wolt_name"], m["wolt_price"], m["wolt_sku"], m["score"], todo])
+            for c in ws2[1]:
+                c.font = Font(bold=True)
+            for col in ws2.columns:
+                ws2.column_dimensions[col[0].column_letter].width = min(50, max(10, max(len(str(c.value or "")) for c in col) + 2))
+            x2 = io.BytesIO(); wb2.save(x2)
+            z.writestr("לבדיקה - אולי כבר בוולט (לא לשליחה).xlsx", x2.getvalue())
+    summary = {"products": len(rows), "with_image": len(rows) - no_image, "without_image": no_image,
+               "maybe_on_wolt": len(maybe), "same_barcode": by_barcode, "no_category": no_category}
     _audit(sess, "wolt_new_products_export", "wolt", None, summary)
     return Response(zbuf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-new-products-for-wolt.zip"',

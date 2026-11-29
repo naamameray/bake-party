@@ -2226,7 +2226,10 @@
                         const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
                         a.download = 'bake-party-new-products-for-wolt.zip'; document.body.appendChild(a); a.click(); a.remove();
                         msg.style.color = 'var(--ok)';
-                        msg.textContent = `✓ הקובץ ירד (בתבנית של וולט): ${sum.products} מוצרים שאין בוולט, ${sum.with_image} עם תמונה` + (sum.without_image ? ` (${sum.without_image} בלי תמונה)` : '');
+                        msg.textContent = `✓ הקובץ ירד (בתבנית של וולט): ${sum.products} מוצרים שאין בוולט, ${sum.with_image} עם תמונה` + (sum.without_image ? ` (${sum.without_image} בלי תמונה)` : '')
+                            + (sum.maybe_on_wolt ? `. ${sum.maybe_on_wolt} מוצרים שנראים כאילו כבר קיימים בוולט (שם דומה) לא נכללו, והם בקובץ נפרד "לבדיקה" בתוך ה-ZIP` : '')
+                            + (sum.same_barcode ? `. ${sum.same_barcode} עם ברקוד שכבר קיים בוולט לא נכללו` : '')
+                            + (sum.no_category ? `. ${sum.no_category} בלי קטגוריה לא נכללו (הם גם לא מוצגים באתר)` : '') + '.';
                     } catch (e) { msg.style.color = e.message.startsWith('✓') ? 'var(--ok)' : '#c62828'; msg.textContent = e.message; }
                 };
                 wrap.querySelector('.w-sku-btn').onclick = async () => {
