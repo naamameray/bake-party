@@ -2102,9 +2102,13 @@
                     <button class="btn w-menu-btn" type="button" style="padding:6px 12px;">בדיקת התפריט</button>
                     <div class="w-menu-res" style="margin-top:6px;"></div></details>`;
                 html += `<details style="font-size:0.9em; margin:8px 0;"><summary style="cursor:pointer; font-weight:bold;">📦 ייצוא מוצרים חדשים לוולט</summary>
-                    <p style="color:var(--muted); margin:6px 0;">כל המוצרים שיש באתר ואין בוולט, בקובץ ZIP: אקסל עם הפרטים (כולל SKU, כדי שהמחיר והמלאי יתעדכנו מהיום הראשון) ותיקיית תמונות בפורמט של וולט (רקע לבן, 16:9). את ה-ZIP שולחים לוולט.<br>
-                    מה כבר יש בוולט נלקח מ"בדיקת התפריט" האחרונה. אפשר במקום זה להעלות קובץ ייצוא מוולט:</p>
-                    <input type="file" class="w-new-file" accept=".xlsx" style="max-width:100%;">
+                    <p style="color:var(--muted); margin:6px 0;">מוצרים <b>חדשים</b> שנוספו לאתר ואין בוולט, בקובץ ZIP בתבנית של וולט: אקסל (עם SKU, כדי שהמחיר והמלאי יתעדכנו מהיום הראשון) ותיקיית תמונות. את ה-ZIP שולחים לוולט.
+                    מוצר שכבר יצא בקובץ קודם לא נכלל שוב.</p>
+                    <label style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">מוצרים שנוספו לאתר מתאריך:
+                        <input type="date" class="w-new-since" style="width:auto; margin:0;" value="${(st.venues.find(v => v.status === 'active') || st.venues[0] || {}).connected_at ? new Date((st.venues.find(v => v.status === 'active') || st.venues[0]).connected_at).toISOString().slice(0, 10) : ''}"></label>
+                    <label style="display:flex; gap:6px; align-items:center; margin:4px 0; font-weight:400;"><input type="checkbox" class="w-new-again" style="width:auto; margin:0;"> לכלול גם מוצרים שכבר נשלחו בקובץ קודם</label>
+                    <details style="margin:4px 0;"><summary style="cursor:pointer; color:var(--muted);">מתקדם: השוואה מול קובץ ייצוא מוולט במקום "בדיקת התפריט"</summary>
+                    <input type="file" class="w-new-file" accept=".xlsx" style="max-width:100%;"></details>
                     <button class="btn w-new-btn" type="button" style="padding:6px 12px; margin-top:6px;">יצירת הקובץ</button>
                     <p class="w-new-msg" style="font-weight:bold; margin:6px 0 0;"></p></details>`;
                 html += `<details style="font-size:0.9em; margin:8px 0;"><summary style="cursor:pointer; font-weight:bold;">📄 קובץ SKU לוולט (לפני מעבר לחנות האמיתית)</summary>
@@ -2217,9 +2221,12 @@
                 }
                 wrap.querySelector('.w-new-btn').onclick = async () => {
                     const f = wrap.querySelector('.w-new-file').files[0], msg = wrap.querySelector('.w-new-msg');
-                    msg.style.color = 'var(--muted)'; msg.textContent = 'משווה בין האתר לוולט...';
+                    msg.style.color = 'var(--muted)'; msg.textContent = 'מכין את הקובץ...';
                     try {
                         const fd = new FormData(); if (f) fd.append('file', f);
+                        const since = wrap.querySelector('input[type="date"].w-new-since').value;   // (the typeable copy shows dd/mm/yyyy)
+                        if (since) fd.append('since', since);
+                        if (wrap.querySelector('.w-new-again').checked) fd.append('include_exported', 'true');
                         const r = await fetch(`${API}/api/admin/wolt/new-products-export`, { method: 'POST', headers: { 'Authorization': authHeaders()['Authorization'] }, body: fd });
                         if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || 'שגיאה'); }
                         const sum = JSON.parse(r.headers.get('X-Summary') || '{}');
@@ -2229,7 +2236,8 @@
                         msg.textContent = `✓ הקובץ ירד (בתבנית של וולט): ${sum.products} מוצרים שאין בוולט, ${sum.with_image} עם תמונה` + (sum.without_image ? ` (${sum.without_image} בלי תמונה)` : '')
                             + (sum.maybe_on_wolt ? `. ${sum.maybe_on_wolt} מוצרים שנראים כאילו כבר קיימים בוולט (שם דומה) לא נכללו, והם בקובץ נפרד "לבדיקה" בתוך ה-ZIP` : '')
                             + (sum.same_barcode ? `. ${sum.same_barcode} עם ברקוד שכבר קיים בוולט לא נכללו` : '')
-                            + (sum.no_category ? `. ${sum.no_category} בלי קטגוריה לא נכללו (הם גם לא מוצגים באתר)` : '') + '.';
+                            + (sum.no_category ? `. ${sum.no_category} בלי קטגוריה לא נכללו (הם גם לא מוצגים באתר)` : '')
+                            + (sum.sent_before ? `. ${sum.sent_before} כבר נשלחו בקובץ קודם` : '') + '.';
                     } catch (e) { msg.style.color = e.message.startsWith('✓') ? 'var(--ok)' : '#c62828'; msg.textContent = e.message; }
                 };
                 wrap.querySelector('.w-sku-btn').onclick = async () => {
