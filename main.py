@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -120,6 +120,8 @@ try:
     # are not all marked as new. Only products added from now on get a date.
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS created_at TIMESTAMP;")
     init_cur.execute("ALTER TABLE Products ALTER COLUMN created_at SET DEFAULT NOW();")
+    # When a product was last sent to Wolt in the "new products" file (so it isn't sent again)
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS wolt_exported_at TIMESTAMPTZ;")
     # Purchase data from supplier invoices: cost, barcode and the supplier's item code
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS cost_price NUMERIC(10,2);")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS cost_updated_at TIMESTAMP;")
@@ -6829,7 +6831,8 @@ def _size_from_name(name):
     return grams, ml
 
 @app.post("/api/admin/wolt/new-products-export")
-async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess: dict = Depends(require_admin)):
+async def wolt_new_products_export(file: Optional[UploadFile] = File(None), since: Optional[str] = Form(None),
+                                   include_exported: bool = Form(False), sess: dict = Depends(require_admin)):
     """ZIP for Wolt with every site product that isn't on Wolt yet: an Excel sheet (with SKU = product id,
     so stock and price sync from day one) and an images/ folder (16:9 on white, named <sku>.jpg).
     What's on Wolt comes from an uploaded Wolt export (id/name, optional sku), or else from the last menu check."""
@@ -6862,9 +6865,27 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
         raise HTTPException(status_code=400, detail="צריך לדעת מה כבר יש בוולט: מריצים קודם \"בדיקת התפריט בוולט\", או מעלים קובץ ייצוא מוולט")
 
     conn = get_conn(); cur = conn.cursor()
+    # Only products added to the site from a date on (the shop's "new" products), and by default only
+    # those not sent in an earlier file. Old products that Wolt has under another name stay out this way.
+    since_date = None
+    if since:
+        try:
+            since_date = date.fromisoformat(since.strip()[:10])
+        except ValueError:
+            cur.close(); conn.close()
+            raise HTTPException(status_code=400, detail="תאריך לא תקין")
     cur.execute("""SELECT p.id, p.name, p.price, p.stock_quantity, p.notes, p.barcode, p.weight_grams, p.units_per_package,
-                          p.image_url, p.category_id, p.created_at FROM Products p ORDER BY p.id;""")
-    products = cur.fetchall()
+                          p.image_url, p.category_id, p.created_at, p.wolt_exported_at FROM Products p ORDER BY p.id;""")
+    all_products = cur.fetchall()
+    old, sent_before = 0, 0
+    products = []
+    for r in all_products:
+        if since_date and (r[10] is None or r[10].date() < since_date):
+            old += 1; continue
+        if r[11] is not None and not include_exported:
+            sent_before += 1; continue
+        products.append(r[:11])
+    site_cat_all = {r[0]: r[9] for r in all_products}
     # Beyond the same SKU or the exact same name: the same barcode, or a very similar name, also means
     # the product is probably on Wolt already (renamed, or created a second time on the site, e.g. from
     # an invoice). Those go to a separate sheet to check, not to the list Wolt adds.
@@ -6902,7 +6923,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
     # Wolt's own category names: for each site category, the Wolt category where most of its products
     # that are already on Wolt are listed (so the rep gets a name that exists in the Wolt menu)
     from collections import Counter
-    site_cat = {r[0]: r[9] for r in products}
+    site_cat = site_cat_all
     wolt_cat_votes = defaultdict(Counter)
     for w in wolt_items:
         sc = site_cat.get(w.get("pid"))
@@ -6945,7 +6966,8 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
                      "created": created})
     cur.close(); conn.close()
     if not rows and not maybe:
-        raise HTTPException(status_code=400, detail="✓ אין מוצרים באתר שחסרים בוולט")
+        raise HTTPException(status_code=400, detail="✓ אין מוצרים חדשים לשליחה" + (f" מתאריך {since_date:%d.%m.%Y}" if since_date else "")
+                            + (f" ({sent_before} כבר נשלחו בקובץ קודם)" if sent_before else ""))
 
     zbuf = io.BytesIO()
     no_image = 0
@@ -7002,8 +7024,13 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
                 ws2.column_dimensions[col[0].column_letter].width = min(50, max(10, max(len(str(c.value or "")) for c in col) + 2))
             x2 = io.BytesIO(); wb2.save(x2)
             z.writestr("לבדיקה - אולי כבר בוולט (לא לשליחה).xlsx", x2.getvalue())
+    # Mark what went out, so the next file has only what was added since
+    conn2 = get_conn(); c2 = conn2.cursor()
+    c2.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", ([_pid_from_sku(r["sku"]) for r in rows],))
+    conn2.commit(); c2.close(); conn2.close()
     summary = {"products": len(rows), "with_image": len(rows) - no_image, "without_image": no_image,
-               "maybe_on_wolt": len(maybe), "same_barcode": by_barcode, "no_category": no_category}
+               "maybe_on_wolt": len(maybe), "same_barcode": by_barcode, "no_category": no_category,
+               "older": old, "sent_before": sent_before}
     _audit(sess, "wolt_new_products_export", "wolt", None, summary)
     return Response(zbuf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-new-products-for-wolt.zip"',
