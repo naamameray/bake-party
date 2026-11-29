@@ -5548,8 +5548,35 @@ def list_invoices(sess: dict = Depends(require_admin)):
     rows = [{"id": r[0], "supplier": r[1], "invoice_number": r[2], "invoice_date": r[3], "status": r[4],
              "created_at": r[5].isoformat() if r[5] else None, "applied_at": r[6].isoformat() if r[6] else None,
              "summary": json.loads(r[7]) if r[7] else None} for r in cur.fetchall()]
+    # Same supplier + invoice number uploaded more than once: mark the copies
+    cur.execute("""SELECT COALESCE(supplier, ''), invoice_number, COUNT(*), BOOL_OR(status = 'applied')
+                   FROM invoices WHERE invoice_number IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) > 1;""")
+    groups = {(g[0], g[1]): {"count": g[2], "applied": g[3]} for g in cur.fetchall()}
     cur.close(); conn.close()
+    for r in rows:
+        g = groups.get((r["supplier"] or "", r["invoice_number"]))
+        if g:
+            r["copies"] = g["count"]
+            r["already_applied"] = g["applied"] and r["status"] != "applied"
     return rows
+
+@app.delete("/api/admin/invoices/{invoice_id}")
+def delete_invoice(invoice_id: int, sess: dict = Depends(require_admin)):
+    """Deletes a draft (an invoice that was read but not applied). Nothing on the site changes.
+    Applied invoices stay, as a record of what was changed."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT status FROM invoices WHERE id = %s;", (invoice_id,))
+    r = cur.fetchone()
+    if not r:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=404, detail="חשבונית לא נמצאה")
+    if r[0] == "applied":
+        cur.close(); conn.close()
+        raise HTTPException(status_code=400, detail="חשבונית שכבר נקלטה נשארת ברשימה כתיעוד של מה שהשתנה, ואי אפשר למחוק אותה")
+    cur.execute("DELETE FROM invoices WHERE id = %s AND status <> 'applied';", (invoice_id,))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "invoice_delete", "invoice", invoice_id, None)
+    return {"ok": True}
 
 @app.get("/api/admin/invoices/{invoice_id}")
 def get_invoice(invoice_id: int, sess: dict = Depends(require_admin)):
@@ -5584,6 +5611,7 @@ class InvoiceLineDecision(BaseModel):
 
 class InvoiceApplyBody(BaseModel):
     lines: List[InvoiceLineDecision]
+    force: bool = False              # apply even though the same invoice was already applied
 
 @app.post("/api/admin/invoices/{invoice_id}/apply")
 def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(require_admin)):
@@ -5597,6 +5625,11 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
         if r[1] == "applied":
             raise HTTPException(status_code=409, detail="החשבונית הזו כבר נקלטה")
         doc = json.loads(r[0])
+        if doc.get("invoice_number") and not body.force:
+            cur.execute("""SELECT id FROM invoices WHERE invoice_number = %s AND COALESCE(supplier, '') = COALESCE(%s, '')
+                           AND status = 'applied' AND id <> %s LIMIT 1;""", (doc["invoice_number"], doc.get("supplier"), invoice_id))
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail="DUPLICATE: חשבונית עם אותו ספק ואותו מספר כבר נקלטה. כנראה זה עותק של אותה חשבונית.")
         src = {ln["index"]: ln["invoice"] for ln in doc["lines"]}
         updated, created, price_changes, created_ids, renamed, touched = 0, 0, [], [], [], []
         for d in body.lines:
