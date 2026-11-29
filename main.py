@@ -1933,11 +1933,11 @@ def _off_suggestions(barcode):
         d = json.loads(urllib.request.urlopen(req, timeout=12).read())
     except Exception as e:
         print(f"[IMG] Open Food Facts lookup failed: {e}")
-        return {"suggestions": [], "reason": "מאגר התמונות לא זמין כרגע. נסו שוב מאוחר יותר."}
+        return {"suggestions": [], "reason": "חיפוש התמונות לפי ברקוד (Open Food Facts) לא זמין כרגע. נסו שוב מאוחר יותר."}
     prod = d.get("product") or {}
     urls = [u for u in (prod.get("image_front_url"), prod.get("image_url")) if u]
     if d.get("status") != 1 or not urls:
-        return {"suggestions": [], "reason": "לא נמצאה תמונה במאגר עבור הברקוד הזה."}
+        return {"suggestions": [], "reason": "לא נמצאה תמונה לפי הברקוד הזה (Open Food Facts)."}
     title = " ".join(x for x in (prod.get("brands"), prod.get("product_name")) if x)
     seen, out = set(), []
     for u in urls:
