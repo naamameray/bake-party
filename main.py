@@ -6808,6 +6808,18 @@ def wolt_menu_check_file(sess: dict = Depends(require_admin)):
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-wolt-menu-check.xlsx"', "Cache-Control": "no-store"})
 
+def _size_from_name(name):
+    """Weight in grams and volume in ml written in a product name ("500 גרם", "1 ק\"ג", "250 מ\"ל", "1.5 ליטר")."""
+    import re
+    t = str(name or "").replace("״", '"').replace("׳", "'")
+    num = r"(\d+(?:[.,]\d+)?)\s*"
+    def first(pattern, factor):
+        m = re.search(num + pattern, t, re.I)
+        return int(round(float(m.group(1).replace(",", ".")) * factor)) if m else None
+    grams = first(r'(?:ק"ג|קג|ק\.ג|קילו|kg)(?![א-ת\w])', 1000) or first(r"(?:גרם|גר'|גר(?![א-ת])|ג'|g(?![a-z]))", 1)
+    ml = first(r'(?:ליטר|ל\'|lt|l(?![a-z]))(?![א-ת])', 1000) or first(r'(?:מ"ל|מל(?![א-ת])|ml)', 1)
+    return grams, ml
+
 @app.post("/api/admin/wolt/new-products-export")
 async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess: dict = Depends(require_admin)):
     """ZIP for Wolt with every site product that isn't on Wolt yet: an Excel sheet (with SKU = product id,
@@ -6879,6 +6891,26 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
                 if score > best[0]:
                     best = (score, w)
         return best if best[0] >= 0.78 else (0.0, None)
+    # Wolt's own category names: for each site category, the Wolt category where most of its products
+    # that are already on Wolt are listed (so the rep gets a name that exists in the Wolt menu)
+    from collections import Counter
+    site_cat = {r[0]: r[9] for r in products}
+    wolt_cat_votes = defaultdict(Counter)
+    for w in wolt_items:
+        sc = site_cat.get(w.get("pid"))
+        if sc:
+            for wc in (w.get("categories") or [])[:1]:
+                if wc:
+                    wolt_cat_votes[sc][wc] += 1
+    def wolt_category_for(cat_id):
+        votes = wolt_cat_votes.get(cat_id)
+        if votes:
+            return votes.most_common(1)[0][0]
+        # no product of this category is on Wolt yet: try the parent categories
+        for anc_id, _ in reversed(_category_chain(cur, cat_id)[:-1]):
+            if wolt_cat_votes.get(anc_id):
+                return wolt_cat_votes[anc_id].most_common(1)[0][0]
+        return None
     chains = {}
     rows, maybe, no_category, by_barcode = [], [], 0, 0
     for pid, name, price, stock, notes, barcode, weight, units, image, cat_id, created in products:
@@ -6898,7 +6930,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
             continue
         if cat_id not in chains:
             chain = [n for _, n in _category_chain(cur, cat_id)] if cat_id else []
-            chains[cat_id] = (chain[-1] if chain else "", " > ".join(chain))
+            chains[cat_id] = (wolt_category_for(cat_id) or (chain[-1] if chain else ""), " > ".join(chain))
         rows.append({"sku": wolt_sku(pid), "name": name, "price": float(price), "in_stock": (stock or 0) > 0, "notes": notes,
                      "barcode": barcode, "weight": weight, "units": units, "image": image,
                      "category": chains[cat_id][0], "category_path": chains[cat_id][1],
@@ -6937,9 +6969,10 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sess
                 notes.append(f"קטגוריה באתר: {r['category_path']}")
             if not r["in_stock"]:
                 notes.append("כרגע אזל מהמלאי")
+            grams, ml = _size_from_name(r["name"])
             ws.append([r["sku"], r["category"], r["name"], r["notes"] or None,
                        invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
-                       r["weight"], None, None, " · ".join(notes) or None])
+                       r["weight"] or grams, ml, None, " · ".join(notes) or None])
         for c in ws[1]:
             c.font = Font(bold=True)
         for col in ws.columns:
