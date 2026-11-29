@@ -103,6 +103,9 @@
         .prod-save-btn { background: var(--pink-main); color: #fff; border: none; border-radius: 10px; padding: 8px 10px; font-size: 0.8em; font-weight: bold; cursor: pointer; width: 100%; font-family: inherit; }
         .prod-save-btn:hover { background: var(--pink-dark); }
         .prod-save-btn.saved { background: var(--ok); }
+        .prod-acts { display: flex; flex-direction: column; gap: 6px; }
+        .prod-del-btn { background: #fff; color: #c62828; border: 1.5px solid #f0b3b3; border-radius: 10px; padding: 6px 8px; font-size: 0.78em; font-weight: bold; cursor: pointer; width: 100%; font-family: inherit; }
+        .prod-del-btn:hover { background: #fdecec; }
         .prod-table-head { display: grid; grid-template-columns: 50px 1.6fr 1fr 1fr 90px; gap: 12px; font-size: 0.8em; font-weight: bold; color: var(--muted); padding: 0 12px 8px; }
         
         .admin-cat-main { background: #fffafa; border: 2px solid var(--pink-main); border-radius: 12px; padding: 12px; margin-bottom: 15px; }
@@ -1091,11 +1094,22 @@
                     </div>
                     <select class="prod-cat-select cat-combo cat1-select">${catOptionsHtml(cat1)}</select>
                     <select class="prod-cat-select cat-combo cat2-select">${catOptionsHtml(cat2)}</select>
-                    <button class="prod-save-btn" type="button">שמור</button>
+                    <div class="prod-acts"><button class="prod-save-btn" type="button">שמור</button>
+                        <button class="prod-del-btn" type="button" title="מחיקת המוצר מהאתר">🗑️ מחיקה</button></div>
                 `;
                 const cat1Sel = row.querySelector('.cat1-select');
                 const cat2Sel = row.querySelector('.cat2-select');
                 const saveBtn = row.querySelector('.prod-save-btn');
+                row.querySelector('.prod-del-btn').onclick = async () => {
+                    const wolt = p.on_wolt === true
+                        ? '\n\n⚠️ המוצר הזה מחובר לפריט בוולט: מחיקה באתר תשבית אותו גם בוולט.'
+                        : p.on_wolt === null ? '\n\nאם המוצר מחובר לפריט בוולט, הפריט יושבת גם שם.' : '';
+                    if (!confirm(`למחוק את "${p.name}" מהאתר? אי אפשר לבטל.${wolt}`)) return;
+                    const res = await fetch(`${API}/api/admin/products/${p.id}`, { method: 'DELETE', headers: authHeaders() });
+                    if (!res.ok) { const e = await res.json().catch(() => ({})); alert(e.detail || 'שגיאה במחיקה'); return; }
+                    row.remove(); prodTotal = Math.max(0, prodTotal - 1);
+                    if (!document.querySelector('#prod-list .prod-row')) loadProductPage();
+                };
 
                 saveBtn.onclick = async () => {
                     const c1 = cat1Sel.value ? parseInt(cat1Sel.value) : null;
@@ -1566,7 +1580,7 @@
 
         // ===================== Staff and users =====================
         const ROLE_LABELS = { admin: 'מנהל', employee: 'עובד', customer: 'לקוח' };
-        const AUDIT_LABELS = { user_create: 'יצירת משתמש', user_update: 'עדכון משתמש', password_reset: 'איפוס סיסמה', password_change: 'החלפת סיסמה', rate_change: 'שינוי תעריף', shift_create: 'הוספת משמרת', shift_update: 'תיקון משמרת', shift_delete: 'מחיקת משמרת', push_send: 'שליחת הודעה', wolt_import: 'ייבוא מוולט', '2fa_enabled': 'הפעלת אימות דו-שלבי', '2fa_disabled': 'כיבוי אימות דו-שלבי', '2fa_backup_code_used': 'כניסה עם קוד גיבוי', password_reset_by_email: 'איפוס סיסמה במייל', backup_download: 'הורדת גיבוי', invoice_apply: 'קליטת חשבונית', invoice_delete: 'מחיקת טיוטת חשבונית', auto_images: 'חיפוש תמונות אוטומטי', wolt_copy_images: 'העתקת תמונות מוולט', wolt_content_done: 'עדכון שמות/תמונות בוולט', wolt_sync_paused: 'עצירת עדכונים לוולט', wolt_sync_resumed: 'המשך עדכונים לוולט' };
+        const AUDIT_LABELS = { user_create: 'יצירת משתמש', user_update: 'עדכון משתמש', password_reset: 'איפוס סיסמה', password_change: 'החלפת סיסמה', rate_change: 'שינוי תעריף', shift_create: 'הוספת משמרת', shift_update: 'תיקון משמרת', shift_delete: 'מחיקת משמרת', push_send: 'שליחת הודעה', wolt_import: 'ייבוא מוולט', '2fa_enabled': 'הפעלת אימות דו-שלבי', '2fa_disabled': 'כיבוי אימות דו-שלבי', '2fa_backup_code_used': 'כניסה עם קוד גיבוי', password_reset_by_email: 'איפוס סיסמה במייל', backup_download: 'הורדת גיבוי', invoice_apply: 'קליטת חשבונית', invoice_delete: 'מחיקת טיוטת חשבונית', product_delete: 'מחיקת מוצר', auto_images: 'חיפוש תמונות אוטומטי', wolt_copy_images: 'העתקת תמונות מוולט', wolt_content_done: 'עדכון שמות/תמונות בוולט', wolt_sync_paused: 'עצירת עדכונים לוולט', wolt_sync_resumed: 'המשך עדכונים לוולט' };
 
         async function loadStaffTab() {
             const list = document.getElementById('st-list');
