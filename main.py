@@ -574,6 +574,12 @@ try:
                 IF f = 'name' THEN o := OLD.name; n := NEW.name;
                 ELSIF f = 'description' THEN o := OLD.notes; n := NEW.notes;
                 ELSE o := OLD.image_url; n := NEW.image_url; END IF;
+                -- A photo added to a product that had none (or only a link to an outside photo) isn't a change
+                -- to pass on: it is usually the Wolt photo copied to the site, or Wolt has its own photo.
+                -- Only replacing a photo the site already had counts.
+                IF f = 'image' AND (o IS NULL OR o = '' OR o LIKE 'http%') THEN
+                    CONTINUE;
+                END IF;
                 IF o IS DISTINCT FROM n THEN
                     INSERT INTO wolt_content_changes (product_id, field, old_value, new_value, changed_at)
                     VALUES (NEW.id, f, o, n, NOW())
@@ -584,6 +590,8 @@ try:
             END LOOP;
             RETURN NEW;
         END $$ LANGUAGE plpgsql;
+        -- Clean up photo "changes" recorded before that rule (photos copied from Wolt, photos for products that had none)
+        DELETE FROM wolt_content_changes WHERE field = 'image' AND (old_value IS NULL OR old_value = '' OR old_value LIKE 'http%');
         DROP TRIGGER IF EXISTS trg_wolt_content ON Products;
         CREATE TRIGGER trg_wolt_content AFTER UPDATE OF name, notes, image_url ON Products
             FOR EACH ROW EXECUTE FUNCTION wolt_note_content();
