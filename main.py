@@ -2606,6 +2606,8 @@ def admin_list_products(search: str = "", only_unsorted: bool = False,
         LIMIT %s OFFSET %s;
     """, params + [limit, offset])
     items = []
+    j = _wolt_menu()
+    on_wolt = j.get("wolt_skus") if j.get("state") == "ready" else None
     for r in cur.fetchall():
         cat_ids = list(r[6]) if r[6] else []
         if r[5] and r[5] not in cat_ids:
@@ -2615,6 +2617,8 @@ def admin_list_products(search: str = "", only_unsorted: bool = False,
             "stock_quantity": r[3],
             "image": r[4] if r[4] else PLACEHOLDER,
             "category_id": r[5], "category_ids": cat_ids,
+            # linked to a Wolt item (as of the last menu check; None when unknown)
+            "on_wolt": (r[0] in on_wolt) if on_wolt is not None else None,
         })
     cur.close(); conn.close()
     return {"total": total, "items": items, "limit": limit, "offset": offset}
@@ -2686,11 +2690,12 @@ def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_a
 @app.delete("/api/admin/products/{product_id}")
 def admin_delete_product(product_id: int, sess: dict = Depends(require_admin)):
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("DELETE FROM Products WHERE id = %s RETURNING id;", (product_id,))
+    cur.execute("DELETE FROM Products WHERE id = %s RETURNING id, name;", (product_id,))
     deleted = cur.fetchone()
     conn.commit(); cur.close(); conn.close()
     if not deleted:
         raise HTTPException(status_code=404, detail="המוצר לא נמצא")
+    _audit(sess, "product_delete", "product", product_id, {"name": deleted[1]})
     return {"ok": True}
 
 @app.post("/api/admin/products/{product_id}/duplicate")
