@@ -312,6 +312,7 @@
         .ss-row .ss-name { flex: 1; min-width: 0; font-weight: 600; font-size: 1.02em; }
         .ss-row .ss-name small { display: block; font-weight: 400; color: var(--muted); font-size: .8em; }
         .ss-row.back { opacity: .55; }
+        .ss-group { position: sticky; top: -8px; z-index: 1; background: var(--bg, #FFF8F5); padding: 12px 4px 4px; font-weight: 800; font-size: 1.05em; color: var(--ink, #3b2a2f); }
         /* the switch: big, easy to slide or tap */
         .ss-switch { position: relative; width: 74px; height: 40px; border-radius: 999px; border: none; cursor: pointer; flex-shrink: 0; background: #d9d4d6; transition: background .2s; touch-action: pan-y; }
         .ss-switch::after { content: ''; position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.2); transition: right .2s; }
@@ -1564,12 +1565,26 @@
         // ===================== Stock sheet (staff and admin) =====================
         // "What's sold out": every sold-out product with a switch to bring it back, and a tab to mark any
         // product sold out. Saved at once (staff endpoint), and from there it reaches Wolt like any stock change.
-        let ssTab = 'out', ssShown = 60, ssTimer = null;
+        let ssTab = 'out', ssShown = 60, ssTimer = null, ssOrder = null;
+        // Products in the order of the Wolt menu (category, then position); products that aren't on Wolt
+        // come after, by the site's category and name. Same order in both tabs.
+        function ssSorted() {
+            const pos = new Map(), cat = new Map();
+            (ssOrder || []).forEach(([pid, c], i) => { pos.set(pid, i); cat.set(pid, c); });
+            const rest = allProducts.filter(p => !pos.has(p.id))
+                .sort((a, b) => (a.category || '').localeCompare(b.category || '', 'he') || a.name.localeCompare(b.name, 'he'));
+            const onWolt = allProducts.filter(p => pos.has(p.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+            return onWolt.map(p => ({ p, group: cat.get(p.id) })).concat(rest.map(p => ({ p, group: p.category || 'בלי קטגוריה' })));
+        }
         window.openStockSheet = async () => {
             closeSidebar();
             document.getElementById('stock-sheet').classList.add('open');
             document.getElementById('ss-list').innerHTML = '<p style="text-align:center; color:var(--muted);">טוען...</p>';
-            try { await refreshProducts(); } catch (e) {}
+            try {
+                const [, o] = await Promise.all([refreshProducts(),
+                    fetch(`${API}/api/staff/stock-order`, { headers: authHeaders() }).then(r => r.ok ? r.json() : { order: [] })]);
+                ssOrder = o.order || [];
+            } catch (e) {}
             ssShown = 60; renderStockSheet();
         };
         window.closeStockSheet = () => { document.getElementById('stock-sheet').classList.remove('open'); if (typeof rerenderCurrent === 'function') rerenderCurrent(); };
@@ -1584,16 +1599,24 @@
         document.getElementById('ss-q').addEventListener('input', () => { clearTimeout(ssTimer); ssTimer = setTimeout(() => { ssShown = 60; renderStockSheet(); }, 200); });
         function renderStockSheet() {
             const q = document.getElementById('ss-q').value.trim();
-            let list = q ? searchProducts(q) : allProducts.slice().sort((a, b) => a.name.localeCompare(b.name, 'he'));
+            // Searching: best matches first. Otherwise: the Wolt menu's order, with a heading per category.
+            let list = q ? searchProducts(q).map(p => ({ p, group: null })) : ssSorted();
             const outCount = allProducts.filter(p => !p.in_stock).length;
             document.getElementById('ss-tab-out').textContent = `אזלו (${outCount})`;
-            if (ssTab === 'out') list = list.filter(p => !p.in_stock);
+            if (ssTab === 'out') list = list.filter(x => !x.p.in_stock);
             const wrap = document.getElementById('ss-list'); wrap.innerHTML = '';
             if (!list.length) {
                 wrap.innerHTML = `<p style="text-align:center; color:var(--muted); margin-top:30px;">${ssTab === 'out' ? (q ? 'אין מוצר שאזל בשם הזה.' : '✓ אין מוצרים שאזלו') : 'לא נמצאו מוצרים.'}</p>`;
                 return;
             }
-            list.slice(0, ssShown).forEach(p => wrap.appendChild(ssRow(p)));
+            let lastGroup;
+            list.slice(0, ssShown).forEach(({ p, group }) => {
+                if (group && group !== lastGroup) {
+                    const h = document.createElement('div'); h.className = 'ss-group'; h.textContent = group; wrap.appendChild(h);
+                    lastGroup = group;
+                }
+                wrap.appendChild(ssRow(p));
+            });
             if (list.length > ssShown) {
                 const more = document.createElement('button'); more.type = 'button'; more.className = 'btn btn-ghost btn-block';
                 more.textContent = `הצגת עוד (${list.length - ssShown})`; more.onclick = () => { ssShown += 60; renderStockSheet(); };
