@@ -3962,12 +3962,6 @@ def staff_product_search(q: str = "", sess: dict = Depends(require_staff)):
 class StockBody(BaseModel):
     in_stock: bool
 
-@app.get("/api/staff/stock-order")
-def staff_stock_order(sess: dict = Depends(require_staff)):
-    """The Wolt menu's order of products (from the last menu check), so the staff stock list looks like
-    Wolt's app. Empty until a menu check has run."""
-    return {"order": _wolt_menu().get("wolt_order") or []}
-
 @app.post("/api/staff/products/{product_id}/stock")
 def staff_set_stock(product_id: int, body: StockBody, sess: dict = Depends(require_staff)):
     """Staff can mark a product out of stock (or back) when they notice it while picking an order."""
@@ -6715,17 +6709,6 @@ def _wolt_menu_job_run(venue_id, user_id, previous=None):
         summary["dup_skus"] = len({d["group"] for d in dups if d["kind"] == "sku"})
         summary["linked_sold_out"] = sum(1 for v in avail.values() if not v)
         summary["linked_available"] = sum(1 for v in avail.values() if v)
-        # The order of the Wolt menu (categories in order, items in their order in each category), for
-        # lists the staff know from Wolt's app: [[site product id, Wolt category], ...], first place only
-        order, placed = [], set()
-        item_pid = {it.get("id"): _pid_from_sku((it.get("product") or {}).get("sku")) for it in menu.get("items") or []}
-        for c in menu.get("categories") or []:
-            cname = _wolt_text(c.get("name"))
-            for bnd in c.get("item_bindings") or []:
-                pid = item_pid.get(bnd.get("item_id"))
-                if pid is not None and pid not in placed:
-                    placed.add(pid); order.append([pid, cname])
-        _wolt_menu_job["wolt_order"] = order
         _wolt_menu_job.update({"wolt_skus": skus, "wolt_names": names, "wolt_avail": avail, "wolt_items": details})
         _wolt_menu_job.update({"state": "ready", "checks": checks, "completion": completion, "summary": summary,
                                "at": time_module.time()})

@@ -1565,25 +1565,28 @@
         // ===================== Stock sheet (staff and admin) =====================
         // "What's sold out": every sold-out product with a switch to bring it back, and a tab to mark any
         // product sold out. Saved at once (staff endpoint), and from there it reaches Wolt like any stock change.
-        let ssTab = 'out', ssShown = 60, ssTimer = null, ssOrder = null;
-        // Products in the order of the Wolt menu (category, then position); products that aren't on Wolt
-        // come after, by the site's category and name. Same order in both tabs.
+        let ssTab = 'out', ssShown = 60, ssTimer = null;
+        // Products in the site's own order: main categories in their order, each followed by its
+        // subcategories, and within a category the products as the site lists them (in stock and sold
+        // out mixed, not alphabetical). Same order in both tabs.
         function ssSorted() {
-            const pos = new Map(), cat = new Map();
-            (ssOrder || []).forEach(([pid, c], i) => { pos.set(pid, i); cat.set(pid, c); });
-            const rest = allProducts.filter(p => !pos.has(p.id))
-                .sort((a, b) => (a.category || '').localeCompare(b.category || '', 'he') || a.name.localeCompare(b.name, 'he'));
-            const onWolt = allProducts.filter(p => pos.has(p.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
-            return onWolt.map(p => ({ p, group: cat.get(p.id) })).concat(rest.map(p => ({ p, group: p.category || 'בלי קטגוריה' })));
+            const rank = new Map(), label = new Map();
+            let i = 0;
+            (categoryTree || []).forEach(m => {
+                rank.set(m.id, i++); label.set(m.id, m.name);
+                (m.subcategories || []).forEach(sc => { rank.set(sc.id, i++); label.set(sc.id, `${m.name} › ${sc.name}`); });
+            });
+            const r = p => rank.has(p.category_id) ? rank.get(p.category_id) : 1e9;
+            return allProducts.slice().sort((a, b) => r(a) - r(b) || a.id - b.id)
+                .map(p => ({ p, group: label.get(p.category_id) || p.category || 'אחר' }));
         }
         window.openStockSheet = async () => {
             closeSidebar();
             document.getElementById('stock-sheet').classList.add('open');
             document.getElementById('ss-list').innerHTML = '<p style="text-align:center; color:var(--muted);">טוען...</p>';
             try {
-                const [, o] = await Promise.all([refreshProducts(),
-                    fetch(`${API}/api/staff/stock-order`, { headers: authHeaders() }).then(r => r.ok ? r.json() : { order: [] })]);
-                ssOrder = o.order || [];
+                await Promise.all([refreshProducts(),
+                    fetch(`${API}/api/categories/tree?_t=${Date.now()}`).then(r => r.json()).then(tree => { categoryTree = tree; })]);
             } catch (e) {}
             ssShown = 60; renderStockSheet();
         };
@@ -1599,7 +1602,7 @@
         document.getElementById('ss-q').addEventListener('input', () => { clearTimeout(ssTimer); ssTimer = setTimeout(() => { ssShown = 60; renderStockSheet(); }, 200); });
         function renderStockSheet() {
             const q = document.getElementById('ss-q').value.trim();
-            // Searching: best matches first. Otherwise: the Wolt menu's order, with a heading per category.
+            // Searching: best matches first. Otherwise: the site's order, with a heading per category.
             let list = q ? searchProducts(q).map(p => ({ p, group: null })) : ssSorted();
             const outCount = allProducts.filter(p => !p.in_stock).length;
             document.getElementById('ss-tab-out').textContent = `אזלו (${outCount})`;
