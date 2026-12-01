@@ -2135,6 +2135,7 @@
                             <div style="background:var(--pink-light); border-radius:12px; padding:8px 12px;">
                             ${when ? `<span style="color:var(--muted); font-size:0.85em;">הבדיקה מ-${when}</span><br>` : ''}
                             ${s.items} מוצרים בוולט · ${s.with_sku} מקושרים לאתר (SKU בפורמט BP-)
+                            ${s.newly_linked ? `<br><b style="color:var(--ok);">✓ ${s.newly_linked} מוצרים חדשים נוספו לוולט מאז הבדיקה הקודמת. הזמינות שלהם נשלחה (פעיל / אזל לפי האתר).</b>` : ''}
                             ${s.linked_sold_out != null ? `<br>זמינות בוולט (מקושרים): <b>${s.linked_available}</b> זמינים · <b>${s.linked_sold_out}</b> אזלו או מוסתרים` : ''}${s.with_sku ? (s.suspicious ? ` · <b style="color:#c62828;">${s.suspicious} חשודים</b>` : ' · ✓ אין חשודים') : ''}<br>
                             ${s.without_sku} עוד לא מקושרים${s.foreign_sku ? ` (מהם ${s.foreign_sku} עם SKU אחר שוולט יחליפו)` : ''}: ${s.completable} אפשר להשלים אוטומטית${s.to_check ? `, ${s.to_check} לבדיקה ידנית` : ''}<br>
                             ${(s.dup_names || s.dup_skus) ? `<span style="color:#c77700;">⚠️ ${s.dup_names ? s.dup_names + ' שמות שמופיעים בוולט יותר מפעם אחת' : ''}${s.dup_names && s.dup_skus ? ' · ' : ''}${s.dup_skus ? s.dup_skus + ' מק"טים שמשמשים כמה פריטים בוולט' : ''}: הפירוט בקובץ, לשונית "כפולים בוולט"</span><br>` : ''}
