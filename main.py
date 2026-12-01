@@ -416,6 +416,9 @@ try:
     """)
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);")
     # Missing item: the customer decides what to do (remove = continue without it, replace = substitute + note). Staff-added items are flagged.
+    # Fewer found in the store than ordered (e.g. 3 of 4): the quantity actually given, and whether the customer was told
+    init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS found_qty INTEGER;")
+    init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS found_notified INTEGER;")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_choice VARCHAR(20);")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_note TEXT;")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS added_by_staff BOOLEAN NOT NULL DEFAULT FALSE;")
@@ -3157,20 +3160,26 @@ PUSH_MIN_INTERVAL_HOURS = 12
 def _push_configured():
     return bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY)
 
-def _send_push_rows(rows, title, body, url="/", table="push_subscriptions"):
-    """rows: [(sub_id, endpoint, p256dh, auth)]. Sends, and deletes subscriptions that are no longer valid. Returns how many were sent."""
+def _send_push_rows(rows, title, body, url="/", table="push_subscriptions", urgent=False):
+    """rows: [(sub_id, endpoint, p256dh, auth)]. Sends, and deletes subscriptions that are no longer valid. Returns how many were sent.
+    urgent: a new order for the staff. Delivered at once (Urgency: high), and shown as its own notification that
+    rings and vibrates again and stays until tapped (a shared tag would replace the previous one silently)."""
     if not rows:
         return 0
     if not _push_configured():
         _log_notify("push", f"{len(rows)} מכשירים", title, False, "התראות לטלפון לא מוגדרות בשרת (חסרים VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)")
         return 0
     from pywebpush import webpush, WebPushException
-    payload = json.dumps({"title": title, "body": body, "url": url}, ensure_ascii=False)
+    msg = {"title": title, "body": body, "url": url}
+    if urgent:
+        msg.update({"urgent": True, "tag": "bp-order-" + uuid.uuid4().hex[:10]})
+    payload = json.dumps(msg, ensure_ascii=False)
     sent, dead = 0, []
     for sub_id, endpoint, p256dh, auth in rows:
         try:
             webpush(subscription_info={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
-                    data=payload, vapid_private_key=VAPID_PRIVATE_KEY, vapid_claims={"sub": VAPID_SUBJECT}, ttl=60 * 60 * 24)
+                    data=payload, vapid_private_key=VAPID_PRIVATE_KEY, vapid_claims={"sub": VAPID_SUBJECT}, ttl=60 * 60 * 24,
+                    headers={"Urgency": "high"} if urgent else None)
             sent += 1
             _log_notify("push", _push_target(endpoint), title, True)
         except WebPushException as e:
@@ -3216,7 +3225,7 @@ def push_to_staff(title, body, url="/staff.html"):
     rows = cur.fetchall(); cur.close(); conn.close()
     if not rows:
         _log_notify("push", "צוות", title, False, "אף מכשיר של הצוות לא הפעיל התראות (במסך הצוות: \"התראות בטלפון על הזמנות\")")
-    return _send_push_rows(rows, title, body, url)
+    return _send_push_rows(rows, title, body, url, urgent=True)
 
 def _setting_get(cur, key):
     cur.execute("SELECT value FROM settings WHERE key = %s;", (key,)); r = cur.fetchone()
@@ -3523,10 +3532,11 @@ def _order_dict(cur, row, with_items=True, staff=False):
     if staff:
         d.update({"phone": phone, "email": email or "", "registered": bool(user_id), "track_url": _track_link(oid, token)})
     if with_items:
-        cur.execute("SELECT id, product_id, name, unit_price, quantity, missing, image_url, customer_choice, customer_note, added_by_staff, substitute_for "
+        cur.execute("SELECT id, product_id, name, unit_price, quantity, missing, image_url, customer_choice, customer_note, added_by_staff, substitute_for, found_qty "
                     "FROM order_items WHERE order_id = %s ORDER BY id;", (oid,))
         d["items"] = [{"id": r[0], "product_id": r[1], "name": r[2], "unit_price": float(r[3]), "quantity": r[4],
-                       "line_total": round(float(r[3]) * r[4], 2), "missing": bool(r[5]), "image": r[6] or PLACEHOLDER,
+                       "found_qty": r[11],     # None = everything that was ordered was found
+                       "line_total": round(float(r[3]) * (r[11] if r[11] is not None else r[4]), 2), "missing": bool(r[5]), "image": r[6] or PLACEHOLDER,
                        "choice": r[7], "choice_note": r[8] or "", "added_by_staff": bool(r[9]), "substitute_for": r[10]}
                       for r in cur.fetchall()]
         d["awaiting_customer"] = status in ORDER_ACTIVE and any(i["missing"] and not i["choice"] for i in d["items"])
@@ -3535,7 +3545,7 @@ def _order_dict(cur, row, with_items=True, staff=False):
 _ORDER_COLS = "id, token, user_id, customer_name, phone, email, note, status, total, created_at, updated_at, ready_at, picked_up_at"
 
 def _recalc_total(cur, order_id):
-    cur.execute("UPDATE orders SET total = COALESCE((SELECT SUM(unit_price * quantity) FROM order_items "
+    cur.execute("UPDATE orders SET total = COALESCE((SELECT SUM(unit_price * COALESCE(found_qty, quantity)) FROM order_items "
                 "WHERE order_id = %s AND NOT missing), 0), updated_at = NOW() WHERE id = %s;", (order_id, order_id))
 
 class OrderItemIn(BaseModel):
@@ -3769,7 +3779,7 @@ class OrderItemBody(BaseModel):
 def staff_update_order_item(order_id: int, item_id: int, body: OrderItemBody, sess: dict = Depends(require_staff)):
     """Marks an item missing in the store. The order total updates accordingly."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE order_items SET missing = %s, customer_choice = NULL, customer_note = NULL "
+    cur.execute("UPDATE order_items SET missing = %s, found_qty = NULL, customer_choice = NULL, customer_note = NULL "
                 "WHERE id = %s AND order_id = %s RETURNING name;", (body.missing, item_id, order_id))
     r = cur.fetchone()
     if not r:
@@ -3786,6 +3796,38 @@ def staff_update_order_item(order_id: int, item_id: int, body: OrderItemBody, se
     if body.missing and status in ORDER_ACTIVE:
         _schedule_missing_notice(order_id)
     return {"ok": True, "total": total}
+
+class OrderItemFoundBody(BaseModel):
+    found: int
+
+@app.patch("/api/staff/orders/{order_id}/items/{item_id}/found")
+def staff_set_found_quantity(order_id: int, item_id: int, body: OrderItemFoundBody, sess: dict = Depends(require_staff)):
+    """How many of the ordered quantity were actually found (e.g. 3 of 4). The total follows.
+    All of them = back to normal; none = the item is missing (and the customer chooses what to do)."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT quantity, name FROM order_items WHERE id = %s AND order_id = %s;", (item_id, order_id))
+    r = cur.fetchone()
+    if not r:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=404, detail="הפריט לא נמצא")
+    qty, name = r
+    found = max(0, min(int(body.found), qty))
+    if found == 0:
+        cur.execute("UPDATE order_items SET found_qty = NULL, missing = TRUE, customer_choice = NULL, customer_note = NULL WHERE id = %s;", (item_id,))
+    elif found == qty:
+        cur.execute("UPDATE order_items SET found_qty = NULL, missing = FALSE WHERE id = %s;", (item_id,))
+        cur.execute("DELETE FROM order_items WHERE order_id = %s AND substitute_for = %s;", (order_id, item_id))
+    else:
+        cur.execute("UPDATE order_items SET found_qty = %s, missing = FALSE WHERE id = %s;", (found, item_id))
+        cur.execute("DELETE FROM order_items WHERE order_id = %s AND substitute_for = %s;", (order_id, item_id))
+    _recalc_total(cur, order_id)
+    cur.execute("SELECT total, status FROM orders WHERE id = %s;", (order_id,))
+    total, status = cur.fetchone(); total = float(total)
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "order_item_found", "order", order_id, {"item": name, "found": found, "of": qty})
+    if found < qty and status in ORDER_ACTIVE:
+        _schedule_missing_notice(order_id)
+    return {"ok": True, "total": total, "found": found}
 
 # When an item is marked missing, wait a little before notifying the customer, so several missing items share one message
 MISSING_NOTICE_DELAY = int(os.environ.get("MISSING_NOTICE_DELAY", "45"))
@@ -3810,19 +3852,37 @@ def _send_missing_notice(order_id):
         o = cur.fetchone()
         cur.execute("SELECT name FROM order_items WHERE order_id = %s AND missing AND customer_choice IS NULL ORDER BY id;", (order_id,))
         names = [r[0] for r in cur.fetchall()]
+        # Partly found (e.g. 3 of 4) and not told yet
+        cur.execute("""SELECT id, name, found_qty, quantity FROM order_items WHERE order_id = %s AND NOT missing
+                       AND found_qty IS NOT NULL AND found_qty < quantity AND found_notified IS DISTINCT FROM found_qty ORDER BY id;""", (order_id,))
+        partial = cur.fetchall()
+        if partial:
+            for pid_, _, fq, _ in partial:
+                cur.execute("UPDATE order_items SET found_notified = %s WHERE id = %s;", (fq, pid_))
+            conn.commit()
         cur.close(); conn.close()
-        if not o or o[4] not in ORDER_ACTIVE or not names:
+        if not o or o[4] not in ORDER_ACTIVE or not (names or partial):
             return
         token, user_id, name, email, _ = o
         number, link = _order_number(order_id), _track_link(order_id, token)
-        listed = ", ".join(names[:5]) + ("..." if len(names) > 5 else "")
-        title = f"חסר מוצר בהזמנה #{number}"
-        text = f"לצערנו חסר בחנות: {listed}. מה תעדיפו? להמשיך בלעדיו, לבקש תחליף, או לבטל את ההזמנה. בוחרים בקישור."
+        partial_text = ", ".join(f"{n} ({fq} מתוך {q})" for _, n, fq, q in partial[:5]) + ("..." if len(partial) > 5 else "")
+        hello = f"שלום {name.split()[0] if name.split() else ''},"
+        if names:
+            listed = ", ".join(names[:5]) + ("..." if len(names) > 5 else "")
+            title = f"חסר מוצר בהזמנה #{number}"
+            text = (f"לצערנו חסר בחנות: {listed}." + (f" ויש פחות מהכמות שהוזמנה: {partial_text}." if partial else "")
+                    + " מה תעדיפו? להמשיך בלעדיו, לבקש תחליף, או לבטל את ההזמנה. בוחרים בקישור.")
+            lines = [hello, f"לצערנו חסר בחנות: {listed}."] + ([f"ויש פחות מהכמות שהוזמנה: {partial_text}. החיוב עודכן לפי מה שיש."] if partial else []) + [
+                     "מה תעדיפו? להמשיך בלי המוצר, לבקש תחליף, או לבטל את ההזמנה.",
+                     "בוחרים בלחיצה על הכפתור למטה. אם לא נשמע מכם, נמשיך בלי המוצר החסר."]
+        else:
+            title = f"עדכון בהזמנה #{number}"
+            text = f"יש פחות מהכמות שהזמנת: {partial_text}. המחיר עודכן לפי מה שיש. אם תעדיפו אחרת, אפשר להתקשר אלינו או לבטל בקישור."
+            lines = [hello, f"יש בחנות פחות מהכמות שהזמנת: {partial_text}.", "הסכום לתשלום עודכן לפי מה שיש.",
+                     "אם תעדיפו אחרת, אפשר להתקשר אלינו, או לבטל את ההזמנה בקישור למטה."]
         _push_order(order_id, user_id, title, text, f"/#order={order_id}&t={token}")
         if email:
-            _send_order_email(email, title, [f"שלום {name.split()[0] if name.split() else ''},", f"לצערנו חסר בחנות: {listed}.",
-                                             "מה תעדיפו? להמשיך בלי המוצר, לבקש תחליף, או לבטל את ההזמנה.",
-                                             "בוחרים בלחיצה על הכפתור למטה. אם לא נשמע מכם, נמשיך בלי המוצר החסר."], link)
+            _send_order_email(email, title, lines, link)
     except Exception as e:
         print(f"[ORDER] missing notice failed: {e}")
 

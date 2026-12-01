@@ -71,6 +71,21 @@ td.num,th.num{text-align:left;direction:ltr;font-variant-numeric:tabular-nums}
 .o-items li.miss .nm{text-decoration:line-through;color:var(--muted)}
 .o-items .q{font-weight:800;min-width:34px;text-align:center;background:var(--pink-light);border-radius:8px;padding:2px 6px}
 .o-items .nm{flex:1}
+.o-items .pthumb{width:44px;height:44px;object-fit:contain;border-radius:8px;border:1px solid #f6e3e8;background:#fff;cursor:zoom-in;flex-shrink:0}
+[data-pv]{cursor:pointer}
+.o-items .nm[data-pv]{text-decoration:underline dotted #d9b3bd;text-underline-offset:3px}
+#pv{position:fixed;inset:0;z-index:3000;background:rgba(40,20,25,.55);display:none;align-items:center;justify-content:center;padding:12px}
+#pv.open{display:flex}
+#pv .pv-box{background:#fff;border-radius:20px;width:100%;max-width:560px;max-height:96vh;overflow:auto;position:relative}
+#pv .pv-img{width:100%;aspect-ratio:1;object-fit:contain;background:#fff;display:block;cursor:zoom-in;border-radius:20px 20px 0 0}
+#pv.full .pv-box{max-width:none;height:96vh}
+#pv.full .pv-img{aspect-ratio:auto;height:calc(96vh - 10px);cursor:zoom-out}
+#pv.full .pv-info{display:none}
+#pv .pv-x{position:absolute;top:10px;left:10px;width:46px;height:46px;border-radius:50%;border:1px solid var(--pink-light);background:#fff;font-size:1.5em;cursor:pointer;z-index:2}
+#pv .pv-info{padding:14px 18px 18px}
+#pv .pv-name{font-size:1.35em;font-weight:800;margin:0 0 6px}
+#pv .pv-row{color:var(--muted);margin:3px 0;font-size:1.02em}
+#pv .pv-row b{color:var(--text)}
 .o-items .mini{font-size:.78em;border:1px solid var(--pink-light);background:#fff;border-radius:10px;padding:4px 8px;cursor:pointer;font-family:inherit;color:var(--text)}
 .o-items .mini.on{background:var(--bad);border-color:var(--bad);color:#fff}
 .o-note{background:#fff3cd;color:#856404;border-radius:10px;padding:6px 10px;font-size:.9em;margin:6px 0}
@@ -129,7 +144,9 @@ td.num,th.num{text-align:left;direction:ltr;font-variant-numeric:tabular-nums}
         <button class="btn ghost small" type="button" id="sound-btn">🔊 הפעלת צליל להזמנה חדשה</button>
         <button class="btn ghost small" type="button" id="push-btn">🔔 התראות בטלפון על הזמנות</button>
         <button class="btn ghost small" type="button" id="install-btn" style="display:none">📲 התקנה כאפליקציה</button>
+        <button class="btn ghost small" type="button" id="wake-btn" style="display:none">📱 להשאיר את המסך דלוק</button>
       </div>
+      <div id="alert-setup" class="o-note" style="display:none;background:#FDE2E2;color:#8B1A1A;font-weight:600"></div>
       <div class="tabs"><button class="tab on" type="button" data-scope="active">פעילות</button><button class="tab" type="button" data-scope="done">הושלמו (7 ימים)</button></div>
       <div id="today-line" class="note" style="margin:0 0 10px"></div>
       <div id="orders-list"><div class="empty">טוען...</div></div>
@@ -182,6 +199,47 @@ function show(v){ ['login-view','pw-view','main-view'].forEach(x => $(x).style.d
 const fmtMin = m => Math.floor(m/60) + ':' + String(m%60).padStart(2,'0');
 const money = n => '₪' + Number(n).toLocaleString('he-IL', {maximumFractionDigits: 2});
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ----- Product pictures in orders: a thumbnail per line, and the product in large on tap -----
+let prodMap = null, prodLoadedAt = 0;
+async function ensureProducts() {
+  if (prodMap && Date.now() - prodLoadedAt < 10 * 60 * 1000) return;
+  try {
+    const list = await fetch(API + '/api/products').then(r => r.json());
+    prodMap = new Map(list.map(p => [p.id, p])); prodLoadedAt = Date.now();
+  } catch (e) { prodMap = prodMap || new Map(); }
+}
+const pimg = u => !u ? '' : (u.startsWith('/') ? API + u : u);
+function thumb(pid) {
+  const p = pid && prodMap && prodMap.get(pid);
+  return p && p.image && !String(p.image).startsWith('data:') ? `<img class="pthumb" data-pv="${pid}" src="${esc(pimg(p.image))}" alt="" loading="lazy">` : '';
+}
+async function openProductPreview(pid) {
+  let p = prodMap && prodMap.get(pid);
+  try { p = { ...(p || {}), ...(await fetch(`${API}/api/products/${pid}`).then(r => r.ok ? r.json() : {})) }; } catch (e) {}
+  if (!p || !p.name) return;
+  const box = $('pv');
+  box.classList.remove('full');
+  const img = box.querySelector('.pv-img');
+  const hasImg = p.image && !String(p.image).startsWith('data:');
+  img.style.display = hasImg ? 'block' : 'none'; if (hasImg) img.src = pimg(p.image);
+  box.querySelector('.pv-name').textContent = p.name;
+  const rows = [];
+  rows.push(`<div class="pv-row">מחיר: <b>₪${Number(p.price).toFixed(2)}</b> · ${p.in_stock ? '<b style="color:var(--ok)">במלאי</b>' : '<b style="color:var(--bad)">אזל</b>'}</div>`);
+  if (p.category) rows.push(`<div class="pv-row">קטגוריה: <b>${esc(p.category)}</b></div>`);
+  if (p.barcode) rows.push(`<div class="pv-row">ברקוד: <b dir="ltr">${esc(p.barcode)}</b></div>`);
+  const size = [p.weight_grams ? p.weight_grams + ' גרם' : '', p.units_per_package ? p.units_per_package + ' יחידות' : ''].filter(Boolean).join(' · ');
+  if (size) rows.push(`<div class="pv-row">גודל: <b>${esc(size)}</b></div>`);
+  if (p.notes) rows.push(`<div class="pv-row" style="white-space:pre-line">${esc(p.notes)}</div>`);
+  rows.push(`<div class="pv-row" style="margin-top:8px">מק"ט באתר: ${p.id} · <a href="/#p=${p.id}" target="_blank" rel="noopener">פתיחה באתר</a></div>`);
+  box.querySelector('.pv-rows').innerHTML = rows.join('');
+  box.classList.add('open');
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-pv]');
+  if (t) { e.preventDefault(); openProductPreview(Number(t.dataset.pv)); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('pv').classList.remove('open'); });
 
 async function api(path, opts = {}) {
   const res = await fetch(API + path, { ...opts, headers: H() });
@@ -294,19 +352,69 @@ $('install-btn').onclick = async () => {
 // ===================== Orders =====================
 const ST_LABEL = { new: 'חדשה', preparing: 'בהכנה', ready: 'מוכנה לאיסוף', picked_up: 'נאספה', cancelled: 'בוטלה' };
 let pausePolling = false, ordersScope = 'active', ordersTimer = null, knownOrderIds = null, soundOn = false, audioCtx = null;
+// ----- Alerts for new orders -----
+// The sound is on unless someone turned it off on this device. Browsers only allow sound after a first tap on
+// the page, so the first tap anywhere "unlocks" it. While any order (site or Wolt) is still waiting to be
+// handled, the alarm repeats every 12 seconds and the phone vibrates, until someone starts handling it.
+let alarmTimer = null, waitingCount = 0, woltWaiting = 0, wakeLock = null;
+document.addEventListener('pointerdown', () => {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {}
+  refreshAlertSetup();
+}, { capture: true });
+function updateAlarm() {
+  const waiting = waitingCount + woltWaiting;
+  document.title = (waiting ? `🔔 (${waiting}) ` : '') + 'אזור צוות | Bake & Party';
+  if (waiting && !alarmTimer) {
+    alarmTimer = setInterval(() => { if (waitingCount + woltWaiting) { beep(); try { navigator.vibrate && navigator.vibrate([400, 150, 400]); } catch (e) {} } }, 12000);
+  } else if (!waiting && alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; }
+}
+async function refreshAlertSetup() {
+  const box = $('alert-setup'); const msgs = [];
+  if (!soundOn) msgs.push('🔇 הצליל כבוי במכשיר הזה. לחצו "הפעלת צליל להזמנה חדשה".');
+  else if (!audioCtx || audioCtx.state !== 'running') msgs.push('👆 לחצו פעם אחת במקום כלשהו במסך כדי שהצליל יוכל לצלצל.');
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') msgs.push('🔔 ההתראות לא פעילות בטלפון הזה, ולכן כשהמסך סגור לא יצלצל. לחצו "התראות בטלפון על הזמנות".');
+    else {
+      const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (!sub) msgs.push('🔔 ההתראות לא פעילות בטלפון הזה. לחצו "התראות בטלפון על הזמנות".');
+      else $('push-btn').textContent = '🔔 התראות פעילות במכשיר הזה';
+    }
+  } catch (e) {}
+  box.innerHTML = msgs.map(m => `<div>${m}</div>`).join('');
+  box.style.display = msgs.length ? 'block' : 'none';
+}
+// Keep the screen on while this page is open (when the phone allows it), so the alarm can be heard
+if ('wakeLock' in navigator) {
+  $('wake-btn').style.display = '';
+  const takeWake = async () => {
+    try { wakeLock = await navigator.wakeLock.request('screen'); $('wake-btn').textContent = '📱 המסך יישאר דלוק (לחיצה לכיבוי)';
+      wakeLock.addEventListener('release', () => { if (!document.hidden) return; }); } catch (e) {}
+  };
+  $('wake-btn').onclick = async () => {
+    if (wakeLock) { try { await wakeLock.release(); } catch (e) {} wakeLock = null; try { localStorage.removeItem('bp_staff_wake'); } catch (e) {}
+      $('wake-btn').textContent = '📱 להשאיר את המסך דלוק'; return; }
+    try { localStorage.setItem('bp_staff_wake', '1'); } catch (e) {}
+    takeWake();
+  };
+  document.addEventListener('visibilitychange', () => { try { if (!document.hidden && localStorage.getItem('bp_staff_wake')) takeWake(); } catch (e) {} });
+  try { if (localStorage.getItem('bp_staff_wake')) takeWake(); } catch (e) {}
+}
 function beep() {
   if (!soundOn) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.25, 0.5].forEach(t => { const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination); g.gain.value = 0.25;
-      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.15); });
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    [0, 0.3, 0.6, 1.2, 1.5, 1.8].forEach((t, k) => { const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'square'; o.frequency.value = k % 2 ? 1175 : 880; o.connect(g); g.connect(audioCtx.destination); g.gain.value = 0.35;
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.22); });
   } catch (e) {}
 }
 $('sound-btn').onclick = () => {
   soundOn = !soundOn; try { localStorage.setItem('bp_staff_sound', soundOn ? '1' : ''); } catch (e) {}
   $('sound-btn').textContent = soundOn ? '🔊 צליל פעיל (לחיצה לכיבוי)' : '🔇 הפעלת צליל להזמנה חדשה';
   if (soundOn) beep();
+  refreshAlertSetup();
 };
 $('push-btn').onclick = async () => {
   try {
@@ -320,6 +428,7 @@ $('push-btn').onclick = async () => {
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from([...raw].map(c => c.charCodeAt(0))) });
     await api('/api/notifications/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
     $('push-btn').textContent = '🔔 התראות פעילות במכשיר הזה';
+    refreshAlertSetup();
   } catch (e) { $('orders-error').textContent = e.message; }
 };
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
@@ -356,9 +465,12 @@ function orderHtml(o) {
       <a class="btn small" style="background:#25D366;margin-right:6px" target="_blank" rel="noopener" href="${waHref(o)}">💬 וואטסאפ ללקוח</a></div>
     ${o.note ? `<div class="o-note">📝 ${esc(o.note)}</div>` : ''}
     ${o.awaiting_customer ? '<div class="o-note" style="background:#FFE9D6;color:#8A4B00">⏳ ממתינים לתשובת הלקוח על מוצר חסר (נשלחה לו הודעה). אם לא יענה, ממשיכים בלי המוצר.</div>' : ''}
-    <ul class="o-items">${o.items.map(i => `<li class="${i.missing ? 'miss' : ''}" style="flex-wrap:wrap"><span class="q">${i.quantity}×</span><span class="nm">${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}${i.substitute_for ? ' <span class="tag open">תחליף שהלקוח בחר</span>' : ''}</span>
+    <ul class="o-items">${o.items.map(i => `<li class="${i.missing ? 'miss' : ''}" style="flex-wrap:wrap"><span class="q"${i.found_qty != null ? ' style="background:#FFE0B2"' : ''}>${i.found_qty != null ? i.found_qty + '/' : ''}${i.quantity}×</span>${thumb(i.product_id)}<span class="nm"${i.product_id ? ` data-pv="${i.product_id}" title="לחיצה: המוצר בגדול"` : ''}>${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}${i.substitute_for ? ' <span class="tag open">תחליף שהלקוח בחר</span>' : ''}</span>
       <span class="num">₪${(i.unit_price * i.quantity).toFixed(2)}</span>
+      ${active && !i.added_by_staff && i.quantity > 1 && !i.missing ? `<select class="mini found-sel" data-found="${i.id}" aria-label="כמה נמצאו">${
+        Array.from({ length: i.quantity + 1 }, (_, k) => i.quantity - k).map(k => `<option value="${k}"${(i.found_qty ?? i.quantity) === k ? ' selected' : ''}>${k === i.quantity ? 'נמצאו כולם' : k === 0 ? 'אף אחד' : 'נמצאו ' + k}</option>`).join('')}</select>` : ''}
       ${active && !i.added_by_staff ? `<button class="mini${i.missing ? ' on' : ''}" type="button" data-item="${i.id}" data-missing="${i.missing ? 0 : 1}" data-pid="${i.product_id || ''}">${i.missing ? 'חסר ✕' : 'חסר?'}</button>` : ''}
+      ${i.found_qty != null && !i.missing ? `<div style="width:100%;font-size:.86em;margin-top:4px;color:#9A5B00">📦 נמצאו ${i.found_qty} מתוך ${i.quantity}. המחיר עודכן והלקוח קיבל הודעה.</div>` : ''}
       ${active && i.added_by_staff ? `<button class="mini" type="button" data-del="${i.id}">הסרה</button>` : ''}
       ${i.missing ? `<div style="width:100%;font-size:.86em;margin-top:4px;color:${i.choice ? 'var(--ok)' : '#9A5B00'}">${
         i.choice === 'replace' ? (o.items.some(x => x.substitute_for === i.id) ? '💬 הלקוח בחר במקומו: <strong>' + esc(i.choice_note) + '</strong> (נוסף להזמנה)' : '💬 הלקוח מבקש תחליף: <strong>' + esc(i.choice_note) + '</strong>') : i.choice === 'remove' ? '💬 הלקוח: להמשיך בלי המוצר' : 'ממתין לתשובת הלקוח'}</div>` : ''}</li>`).join('')}</ul>
@@ -376,6 +488,7 @@ function orderHtml(o) {
 }
 async function loadOrders() {
   try {
+    await ensureProducts();
     const d = await api('/api/staff/orders?scope=' + ordersScope);
     $('orders-error').textContent = '';
     $('orders-open').checked = d.orders_open;
@@ -388,7 +501,7 @@ async function loadOrders() {
       knownOrderIds = ids;
       const waiting = d.orders.filter(o => o.status === 'new').length;
       $('orders-count').textContent = d.orders.length ? `(${d.orders.length})` : '';
-      document.title = (waiting ? `(${waiting}) ` : '') + 'אזור צוות | Bake & Party';
+      waitingCount = waiting; updateAlarm();
       $('orders-list').innerHTML = d.orders.length ? d.orders.map(orderHtml).join('') : '<div class="empty">אין הזמנות פעילות כרגע 🎉</div>';
       fresh.forEach(id => { const el = document.querySelector(`.order[data-id="${id}"]`); if (el) el.classList.add('fresh'); });
     } else {
@@ -434,6 +547,12 @@ function bindOrderButtons() {
     catch (e) { $('orders-error').textContent = e.message; }
     loadOrders();
   });
+  document.querySelectorAll('.order [data-found]').forEach(sel => sel.onchange = async () => {
+    const id = sel.closest('.order').dataset.id;
+    try { await api(`/api/staff/orders/${id}/items/${sel.dataset.found}/found`, { method: 'PATCH', body: JSON.stringify({ found: Number(sel.value) }) }); }
+    catch (e) { $('orders-error').textContent = e.message; }
+    loadOrders();
+  });
   document.querySelectorAll('.order [data-item]').forEach(b => b.onclick = async () => {
     const id = b.closest('.order').dataset.id, missing = b.dataset.missing === '1';
     try {
@@ -450,7 +569,7 @@ function woltOrderHtml(o, testMode) {
   const money = v => v == null ? '' : '₪' + Number(v).toFixed(2);
   const when = o.created_at ? new Date(o.created_at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '';
   const cls = o.status === 'received' ? 'new' : o.status === 'production' ? 'preparing' : o.status === 'ready' ? 'ready' : '';
-  const items = (o.items || []).map(it => `<li>${esc(it.name || '')} × ${esc(String(it.count || 1))}${it.total_cents != null ? ' · ' + money(it.total_cents / 100) : ''}${it.product_id ? '' : ' <span class="note" style="margin:0">(לא מקושר למוצר באתר)</span>'}</li>`).join('');
+  const items = (o.items || []).map(it => `<li>${thumb(it.product_id)}<span${it.product_id ? ` data-pv="${it.product_id}"` : ''}>${esc(it.name || '')}</span> × ${esc(String(it.count || 1))}${it.total_cents != null ? ' · ' + money(it.total_cents / 100) : ''}${it.product_id ? '' : ' <span class="note" style="margin:0">(לא מקושר למוצר באתר)</span>'}</li>`).join('');
   const btns = [];
   if (testMode) {
     if (o.status === 'received') btns.push(['accept', 'אישור (בדיקה)', ''], ['reject', 'דחייה (בדיקה)', 'ghost small']);
@@ -481,6 +600,7 @@ async function loadWoltOrders() {
     const fresh = knownWoltIds ? ids.filter(id => !knownWoltIds.includes(id)) : [];
     if (fresh.length) beep();
     knownWoltIds = ids;
+    woltWaiting = d.orders.filter(o => o.status === 'received').length; updateAlarm();   // until accepted on Wolt's tablet
     $('wolt-count').textContent = open.length ? `(${open.length})` : '';
     $('wolt-list').innerHTML = d.orders.length ? d.orders.map(o => woltOrderHtml(o, d.test_mode)).join('') : '<div class="empty">אין הזמנות וולט כרגע</div>';
     document.querySelectorAll('#wolt-list [data-wact]').forEach(b => b.onclick = async () => {
@@ -496,8 +616,9 @@ async function loadWoltOrders() {
 }
 
 function startOrders() {
-  try { soundOn = !!localStorage.getItem('bp_staff_sound'); } catch (e) {}
+  try { soundOn = localStorage.getItem('bp_staff_sound') !== ''; } catch (e) { soundOn = true; }   // on unless turned off here
   $('sound-btn').textContent = soundOn ? '🔊 צליל פעיל (לחיצה לכיבוי)' : '🔇 הפעלת צליל להזמנה חדשה';
+  refreshAlertSetup();
   loadOrders(); loadWoltOrders(); clearInterval(ordersTimer);
   ordersTimer = setInterval(() => {
     if (ordersScope === 'active' && !(pausePolling && document.querySelector('.add-sub[open]'))) loadOrders();
@@ -527,5 +648,12 @@ async function init() {
 init();
 </script>
 <script src="/ui-inputs.js"></script>
+<div id="pv" role="dialog" aria-label="המוצר בגדול" onclick="if (event.target.id === 'pv') this.classList.remove('open')">
+  <div class="pv-box">
+    <button type="button" class="pv-x" onclick="$('pv').classList.remove('open')" aria-label="סגירה">×</button>
+    <img class="pv-img" alt="" onclick="$('pv').classList.toggle('full')" title="לחיצה: הגדלה / הקטנה">
+    <div class="pv-info"><div class="pv-name"></div><div class="pv-rows"></div></div>
+  </div>
+</div>
 </body>
 </html>

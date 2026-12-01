@@ -14,9 +14,15 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push', event => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data && event.data.text() }; }
+  // A new order for the staff: its own notification, ringing and vibrating every time and staying on screen
+  // until tapped. Other messages share one tag and replace each other quietly.
+  const urgent = !!d.urgent;
   event.waitUntil(self.registration.showNotification(d.title || 'Bake & Party', {
     body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', dir: 'rtl', lang: 'he',
-    data: { url: d.url || '/' }, tag: d.tag || 'bp-news', renotify: false
+    data: { url: d.url || '/' },
+    tag: urgent ? (d.tag || 'bp-order-' + Date.now()) : (d.tag || 'bp-news'),
+    renotify: urgent, requireInteraction: urgent, silent: false,
+    vibrate: urgent ? [500, 200, 500, 200, 900] : [200]
   }));
 });
 self.addEventListener('notificationclick', event => {
