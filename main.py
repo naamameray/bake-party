@@ -614,6 +614,14 @@ try:
         CREATE INDEX IF NOT EXISTS photo_library_barcode ON photo_library (barcode);
         -- Photographed from the "what still needs a photo" list: meant for this product, waiting for approval
         ALTER TABLE photo_library ADD COLUMN IF NOT EXISTS for_product_id INT;
+        -- What was last sent to Wolt for each product (to answer "did my change reach Wolt?")
+        CREATE TABLE IF NOT EXISTS wolt_sync_sent (
+            product_id  INT PRIMARY KEY,
+            sent_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            price_cents INT,
+            enabled     BOOLEAN,
+            in_stock    BOOLEAN
+        );
         -- The last menu read from Wolt, so a restart (every deploy) doesn't lose it
         CREATE TABLE IF NOT EXISTS wolt_menu_cache (
             id   INT PRIMARY KEY,
@@ -6174,6 +6182,15 @@ def run_wolt_item_sync(force=False):
                 # Remove only what was sent and hasn't changed again since
                 for pid, queued_at, _, _, _ in rows:
                     cur.execute("DELETE FROM wolt_sync_queue WHERE product_id = %s AND queued_at = %s;", (pid, queued_at))
+                for item in data:
+                    pid = _pid_from_sku(item.get("sku"))
+                    if pid is not None and "enabled" in item:
+                        cur.execute("""INSERT INTO wolt_sync_sent (product_id, sent_at, price_cents, enabled, in_stock)
+                                       VALUES (%s, NOW(), %s, %s, %s)
+                                       ON CONFLICT (product_id) DO UPDATE SET sent_at = NOW(),
+                                           price_cents = COALESCE(EXCLUDED.price_cents, wolt_sync_sent.price_cents),
+                                           enabled = EXCLUDED.enabled, in_stock = EXCLUDED.in_stock;""",
+                                    (pid, item.get("price"), item.get("enabled"), item.get("in_stock")))
                 for sku, queued_at in removed:
                     cur.execute("DELETE FROM wolt_sync_removed WHERE sku = %s AND queued_at = %s;", (sku, queued_at))
                 state.update({"last_sent": time_module.time(), "last_count": len(data), "last_error": None, "retry_after": 0})
@@ -7194,7 +7211,18 @@ def wolt_item_check(product: str, sess: dict = Depends(require_admin)):
     if not r:
         raise HTTPException(status_code=404, detail="המוצר לא נמצא באתר")
     site = {"id": r[0], "name": r[1], "in_stock": (r[2] or 0) > 0, "barcode": r[3], "price": float(r[4]), "sku": wolt_sku(r[0]),
-            "image": r[5] or None}
+            "image": r[5] or None, "wolt_price": invoice_ai.wolt_price_from_site(float(r[4])) if float(r[4]) > 0 else None}
+    # What happened to this product's updates: waiting in the queue, and what was last sent to Wolt
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT queued_at, with_price FROM wolt_sync_queue WHERE product_id = %s;", (r[0],))
+    q = cur.fetchone()
+    cur.execute("SELECT sent_at, price_cents, enabled, in_stock FROM wolt_sync_sent WHERE product_id = %s;", (r[0],))
+    sent = cur.fetchone()
+    paused = _setting_get(cur, "wolt_sync_paused") == "1"
+    cur.close(); conn.close()
+    site["queued"] = {"at": q[0].isoformat(), "with_price": q[1], "paused": paused} if q else None
+    site["last_sent"] = ({"at": sent[0].isoformat(), "price": sent[1] / 100 if sent[1] is not None else None,
+                          "enabled": sent[2], "in_stock": sent[3]} if sent else None)
     j = _wolt_menu()
     if j.get("state") != "ready" or "wolt_items" not in j:
         return {"site": site, "wolt": None, "checked_at": None}

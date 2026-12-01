@@ -2153,7 +2153,11 @@
                                 const r = await fetch(`${API}/api/admin/wolt/item-check?product=${encodeURIComponent(q)}`, { headers: authHeaders() });
                                 const d = await r.json(); if (!r.ok) throw new Error(d.detail || 'שגיאה');
                                 const st = x => x ? '<b style="color:var(--ok);">במלאי</b>' : '<b style="color:#c62828;">אזל</b>';
-                                let h = `<b>באתר:</b> ${escHtml(d.site.name)} (#${d.site.id}, ${d.site.sku}) · ${st(d.site.in_stock)} · ${d.site.image ? (d.site.image.startsWith('http') ? 'תמונה מקושרת מבחוץ' : 'יש תמונה') : 'אין תמונה'}<br>`;
+                                let h = `<b>באתר:</b> ${escHtml(d.site.name)} (#${d.site.id}, ${d.site.sku}) · ₪${d.site.price} (בוולט אמור להיות ₪${d.site.wolt_price ?? '-'}) · ${st(d.site.in_stock)} · ${d.site.image ? (d.site.image.startsWith('http') ? 'תמונה מקושרת מבחוץ' : 'יש תמונה') : 'אין תמונה'}<br>`;
+                                const tm = t => new Date(t).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
+                                if (d.site.queued) h += `<b style="color:#c77700;">⏳ ממתין לשליחה לוולט</b> (${d.site.queued.with_price ? 'מחיר ומלאי' : 'מלאי'}, מאז ${tm(d.site.queued.at)})${d.site.queued.paused ? ' · <b style="color:#c62828;">העדכונים עצורים</b>' : ''}<br>`;
+                                if (d.site.last_sent) h += `<b>נשלח לוולט לאחרונה:</b> ${tm(d.site.last_sent.at)}${d.site.last_sent.price != null ? ' · מחיר ₪' + d.site.last_sent.price : ''} · ${d.site.last_sent.enabled === false ? 'לא פעיל' : d.site.last_sent.in_stock === false ? 'אזל' : 'פעיל'}<br>`;
+                                else if (!d.site.queued) h += '<span style="color:var(--muted);">עוד לא נשלח לוולט עדכון למוצר הזה (מאז שהתחיל הרישום).</span><br>';
                                 if (!d.wolt) h += 'אין בדיקת תפריט שמורה. לוחצים "בדיקת התפריט".';
                                 else if (!d.wolt.length) h += `<b>בוולט:</b> לא נמצא פריט עם ${d.site.sku}${d.site.barcode ? ' או עם הברקוד ' + escHtml(d.site.barcode) : ''}.`;
                                 else d.wolt.forEach(w => {
