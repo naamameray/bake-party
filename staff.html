@@ -412,9 +412,12 @@ function orderHtml(o) {
       <a class="btn small" style="background:#25D366;margin-right:6px" target="_blank" rel="noopener" href="${waHref(o)}">💬 וואטסאפ ללקוח</a></div>
     ${o.note ? `<div class="o-note">📝 ${esc(o.note)}</div>` : ''}
     ${o.awaiting_customer ? '<div class="o-note" style="background:#FFE9D6;color:#8A4B00">⏳ ממתינים לתשובת הלקוח על מוצר חסר (נשלחה לו הודעה). אם לא יענה, ממשיכים בלי המוצר.</div>' : ''}
-    <ul class="o-items">${o.items.map(i => `<li class="${i.missing ? 'miss' : ''}" style="flex-wrap:wrap"><span class="q">${i.quantity}×</span>${thumb(i.product_id)}<span class="nm"${i.product_id ? ` data-pv="${i.product_id}" title="לחיצה: המוצר בגדול"` : ''}>${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}${i.substitute_for ? ' <span class="tag open">תחליף שהלקוח בחר</span>' : ''}</span>
+    <ul class="o-items">${o.items.map(i => `<li class="${i.missing ? 'miss' : ''}" style="flex-wrap:wrap"><span class="q"${i.found_qty != null ? ' style="background:#FFE0B2"' : ''}>${i.found_qty != null ? i.found_qty + '/' : ''}${i.quantity}×</span>${thumb(i.product_id)}<span class="nm"${i.product_id ? ` data-pv="${i.product_id}" title="לחיצה: המוצר בגדול"` : ''}>${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}${i.substitute_for ? ' <span class="tag open">תחליף שהלקוח בחר</span>' : ''}</span>
       <span class="num">₪${(i.unit_price * i.quantity).toFixed(2)}</span>
+      ${active && !i.added_by_staff && i.quantity > 1 && !i.missing ? `<select class="mini found-sel" data-found="${i.id}" aria-label="כמה נמצאו">${
+        Array.from({ length: i.quantity + 1 }, (_, k) => i.quantity - k).map(k => `<option value="${k}"${(i.found_qty ?? i.quantity) === k ? ' selected' : ''}>${k === i.quantity ? 'נמצאו כולם' : k === 0 ? 'אף אחד' : 'נמצאו ' + k}</option>`).join('')}</select>` : ''}
       ${active && !i.added_by_staff ? `<button class="mini${i.missing ? ' on' : ''}" type="button" data-item="${i.id}" data-missing="${i.missing ? 0 : 1}" data-pid="${i.product_id || ''}">${i.missing ? 'חסר ✕' : 'חסר?'}</button>` : ''}
+      ${i.found_qty != null && !i.missing ? `<div style="width:100%;font-size:.86em;margin-top:4px;color:#9A5B00">📦 נמצאו ${i.found_qty} מתוך ${i.quantity}. המחיר עודכן והלקוח קיבל הודעה.</div>` : ''}
       ${active && i.added_by_staff ? `<button class="mini" type="button" data-del="${i.id}">הסרה</button>` : ''}
       ${i.missing ? `<div style="width:100%;font-size:.86em;margin-top:4px;color:${i.choice ? 'var(--ok)' : '#9A5B00'}">${
         i.choice === 'replace' ? (o.items.some(x => x.substitute_for === i.id) ? '💬 הלקוח בחר במקומו: <strong>' + esc(i.choice_note) + '</strong> (נוסף להזמנה)' : '💬 הלקוח מבקש תחליף: <strong>' + esc(i.choice_note) + '</strong>') : i.choice === 'remove' ? '💬 הלקוח: להמשיך בלי המוצר' : 'ממתין לתשובת הלקוח'}</div>` : ''}</li>`).join('')}</ul>
@@ -488,6 +491,12 @@ function bindOrderButtons() {
     if (b.dataset.st === 'cancelled' && !confirm('לבטל את ההזמנה? הלקוח יקבל עדכון.')) return;
     b.disabled = true;
     try { await api('/api/staff/orders/' + id, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.st }) }); }
+    catch (e) { $('orders-error').textContent = e.message; }
+    loadOrders();
+  });
+  document.querySelectorAll('.order [data-found]').forEach(sel => sel.onchange = async () => {
+    const id = sel.closest('.order').dataset.id;
+    try { await api(`/api/staff/orders/${id}/items/${sel.dataset.found}/found`, { method: 'PATCH', body: JSON.stringify({ found: Number(sel.value) }) }); }
     catch (e) { $('orders-error').textContent = e.message; }
     loadOrders();
   });

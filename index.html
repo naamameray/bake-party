@@ -3074,7 +3074,7 @@
                 ${o.status === 'new' || o.status === 'preparing' ? '<div class="info-box">נעדכן כשההזמנה מוכנה לאיסוף. הדף מתעדכן לבד.</div><div id="track-push"></div>' : ''}`}
                 ${missingHtml(o, missing)}
                 ${o.items.map(i => `<div class="cart-line${i.missing ? ' bad' : ''}"><img src="${esc(imgUrl(i.image))}" alt="" loading="lazy">
-                    <div><div class="nm">${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}</div><div class="pr">${i.quantity} × ${money(i.unit_price)}${i.substitute_for ? ' · התחליף שבחרת' : i.added_by_staff ? ' · תחליף' : ''}</div></div><div>${i.missing ? 'חסר' : money(i.line_total)}</div></div>`).join('')}
+                    <div><div class="nm">${i.added_by_staff || i.substitute_for ? '🔄 ' : ''}${esc(i.name)}</div><div class="pr">${i.found_qty != null ? `<b style="color:#9A5B00">נמצאו ${i.found_qty} מתוך ${i.quantity}</b> × ${money(i.unit_price)}` : `${i.quantity} × ${money(i.unit_price)}`}${i.substitute_for ? ' · התחליף שבחרת' : i.added_by_staff ? ' · תחליף' : ''}</div></div><div>${i.missing ? 'חסר' : money(i.line_total)}</div></div>`).join('')}
                 <p style="font-size:.85em; color:var(--muted);">הוזמן ב-${esc(o.created_at)}${o.note ? ' · הערה: ' + esc(o.note) : ''}</p>`;
             document.getElementById('cart-body').querySelectorAll('img').forEach(i => i.onerror = function () { this.onerror = null; this.src = PLACEHOLDER; });
             bindMissing();
