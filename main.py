@@ -6709,6 +6709,21 @@ def _wolt_menu_job_run(venue_id, user_id, previous=None):
         summary["dup_skus"] = len({d["group"] for d in dups if d["kind"] == "sku"})
         summary["linked_sold_out"] = sum(1 for v in avail.values() if not v)
         summary["linked_available"] = sum(1 for v in avail.values() if v)
+        # Products that became linked on Wolt since the last check (e.g. new products the rep just added):
+        # their stock changes were sent before Wolt had them, so send their availability now. Wolt often
+        # adds new items as inactive; this switches them on (or marks them sold out) to match the site.
+        before = set((previous or {}).get("wolt_skus") or [])
+        newly = sorted(pid for pid in skus if pid not in before) if before else []
+        if newly:
+            try:
+                conn = get_conn(); cur = conn.cursor()
+                cur.execute("""INSERT INTO wolt_sync_queue (product_id, queued_at, with_price)
+                               SELECT id, NOW(), FALSE FROM Products WHERE id = ANY(%s)
+                               ON CONFLICT (product_id) DO UPDATE SET queued_at = NOW();""", (newly,))
+                conn.commit(); cur.close(); conn.close()
+            except Exception as e:
+                print(f"[WOLT] queueing newly linked products failed: {e}")
+        summary["newly_linked"] = len(newly)
         _wolt_menu_job.update({"wolt_skus": skus, "wolt_names": names, "wolt_avail": avail, "wolt_items": details})
         _wolt_menu_job.update({"state": "ready", "checks": checks, "completion": completion, "summary": summary,
                                "at": time_module.time()})
