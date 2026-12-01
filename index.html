@@ -1433,11 +1433,13 @@
                     html += `<a href="admin.html" class="btn btn-sm btn-block">⚙️ ניהול החנות</a>`;
                     html += `<a href="/photos" class="btn btn-sm btn-block btn-ghost">📚 מאגר תמונות</a>`;
                 } else if (currentUser.role === 'employee') {
-                    html += `<a href="staff.html" class="btn btn-sm btn-block">אזור צוות</a>`;
+                    html += `<a href="staff.html" class="btn btn-sm btn-block">⏱️ אזור צוות (משמרת)</a>`;
                     html += `<a href="/photos" class="btn btn-sm btn-block btn-ghost">📚 מאגר תמונות</a>`;
                 }
-                if (currentUser.role === 'admin' || currentUser.role === 'employee')
+                if (currentUser.role === 'admin' || currentUser.role === 'employee') {
+                    html += `<a href="/staff.html" class="btn btn-sm btn-block" style="background:#2E9E5B;">🛒 הזמנות</a>`;
                     html += `<button class="btn btn-sm btn-block" style="background:#F2A33A;" onclick="openStockSheet()">📦 מלאי: מה אזל</button>`;
+                }
                 html += `<div id="notif-box"></div><button class="btn btn-sm btn-ghost btn-block" onclick="logout()">התנתקות</button>`;
                 area.innerHTML = html;
                 setTimeout(refreshNotifBox, 0);

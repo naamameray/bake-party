@@ -144,7 +144,9 @@ td.num,th.num{text-align:left;direction:ltr;font-variant-numeric:tabular-nums}
         <button class="btn ghost small" type="button" id="sound-btn">🔊 הפעלת צליל להזמנה חדשה</button>
         <button class="btn ghost small" type="button" id="push-btn">🔔 התראות בטלפון על הזמנות</button>
         <button class="btn ghost small" type="button" id="install-btn" style="display:none">📲 התקנה כאפליקציה</button>
+        <button class="btn ghost small" type="button" id="wake-btn" style="display:none">📱 להשאיר את המסך דלוק</button>
       </div>
+      <div id="alert-setup" class="o-note" style="display:none;background:#FDE2E2;color:#8B1A1A;font-weight:600"></div>
       <div class="tabs"><button class="tab on" type="button" data-scope="active">פעילות</button><button class="tab" type="button" data-scope="done">הושלמו (7 ימים)</button></div>
       <div id="today-line" class="note" style="margin:0 0 10px"></div>
       <div id="orders-list"><div class="empty">טוען...</div></div>
@@ -350,19 +352,69 @@ $('install-btn').onclick = async () => {
 // ===================== Orders =====================
 const ST_LABEL = { new: 'חדשה', preparing: 'בהכנה', ready: 'מוכנה לאיסוף', picked_up: 'נאספה', cancelled: 'בוטלה' };
 let pausePolling = false, ordersScope = 'active', ordersTimer = null, knownOrderIds = null, soundOn = false, audioCtx = null;
+// ----- Alerts for new orders -----
+// The sound is on unless someone turned it off on this device. Browsers only allow sound after a first tap on
+// the page, so the first tap anywhere "unlocks" it. While any order (site or Wolt) is still waiting to be
+// handled, the alarm repeats every 12 seconds and the phone vibrates, until someone starts handling it.
+let alarmTimer = null, waitingCount = 0, woltWaiting = 0, wakeLock = null;
+document.addEventListener('pointerdown', () => {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {}
+  refreshAlertSetup();
+}, { capture: true });
+function updateAlarm() {
+  const waiting = waitingCount + woltWaiting;
+  document.title = (waiting ? `🔔 (${waiting}) ` : '') + 'אזור צוות | Bake & Party';
+  if (waiting && !alarmTimer) {
+    alarmTimer = setInterval(() => { if (waitingCount + woltWaiting) { beep(); try { navigator.vibrate && navigator.vibrate([400, 150, 400]); } catch (e) {} } }, 12000);
+  } else if (!waiting && alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; }
+}
+async function refreshAlertSetup() {
+  const box = $('alert-setup'); const msgs = [];
+  if (!soundOn) msgs.push('🔇 הצליל כבוי במכשיר הזה. לחצו "הפעלת צליל להזמנה חדשה".');
+  else if (!audioCtx || audioCtx.state !== 'running') msgs.push('👆 לחצו פעם אחת במקום כלשהו במסך כדי שהצליל יוכל לצלצל.');
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') msgs.push('🔔 ההתראות לא פעילות בטלפון הזה, ולכן כשהמסך סגור לא יצלצל. לחצו "התראות בטלפון על הזמנות".');
+    else {
+      const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (!sub) msgs.push('🔔 ההתראות לא פעילות בטלפון הזה. לחצו "התראות בטלפון על הזמנות".');
+      else $('push-btn').textContent = '🔔 התראות פעילות במכשיר הזה';
+    }
+  } catch (e) {}
+  box.innerHTML = msgs.map(m => `<div>${m}</div>`).join('');
+  box.style.display = msgs.length ? 'block' : 'none';
+}
+// Keep the screen on while this page is open (when the phone allows it), so the alarm can be heard
+if ('wakeLock' in navigator) {
+  $('wake-btn').style.display = '';
+  const takeWake = async () => {
+    try { wakeLock = await navigator.wakeLock.request('screen'); $('wake-btn').textContent = '📱 המסך יישאר דלוק (לחיצה לכיבוי)';
+      wakeLock.addEventListener('release', () => { if (!document.hidden) return; }); } catch (e) {}
+  };
+  $('wake-btn').onclick = async () => {
+    if (wakeLock) { try { await wakeLock.release(); } catch (e) {} wakeLock = null; try { localStorage.removeItem('bp_staff_wake'); } catch (e) {}
+      $('wake-btn').textContent = '📱 להשאיר את המסך דלוק'; return; }
+    try { localStorage.setItem('bp_staff_wake', '1'); } catch (e) {}
+    takeWake();
+  };
+  document.addEventListener('visibilitychange', () => { try { if (!document.hidden && localStorage.getItem('bp_staff_wake')) takeWake(); } catch (e) {} });
+  try { if (localStorage.getItem('bp_staff_wake')) takeWake(); } catch (e) {}
+}
 function beep() {
   if (!soundOn) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.25, 0.5].forEach(t => { const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination); g.gain.value = 0.25;
-      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.15); });
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    [0, 0.3, 0.6, 1.2, 1.5, 1.8].forEach((t, k) => { const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'square'; o.frequency.value = k % 2 ? 1175 : 880; o.connect(g); g.connect(audioCtx.destination); g.gain.value = 0.35;
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.22); });
   } catch (e) {}
 }
 $('sound-btn').onclick = () => {
   soundOn = !soundOn; try { localStorage.setItem('bp_staff_sound', soundOn ? '1' : ''); } catch (e) {}
   $('sound-btn').textContent = soundOn ? '🔊 צליל פעיל (לחיצה לכיבוי)' : '🔇 הפעלת צליל להזמנה חדשה';
   if (soundOn) beep();
+  refreshAlertSetup();
 };
 $('push-btn').onclick = async () => {
   try {
@@ -376,6 +428,7 @@ $('push-btn').onclick = async () => {
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from([...raw].map(c => c.charCodeAt(0))) });
     await api('/api/notifications/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
     $('push-btn').textContent = '🔔 התראות פעילות במכשיר הזה';
+    refreshAlertSetup();
   } catch (e) { $('orders-error').textContent = e.message; }
 };
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
@@ -448,7 +501,7 @@ async function loadOrders() {
       knownOrderIds = ids;
       const waiting = d.orders.filter(o => o.status === 'new').length;
       $('orders-count').textContent = d.orders.length ? `(${d.orders.length})` : '';
-      document.title = (waiting ? `(${waiting}) ` : '') + 'אזור צוות | Bake & Party';
+      waitingCount = waiting; updateAlarm();
       $('orders-list').innerHTML = d.orders.length ? d.orders.map(orderHtml).join('') : '<div class="empty">אין הזמנות פעילות כרגע 🎉</div>';
       fresh.forEach(id => { const el = document.querySelector(`.order[data-id="${id}"]`); if (el) el.classList.add('fresh'); });
     } else {
@@ -547,6 +600,7 @@ async function loadWoltOrders() {
     const fresh = knownWoltIds ? ids.filter(id => !knownWoltIds.includes(id)) : [];
     if (fresh.length) beep();
     knownWoltIds = ids;
+    woltWaiting = d.orders.filter(o => o.status === 'received').length; updateAlarm();   // until accepted on Wolt's tablet
     $('wolt-count').textContent = open.length ? `(${open.length})` : '';
     $('wolt-list').innerHTML = d.orders.length ? d.orders.map(o => woltOrderHtml(o, d.test_mode)).join('') : '<div class="empty">אין הזמנות וולט כרגע</div>';
     document.querySelectorAll('#wolt-list [data-wact]').forEach(b => b.onclick = async () => {
@@ -562,8 +616,9 @@ async function loadWoltOrders() {
 }
 
 function startOrders() {
-  try { soundOn = !!localStorage.getItem('bp_staff_sound'); } catch (e) {}
+  try { soundOn = localStorage.getItem('bp_staff_sound') !== ''; } catch (e) { soundOn = true; }   // on unless turned off here
   $('sound-btn').textContent = soundOn ? '🔊 צליל פעיל (לחיצה לכיבוי)' : '🔇 הפעלת צליל להזמנה חדשה';
+  refreshAlertSetup();
   loadOrders(); loadWoltOrders(); clearInterval(ordersTimer);
   ordersTimer = setInterval(() => {
     if (ordersScope === 'active' && !(pausePolling && document.querySelector('.add-sub[open]'))) loadOrders();

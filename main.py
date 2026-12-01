@@ -3160,20 +3160,26 @@ PUSH_MIN_INTERVAL_HOURS = 12
 def _push_configured():
     return bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY)
 
-def _send_push_rows(rows, title, body, url="/", table="push_subscriptions"):
-    """rows: [(sub_id, endpoint, p256dh, auth)]. Sends, and deletes subscriptions that are no longer valid. Returns how many were sent."""
+def _send_push_rows(rows, title, body, url="/", table="push_subscriptions", urgent=False):
+    """rows: [(sub_id, endpoint, p256dh, auth)]. Sends, and deletes subscriptions that are no longer valid. Returns how many were sent.
+    urgent: a new order for the staff. Delivered at once (Urgency: high), and shown as its own notification that
+    rings and vibrates again and stays until tapped (a shared tag would replace the previous one silently)."""
     if not rows:
         return 0
     if not _push_configured():
         _log_notify("push", f"{len(rows)} מכשירים", title, False, "התראות לטלפון לא מוגדרות בשרת (חסרים VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)")
         return 0
     from pywebpush import webpush, WebPushException
-    payload = json.dumps({"title": title, "body": body, "url": url}, ensure_ascii=False)
+    msg = {"title": title, "body": body, "url": url}
+    if urgent:
+        msg.update({"urgent": True, "tag": "bp-order-" + uuid.uuid4().hex[:10]})
+    payload = json.dumps(msg, ensure_ascii=False)
     sent, dead = 0, []
     for sub_id, endpoint, p256dh, auth in rows:
         try:
             webpush(subscription_info={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
-                    data=payload, vapid_private_key=VAPID_PRIVATE_KEY, vapid_claims={"sub": VAPID_SUBJECT}, ttl=60 * 60 * 24)
+                    data=payload, vapid_private_key=VAPID_PRIVATE_KEY, vapid_claims={"sub": VAPID_SUBJECT}, ttl=60 * 60 * 24,
+                    headers={"Urgency": "high"} if urgent else None)
             sent += 1
             _log_notify("push", _push_target(endpoint), title, True)
         except WebPushException as e:
@@ -3219,7 +3225,7 @@ def push_to_staff(title, body, url="/staff.html"):
     rows = cur.fetchall(); cur.close(); conn.close()
     if not rows:
         _log_notify("push", "צוות", title, False, "אף מכשיר של הצוות לא הפעיל התראות (במסך הצוות: \"התראות בטלפון על הזמנות\")")
-    return _send_push_rows(rows, title, body, url)
+    return _send_push_rows(rows, title, body, url, urgent=True)
 
 def _setting_get(cur, key):
     cur.execute("SELECT value FROM settings WHERE key = %s;", (key,)); r = cur.fetchone()
