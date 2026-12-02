@@ -115,6 +115,15 @@ header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;colo
 .day{color:var(--brand)!important}
 .note.info{background:var(--brand-soft)!important;color:#8E2F4B!important}
 .toast{background:var(--ink)!important;border-radius:999px!important}
+
+/* Computer: all categories visible (wrapping onto more rows, nothing cut off) and a list of comfortable width */
+@media (min-width:760px){
+  .chips{flex-wrap:wrap;overflow:visible}
+  .filters .chips,#list{max-width:980px;margin-left:auto;margin-right:auto}
+  #list{background:var(--card);border-radius:18px;box-shadow:var(--shadow);margin-top:14px;margin-bottom:30px;overflow:hidden;padding:0 0 6px}
+  .group{background:var(--bg)}
+  header .search,header .top{max-width:980px;margin-left:auto;margin-right:auto}
+}
 </style>
 </head>
 <body>
