@@ -13,9 +13,13 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{font-family:'Rubik','Segoe UI',Tahoma,sans-serif;background:var(--cream);color:var(--text);margin:0}
-header{background:var(--pink-light);padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-header h1{color:var(--pink-dark);margin:0;font-size:1.2em}
-header a{color:var(--pink-dark);font-weight:700;text-decoration:none}
+header{position:sticky;top:0;z-index:20;background:linear-gradient(120deg,#FF85A2,#E05276);color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+header h1{display:flex;align-items:center;gap:10px;margin:0;font-size:1.15em;color:#fff}
+header h1 img{width:40px;height:40px;border-radius:12px;object-fit:cover;box-shadow:0 2px 8px rgba(0,0,0,.12);background:#fff}
+header h1 small{display:block;font-size:.62em;font-weight:500;color:#FFE4EC;margin-top:1px}
+header nav{display:flex;gap:6px}
+header nav a{background:rgba(255,255,255,.22);color:#fff;border-radius:999px;padding:8px 12px;font-size:.92em;text-decoration:none;white-space:nowrap}
+@media (max-width:480px){header nav .lbl{display:none}header nav a{padding:8px 11px;font-size:1.05em}}
 .wrap{max-width:900px;margin:16px auto;padding:0 16px}
 .card{background:#fff;border:2px solid var(--pink-light);border-radius:18px;padding:16px;margin-bottom:16px}
 .card h2{margin:0 0 8px;font-size:1.1em;color:var(--pink-dark)}
@@ -55,8 +59,12 @@ input:focus{outline:none;border-color:var(--pink-main)}
 </head>
 <body>
 <header>
-  <h1>📚 מאגר תמונות</h1>
-  <div style="display:flex;gap:14px"><a href="/">לאתר</a><a href="/staff.html">אזור צוות</a></div>
+  <h1><img src="/logo-web.jpg" alt=""><span>📚 מאגר תמונות<small>Bake & Party · צוות</small></span></h1>
+  <nav>
+    <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span></a>
+    <a href="/app" title="מוצרים" aria-label="מוצרים">📦<span class="lbl"> מוצרים</span></a>
+    <a href="/" title="לאתר" aria-label="לאתר">🏠<span class="lbl"> לאתר</span></a>
+  </nav>
 </header>
 <div class="wrap">
   <div id="login-needed" class="card" hidden>
@@ -69,7 +77,7 @@ input:focus{outline:none;border-color:var(--pink-main)}
     <div class="card">
       <h2>העלאת תמונות</h2>
       <p class="muted" style="margin-top:0">מצלמים כל מוצר מקדימה, מוצר אחד בכל תמונה. אפשר להעלות הרבה תמונות ביחד מהגלריה.
-        כל תמונה מסודרת לבד: רקע לבן, מוצר במרכז, יישור. אם הברקוד מופיע בתמונה, הוא נקרא ונשמר.</p>
+        התמונות נשמרות בדיוק כמו שצילמתם. אם הברקוד מופיע בתמונה, הוא נקרא ונשמר.</p>
       <input type="text" id="label" placeholder="שם המוצר (לא חובה, עוזר למצוא אחר כך)" maxlength="200">
       <div class="big-btns">
         <button class="btn" type="button" id="cam-btn">📸 צילום</button>

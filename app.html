@@ -7,7 +7,7 @@
 <link rel="manifest" href="/manifest-staff.webmanifest">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
-<meta name="theme-color" content="#2B1E22">
+<meta name="theme-color" content="#E05276">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="B&P חנות">
 <title>מוצרים | Bake & Party</title>
@@ -70,6 +70,51 @@ main{padding:4px 0 80px}
 .login a{display:inline-block;margin-top:12px;background:var(--ink);color:#fff;border-radius:999px;padding:12px 20px;text-decoration:none}
 .top a .lbl{white-space:nowrap}
 @media (max-width:480px){.top a .lbl{display:none}.top a{padding:8px 11px;font-size:1.05em}}
+
+/* ===== Site look (same colours and style as the shop: pink gradient header, cream background, soft pink cards) ===== */
+:root{--bg:#FFF9F5;--card:#fff;--ink:#4A2E35;--muted:#9B7B82;--line:#FFE1E8;--accent:#E05276;--brand:#E05276;--brand-2:#FF85A2;--brand-soft:#FFE4EC;
+  --ok:#2E8B57;--ok-bg:#E3F4EA;--bad:#E5383B;--new:#E05276;--accent-bg:#FFE4EC;--shadow:0 6px 20px rgba(224,82,118,.10)}
+header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;color:#fff}
+.top h1{display:flex;align-items:center;gap:10px;font-size:1.15em;font-weight:700}
+.top h1 img{width:40px;height:40px;border-radius:12px;object-fit:cover;box-shadow:0 2px 8px rgba(0,0,0,.12);background:#fff}
+.top h1 small{display:block;font-size:.62em;font-weight:500;color:#FFE4EC;margin-top:1px}
+.top a,.top button{background:rgba(255,255,255,.22)!important;color:#fff}
+.top a:hover{background:rgba(255,255,255,.32)!important}
+.top .badge{background:#fff!important;color:var(--brand)}
+.search input{border:none;box-shadow:0 2px 8px rgba(0,0,0,.08);border-radius:999px!important;color:var(--ink)}
+.chip{border-color:var(--line)!important;color:var(--ink)}
+.chip:hover{border-color:var(--brand-2)!important;color:var(--brand)}
+.chip.on{background:var(--brand)!important;border-color:var(--brand)!important;color:#fff!important}
+.group{color:var(--brand)!important}
+.row{border-bottom-color:var(--line)!important}
+.row img,.row .noimg{border-radius:14px!important;border-color:var(--line)!important}
+.row .noimg,.item .noph{background:var(--brand-soft)!important}
+.more{border-color:var(--line)!important}
+.card,.box,.tile{border-radius:18px!important;box-shadow:var(--shadow)!important}
+.card.new{box-shadow:0 0 0 2px var(--brand),var(--shadow)!important}
+.tab{color:rgba(255,255,255,.8)!important}
+.tab.on{color:#fff!important;border-bottom-color:#fff!important;font-weight:700}
+.tab .n{background:rgba(255,255,255,.25)!important;color:#fff}
+.tab[data-t=new] .n.hot{background:#fff!important;color:var(--brand)!important}
+.pill-sw.on{background:#fff!important;color:var(--ok)!important}.pill-sw.on .dot{background:var(--ok)!important}
+.pill-sw.off{background:rgba(255,255,255,.22)!important;color:#fff!important}
+.d-head .back,.d-head .more{background:rgba(255,255,255,.25)!important}
+#d-tag{background:#fff!important}
+.qty{background:var(--brand-soft)!important;color:var(--brand)!important}
+.qty.multi{background:var(--brand)!important;color:#fff!important}
+.go{background:var(--brand)!important;border-radius:999px!important;box-shadow:0 6px 16px rgba(224,82,118,.28)}
+.go.ready{background:var(--ok)!important;box-shadow:0 6px 16px rgba(46,139,87,.25)}
+.sheet{border-radius:24px 24px 0 0!important}
+.sheet .primary,.login a,.load-more:hover{background:var(--brand)!important;color:#fff!important}
+.sheet button{border-radius:999px!important}
+.tile.big{background:linear-gradient(120deg,#FF85A2,#E05276)!important}
+.prog i{background:linear-gradient(90deg,#FF85A2,#E05276)!important}
+.chk.on{background:var(--ok)!important;border-color:var(--ok)!important}
+.chk{border-color:#F3C6D2!important}
+.stepper,.mini,.dates input{border-color:var(--line)!important}
+.day{color:var(--brand)!important}
+.note.info{background:var(--brand-soft)!important;color:#8E2F4B!important}
+.toast{background:var(--ink)!important;border-radius:999px!important}
 </style>
 </head>
 <body>
@@ -82,7 +127,7 @@ main{padding:4px 0 80px}
 <div id="main" hidden>
   <header>
     <div class="top">
-      <h1>📦 מוצרים</h1>
+      <h1><img src="/logo-web.jpg" alt=""><span>📦 מוצרים<small>Bake & Party · צוות</small></span></h1>
       <nav>
         <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
         <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
