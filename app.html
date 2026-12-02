@@ -68,6 +68,8 @@ main{padding:4px 0 80px}
 #zoom .cap{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:var(--muted);font-size:.9em}
 .login{max-width:420px;margin:60px auto;background:#fff;border-radius:18px;padding:22px;text-align:center}
 .login a{display:inline-block;margin-top:12px;background:var(--ink);color:#fff;border-radius:999px;padding:12px 20px;text-decoration:none}
+.top a .lbl{white-space:nowrap}
+@media (max-width:480px){.top a .lbl{display:none}.top a{padding:8px 11px;font-size:1.05em}}
 </style>
 </head>
 <body>
@@ -82,9 +84,10 @@ main{padding:4px 0 80px}
     <div class="top">
       <h1>📦 מוצרים</h1>
       <nav>
-        <a href="/staff.html#orders">🛒 הזמנות<span class="badge" id="orders-badge" hidden></span></a>
-        <a href="/staff.html#shift">⏱️ משמרת</a>
-        <a href="/admin.html" id="admin-link" hidden>⚙️ ניהול</a>
+        <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
+        <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
+        <a href="/staff.html#shift" title="משמרת" aria-label="משמרת">⏱️<span class="lbl"> משמרת</span></a>
+        <a href="/admin.html" id="admin-link" hidden title="ניהול" aria-label="ניהול">⚙️<span class="lbl"> ניהול</span></a>
       </nav>
     </div>
     <div class="search"><input type="search" id="q" placeholder="חיפוש מוצר לפי שם או ברקוד" autocomplete="off"></div>
@@ -111,7 +114,7 @@ const $ = id => document.getElementById(id);
 const token = () => { try { return localStorage.getItem('bp_token'); } catch (e) { return null; } };
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const img = u => !u ? '' : (u.startsWith('/') ? API + u : u);
-let me = null, products = [], cats = [], catSel = 'all', stSel = 'all', shown = 80, qTimer = null;
+let me = null, products = [], cats = [], catSel = 'all', stSel = 'all', shown = 80, qTimer = null, loaded = false;
 
 async function api(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' } });
@@ -124,7 +127,8 @@ function toast(t) { const el = $('toast'); el.textContent = t; el.style.display 
 
 async function load() {
   const d = await api('/api/staff/products');
-  products = d.products; cats = d.categories;
+  if (!d || !Array.isArray(d.products)) throw new Error('השרת לא החזיר את רשימת המוצרים');
+  products = d.products; cats = d.categories || []; loaded = true;
   $('cat-chips').innerHTML = `<button class="chip${catSel === 'all' ? ' on' : ''}" data-cat="all" type="button">כל הקטגוריות</button>` +
     cats.map(c => `<button class="chip${String(catSel) === String(c.id) ? ' on' : ''}" data-cat="${c.id}" type="button">${esc(c.name)}</button>`).join('');
   $('cat-chips').querySelectorAll('[data-cat]').forEach(b => b.onclick = () => {
@@ -141,6 +145,7 @@ function search(q) {
   return p => words.every(w => p.name.toLowerCase().includes(w) || String(p.id) === w);
 }
 function render() {
+  if (!loaded) return;          // never show "0 products" before the list has arrived
   const f = search($('q').value);
   const inCat = products.filter(p => (catSel === 'all' || String(p.main_id) === String(catSel)) && (!f || f(p)));
   const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
@@ -250,7 +255,18 @@ $('status-chips').querySelectorAll('[data-st]').forEach(b => b.onclick = () => {
 $('q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = 80; render(); }, 200); };
 function fitHeader() { document.documentElement.style.setProperty('--hh', document.querySelector('header').offsetHeight + 'px'); }
 window.addEventListener('resize', fitHeader);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitHeader);
 
+// The first load retries by itself (e.g. right after an update of the site), and shows what went wrong
+async function firstLoad(attempt = 1) {
+  $('list').innerHTML = '<div class="empty">טוען את המוצרים...</div>';
+  try { await load(); fitHeader(); }
+  catch (e) {
+    if (attempt < 3) { setTimeout(() => firstLoad(attempt + 1), 2500 * attempt); return; }
+    $('list').innerHTML = `<div class="empty">⚠️ לא הצלחתי לטעון את המוצרים: ${esc(e.message)}<br><br><button class="load-more" type="button" id="retry">נסו שוב</button></div>`;
+    $('retry').onclick = () => firstLoad(1);
+  }
+}
 // waiting orders count on the orders button
 async function badge() {
   try { const d = await api('/api/staff/orders?scope=active'); const n = d.orders.filter(o => o.status === 'new').length;
@@ -262,9 +278,9 @@ async function badge() {
   try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
   if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
   $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; fitHeader();
-  try { await load(); } catch (e) { $('list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  await firstLoad();
   badge(); setInterval(badge, 20000);
-  setInterval(() => { if (!document.hidden && !$('veil').classList.contains('open')) load().catch(() => {}); }, 60000);   // others' changes
+  setInterval(() => { if (loaded && !document.hidden && !$('veil').classList.contains('open')) load().catch(() => {}); }, 60000);   // others' changes
   const s = document.createElement('script'); s.src = '/staff-alerts.js'; document.body.appendChild(s);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();

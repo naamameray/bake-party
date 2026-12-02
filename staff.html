@@ -213,7 +213,8 @@ async function ensureProducts() {
 const pimg = u => !u ? '' : (u.startsWith('/') ? API + u : u);
 function thumb(pid) {
   const p = pid && prodMap && prodMap.get(pid);
-  return p && p.image && !String(p.image).startsWith('data:') ? `<img class="pthumb" data-pv="${pid}" src="${esc(pimg(p.image))}" alt="" loading="lazy">` : '';
+  // a photo whose file is missing on the server is simply left out (no broken-image icon)
+  return p && p.image && !String(p.image).startsWith('data:') ? `<img class="pthumb" data-pv="${pid}" src="${esc(pimg(p.image))}" alt="" loading="lazy" onerror="this.remove()">` : '';
 }
 async function openProductPreview(pid) {
   let p = prodMap && prodMap.get(pid);
@@ -263,7 +264,9 @@ async function loginStep(path, body) {
     setToken(d.token);
     if (d.user.must_change_password) { $('pw-old').value = $('password').value; show('pw-view'); return; }
     // Employees start on the product list (like Wolt's store app); orders and shift are one tap away
-    if (new URLSearchParams(location.search).get('next') === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
+    const nx = new URLSearchParams(location.search).get('next');
+    if (nx === 'orders') { location.href = '/orders'; return; }
+    if (nx === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
     start(d.user);
   } catch (e) { $('login-error').textContent = e.message; }
 }
@@ -654,7 +657,7 @@ init();
 <div id="pv" role="dialog" aria-label="המוצר בגדול" onclick="if (event.target.id === 'pv') this.classList.remove('open')">
   <div class="pv-box">
     <button type="button" class="pv-x" onclick="$('pv').classList.remove('open')" aria-label="סגירה">×</button>
-    <img class="pv-img" alt="" onclick="$('pv').classList.toggle('full')" title="לחיצה: הגדלה / הקטנה">
+    <img class="pv-img" alt="" onclick="$('pv').classList.toggle('full')" onerror="this.style.display='none'" title="לחיצה: הגדלה / הקטנה">
     <div class="pv-info"><div class="pv-name"></div><div class="pv-rows"></div></div>
   </div>
 </div>

@@ -421,6 +421,15 @@ try:
     # Fewer found in the store than ordered (e.g. 3 of 4): the quantity actually given, and whether the customer was told
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS found_qty INTEGER;")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS found_notified INTEGER;")
+    # ticked off while collecting the order in the store (the staff orders screen)
+    init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS picked BOOLEAN NOT NULL DEFAULT FALSE;")
+    # Library photos stay exactly as photographed; the clean-up (white background) happens only when the
+    # admin picks one for a product and asks for it. Photos cleaned before this change go back to the original.
+    try:
+        init_cur.execute("UPDATE photo_library SET url = original_url WHERE used_product_id IS NULL AND original_url IS NOT NULL "
+                         "AND url IS DISTINCT FROM original_url AND status = 'ready';")
+    except Exception as e:
+        print(f"[LIB] restoring original photos skipped: {e}")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_choice VARCHAR(20);")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_note TEXT;")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS added_by_staff BOOLEAN NOT NULL DEFAULT FALSE;")
@@ -2167,11 +2176,7 @@ def _lib_process_pending():
                 data = f.read()
             codes = _decode_barcodes(data)
             barcode = codes[0] if codes else None
-            try:
-                url = _save_image_bytes(data)
-            except Exception as e:
-                print(f"[LIB] clean-up of photo {pid} failed: {e}")
-                url = orig
+            url = orig           # kept as photographed (only read for a barcode)
         except Exception as e:
             print(f"[LIB] photo {pid} could not be read: {e}")
             status = "failed"
@@ -2357,21 +2362,31 @@ def _image_in_use(url):
 
 class LibraryUseBody(BaseModel):
     product_id: Optional[int] = None
+    clean: bool = False          # True: white background / centred copy for the product; False: the photo as is
+    mark_only: bool = False      # only mark as used (the product already got the photo when it was created)
 
 @app.post("/api/library/photos/{photo_id}/use")
 def library_use(photo_id: int, body: LibraryUseBody, sess: dict = Depends(require_admin)):
     """Marks a library photo as used. With product_id, also sets it as that product's photo right away."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT url, status FROM photo_library WHERE id = %s;", (photo_id,))
+    cur.execute("SELECT COALESCE(original_url, url), status FROM photo_library WHERE id = %s;", (photo_id,))
     r = cur.fetchone()
     if not r or not r[0]:
         cur.close(); conn.close()
         raise HTTPException(status_code=400, detail="התמונה עוד בעיבוד או לא נמצאה")
-    if body.product_id:
-        cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (r[0], body.product_id))
+    url = r[0]
+    if body.clean:
+        # A cleaned copy for the product; the library photo itself stays as photographed
+        try:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(url)), "rb") as f:
+                url = _save_image_bytes(f.read())
+        except Exception as e:
+            print(f"[LIB] clean-up of photo {photo_id} failed, using it as is: {e}")
+    if body.product_id and not body.mark_only:
+        cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, body.product_id))
     cur.execute("UPDATE photo_library SET used_product_id = %s, used_at = NOW() WHERE id = %s;", (body.product_id, photo_id))
     conn.commit(); cur.close(); conn.close()
-    return {"ok": True, "url": r[0]}
+    return {"ok": True, "url": url}
 
 # --- Find a product from a photo ---
 _identify_hits = defaultdict(list)
@@ -3535,12 +3550,13 @@ def _order_dict(cur, row, with_items=True, staff=False):
     if staff:
         d.update({"phone": phone, "email": email or "", "registered": bool(user_id), "track_url": _track_link(oid, token)})
     if with_items:
-        cur.execute("SELECT id, product_id, name, unit_price, quantity, missing, image_url, customer_choice, customer_note, added_by_staff, substitute_for, found_qty "
+        cur.execute("SELECT id, product_id, name, unit_price, quantity, missing, image_url, customer_choice, customer_note, added_by_staff, substitute_for, found_qty, picked "
                     "FROM order_items WHERE order_id = %s ORDER BY id;", (oid,))
         d["items"] = [{"id": r[0], "product_id": r[1], "name": r[2], "unit_price": float(r[3]), "quantity": r[4],
                        "found_qty": r[11],     # None = everything that was ordered was found
                        "line_total": round(float(r[3]) * (r[11] if r[11] is not None else r[4]), 2), "missing": bool(r[5]), "image": r[6] or PLACEHOLDER,
-                       "choice": r[7], "choice_note": r[8] or "", "added_by_staff": bool(r[9]), "substitute_for": r[10]}
+                       "choice": r[7], "choice_note": r[8] or "", "added_by_staff": bool(r[9]), "substitute_for": r[10],
+                       "picked": bool(r[12])}
                       for r in cur.fetchall()]
         d["awaiting_customer"] = status in ORDER_ACTIVE and any(i["missing"] and not i["choice"] for i in d["items"])
     return d
@@ -3782,7 +3798,7 @@ class OrderItemBody(BaseModel):
 def staff_update_order_item(order_id: int, item_id: int, body: OrderItemBody, sess: dict = Depends(require_staff)):
     """Marks an item missing in the store. The order total updates accordingly."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE order_items SET missing = %s, found_qty = NULL, customer_choice = NULL, customer_note = NULL "
+    cur.execute("UPDATE order_items SET missing = %s, found_qty = NULL, picked = FALSE, customer_choice = NULL, customer_note = NULL "
                 "WHERE id = %s AND order_id = %s RETURNING name;", (body.missing, item_id, order_id))
     r = cur.fetchone()
     if not r:
@@ -3800,6 +3816,58 @@ def staff_update_order_item(order_id: int, item_id: int, body: OrderItemBody, se
         _schedule_missing_notice(order_id)
     return {"ok": True, "total": total}
 
+class OrderItemPickedBody(BaseModel):
+    picked: bool
+
+@app.patch("/api/staff/orders/{order_id}/items/{item_id}/picked")
+def staff_set_picked(order_id: int, item_id: int, body: OrderItemPickedBody, sess: dict = Depends(require_staff)):
+    """Ticks an item off while collecting the order (like Wolt's store app). Shared, so two devices see the same."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE order_items SET picked = %s WHERE id = %s AND order_id = %s RETURNING id;", (body.picked, item_id, order_id))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not ok:
+        raise HTTPException(status_code=404, detail="הפריט לא נמצא")
+    return {"ok": True}
+
+@app.get("/api/staff/orders/history")
+def staff_orders_history(date_from: str = "", date_to: str = "", sess: dict = Depends(require_staff)):
+    """Orders between two dates (Israel time, inclusive), site and Wolt, with totals: how many, how much money."""
+    def _d(v, dflt):
+        try:
+            return date.fromisoformat(v) if v else dflt
+        except ValueError:
+            raise HTTPException(status_code=400, detail="תאריך לא תקין")
+    today = _il(datetime.now(timezone.utc)).date()
+    d1, d2 = _d(date_from, today), _d(date_to, today)
+    if d2 < d1:
+        d1, d2 = d2, d1
+    if (d2 - d1).days > 400:
+        raise HTTPException(status_code=400, detail="אפשר עד שנה בכל פעם")
+    lo, hi = d1.isoformat(), (d2 + timedelta(days=1)).isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    rng = "created_at >= (%s::timestamp AT TIME ZONE 'Asia/Jerusalem') AND created_at < (%s::timestamp AT TIME ZONE 'Asia/Jerusalem')"
+    cur.execute(f"SELECT {_ORDER_COLS} FROM orders WHERE {rng} ORDER BY id DESC LIMIT 500;", (lo, hi))
+    site = [_order_dict(cur, r, staff=True) for r in cur.fetchall()]
+    cur.execute("""SELECT order_id, order_number, status, consumer_name, items, total_cents, COALESCE(wolt_created_at, updated_at)
+                   FROM wolt_orders WHERE COALESCE(wolt_created_at, updated_at) >= (%s::timestamp AT TIME ZONE 'Asia/Jerusalem')
+                     AND COALESCE(wolt_created_at, updated_at) < (%s::timestamp AT TIME ZONE 'Asia/Jerusalem')
+                   ORDER BY 7 DESC LIMIT 500;""", (lo, hi))
+    wolt = [{"id": r[0], "number": r[1] or "", "status": r[2], "status_label": WOLT_STATUS_HE.get(r[2] or "", r[2] or ""),
+             "name": r[3] or "", "items": json.loads(r[4]) if r[4] else [], "total": (r[5] or 0) / 100 if r[5] is not None else None,
+             "created_at": _il(r[6]).strftime("%d/%m %H:%M") if r[6] else "", "created_iso": _il(r[6]).isoformat() if r[6] else None}
+            for r in cur.fetchall()]
+    cur.close(); conn.close()
+    done = [o for o in site if o["status"] == "picked_up"]
+    wdone = [o for o in wolt if o["status"] == "delivered"]
+    summary = {"site_count": len(site), "site_done": len(done), "site_revenue": round(sum(o["total"] for o in done), 2),
+               "site_cancelled": sum(1 for o in site if o["status"] == "cancelled"),
+               "site_open": sum(1 for o in site if o["status"] in ORDER_ACTIVE),
+               "wolt_count": len(wolt), "wolt_done": len(wdone), "wolt_revenue": round(sum(o["total"] or 0 for o in wdone), 2),
+               "wolt_cancelled": sum(1 for o in wolt if o["status"] == "rejected")}
+    summary["count"] = summary["site_count"] + summary["wolt_count"]
+    summary["revenue"] = round(summary["site_revenue"] + summary["wolt_revenue"], 2)
+    return {"from": d1.isoformat(), "to": d2.isoformat(), "summary": summary, "orders": site, "wolt_orders": wolt}
+
 class OrderItemFoundBody(BaseModel):
     found: int
 
@@ -3816,12 +3884,12 @@ def staff_set_found_quantity(order_id: int, item_id: int, body: OrderItemFoundBo
     qty, name = r
     found = max(0, min(int(body.found), qty))
     if found == 0:
-        cur.execute("UPDATE order_items SET found_qty = NULL, missing = TRUE, customer_choice = NULL, customer_note = NULL WHERE id = %s;", (item_id,))
+        cur.execute("UPDATE order_items SET found_qty = NULL, missing = TRUE, picked = FALSE, customer_choice = NULL, customer_note = NULL WHERE id = %s;", (item_id,))
     elif found == qty:
-        cur.execute("UPDATE order_items SET found_qty = NULL, missing = FALSE WHERE id = %s;", (item_id,))
+        cur.execute("UPDATE order_items SET found_qty = NULL, missing = FALSE, picked = TRUE WHERE id = %s;", (item_id,))
         cur.execute("DELETE FROM order_items WHERE order_id = %s AND substitute_for = %s;", (order_id, item_id))
     else:
-        cur.execute("UPDATE order_items SET found_qty = %s, missing = FALSE WHERE id = %s;", (found, item_id))
+        cur.execute("UPDATE order_items SET found_qty = %s, missing = FALSE, picked = TRUE WHERE id = %s;", (found, item_id))
         cur.execute("DELETE FROM order_items WHERE order_id = %s AND substitute_for = %s;", (order_id, item_id))
     _recalc_total(cur, order_id)
     cur.execute("SELECT total, status FROM orders WHERE id = %s;", (order_id,))
@@ -7720,6 +7788,11 @@ def serve_admin():
 @app.get("/staff.html")
 def serve_staff():
     return FileResponse(os.path.join(STATIC_DIR, "staff.html"), headers=_NO_CACHE_HTML)
+
+@app.get("/orders")
+@app.get("/orders.html")
+def serve_staff_orders():
+    return FileResponse(os.path.join(STATIC_DIR, "orders.html"), headers=_NO_CACHE_HTML)
 
 @app.get("/app")
 @app.get("/app.html")

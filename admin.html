@@ -631,7 +631,7 @@
                         document.getElementById('twofa-code').focus();
                         return;
                     }
-                    if (d.user.role === 'employee') { setToken(d.token); location.href = '/staff.html'; return; }
+                    if (d.user.role === 'employee') { setToken(d.token); location.href = '/app'; return; }
                     if (d.user.role !== 'admin') throw new Error('אינך מנהל');
                     setToken(d.token);
                     if (d.user.must_change_password) { showPwChange(); return; }
@@ -1148,7 +1148,14 @@
             });
         }
 
-        if (token()) showAdmin(); else showLogin();
+        // with a saved login, check who it is first: an employee goes to the staff app, an expired login shows the login form
+        if (!token()) showLogin();
+        else fetch(`${API}/api/me`, { headers: authHeaders() }).then(r => r.ok ? r.json() : null).then(u => {
+            if (!u) { clearToken(); showLogin(); }
+            else if (u.role === 'employee') location.href = '/app';
+            else if (u.role !== 'admin') showLogin();
+            else showAdmin();
+        }).catch(() => showAdmin());
     
         // --- Wolt stock comparison ---
         async function runWoltStockCheck() {
