@@ -295,32 +295,6 @@
         /* Full-screen view of the product photo: only for looking, the photo itself isn't changed */
         #img-zoom { position: fixed; inset: 0; z-index: 3000; background: #fff; display: none; overflow: hidden; touch-action: none; }
         #img-zoom.open { display: block; }
-        /* Stock sheet (staff): what's sold out, with a switch per product, like Wolt's app */
-        #stock-sheet { position: fixed; inset: 0; z-index: 2500; background: var(--bg, #FFF8F5); display: none; flex-direction: column; }
-        #stock-sheet.open { display: flex; }
-        #stock-sheet .ss-head { background: #fff; border-bottom: 1px solid var(--line); padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
-        #stock-sheet .ss-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-        #stock-sheet h2 { margin: 0; font-size: 1.25em; }
-        #stock-sheet .ss-close { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-size: 1.4em; cursor: pointer; }
-        #stock-sheet .ss-tabs { display: flex; border: 2px solid var(--line); border-radius: 14px; overflow: hidden; }
-        #stock-sheet .ss-tabs button { flex: 1; border: none; background: #fff; padding: 10px; font-size: 1em; font-family: inherit; cursor: pointer; }
-        #stock-sheet .ss-tabs button.on { background: var(--ink, #3b2a2f); color: #fff; font-weight: 700; }
-        #stock-sheet input[type=search] { width: 100%; height: 46px; border: 1.5px solid var(--line); border-radius: 999px; padding: 0 16px; font-size: 1.05em; margin: 0; }
-        #stock-sheet .ss-list { flex: 1; overflow-y: auto; padding: 8px 12px 30px; }
-        .ss-row { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 14px; padding: 10px 12px; margin: 8px 0; border: 1px solid var(--line); transition: opacity .3s; }
-        .ss-row img { width: 56px; height: 56px; object-fit: contain; border-radius: 10px; background: #fff; flex-shrink: 0; }
-        .ss-row .ss-name { flex: 1; min-width: 0; font-weight: 600; font-size: 1.02em; }
-        .ss-row .ss-name small { display: block; font-weight: 400; color: var(--muted); font-size: .8em; }
-        .ss-row.back { opacity: .55; }
-        .ss-group { position: sticky; top: -8px; z-index: 1; background: var(--bg, #FFF8F5); padding: 12px 4px 4px; font-weight: 800; font-size: 1.05em; color: var(--ink, #3b2a2f); }
-        /* the switch: big, easy to slide or tap */
-        .ss-switch { position: relative; width: 74px; height: 40px; border-radius: 999px; border: none; cursor: pointer; flex-shrink: 0; background: #d9d4d6; transition: background .2s; touch-action: pan-y; }
-        .ss-switch::after { content: ''; position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.2); transition: right .2s; }
-        .ss-switch.on { background: #2e9e5b; }
-        .ss-switch.on::after { right: 38px; }
-        .ss-switch:disabled { opacity: .5; }
-        .ss-state { font-size: .8em; width: 52px; text-align: center; font-weight: 700; }
-        .ss-state.on { color: #2e9e5b; } .ss-state.off { color: #c62828; }
         #img-zoom img { position: absolute; top: 50%; left: 50%; max-width: 96vw; max-height: 92vh; transform-origin: center center;
             user-select: none; -webkit-user-drag: none; cursor: zoom-in; }
         #img-zoom.zoomed img { cursor: grab; }
@@ -1014,17 +988,6 @@
         </div>
     </div>
 
-    <!-- Stock sheet (staff and admin) -->
-    <div id="stock-sheet" role="dialog" aria-label="מלאי: מה אזל">
-        <div class="ss-head">
-            <div class="ss-top"><h2>📦 מלאי</h2><button type="button" class="ss-close" onclick="closeStockSheet()" aria-label="סגירה">×</button></div>
-            <div class="ss-tabs"><button type="button" id="ss-tab-out" class="on">אזלו</button><button type="button" id="ss-tab-all">כל המוצרים</button></div>
-            <input type="search" id="ss-q" placeholder="חיפוש מוצר לפי שם או ברקוד" autocomplete="off">
-            <div id="ss-hint" style="font-size:.85em; color:var(--muted);">מזיזים את המתג (או לוחצים עליו): ירוק = במלאי, אפור = אזל. השינוי נשמר מיד ומגיע גם לוולט.</div>
-        </div>
-        <div class="ss-list" id="ss-list"></div>
-    </div>
-
     <!-- Product photo, full screen (zoom and pan; nothing is changed) -->
     <div id="img-zoom" role="dialog" aria-label="תמונת המוצר בהגדלה">
         <div class="iz-bar"><span class="iz-hint">לחיצה כפולה, צביטה או + להגדלה · גרירה להזזה</span><button type="button" onclick="closeImgZoom()" aria-label="סגירה">×</button></div>
@@ -1438,7 +1401,7 @@
                 }
                 if (currentUser.role === 'admin' || currentUser.role === 'employee') {
                     html += `<a href="/staff.html" class="btn btn-sm btn-block" style="background:#2E9E5B;">🛒 הזמנות</a>`;
-                    html += `<button class="btn btn-sm btn-block" style="background:#F2A33A;" onclick="openStockSheet()">📦 מלאי: מה אזל</button>`;
+                    html += `<a href="/app" class="btn btn-sm btn-block" style="background:#F2A33A;">📦 מוצרים: מלאי ופעיל</a>`;
                 }
                 html += `<div id="notif-box"></div><button class="btn btn-sm btn-ghost btn-block" onclick="logout()">התנתקות</button>`;
                 area.innerHTML = html;
@@ -1564,107 +1527,6 @@
             document.getElementById('add-sale-opts').style.display = 'none';
             document.getElementById('add-product-modal').classList.add('open');
         };
-        // ===================== Stock sheet (staff and admin) =====================
-        // "What's sold out": every sold-out product with a switch to bring it back, and a tab to mark any
-        // product sold out. Saved at once (staff endpoint), and from there it reaches Wolt like any stock change.
-        let ssTab = 'out', ssShown = 60, ssTimer = null;
-        // Products in the site's own order: main categories in their order, each followed by its
-        // subcategories, and within a category the products as the site lists them (in stock and sold
-        // out mixed, not alphabetical). Same order in both tabs.
-        function ssSorted() {
-            const rank = new Map(), label = new Map();
-            let i = 0;
-            (categoryTree || []).forEach(m => {
-                rank.set(m.id, i++); label.set(m.id, m.name);
-                (m.subcategories || []).forEach(sc => { rank.set(sc.id, i++); label.set(sc.id, `${m.name} › ${sc.name}`); });
-            });
-            const r = p => rank.has(p.category_id) ? rank.get(p.category_id) : 1e9;
-            return allProducts.slice().sort((a, b) => r(a) - r(b) || a.id - b.id)
-                .map(p => ({ p, group: label.get(p.category_id) || p.category || 'אחר' }));
-        }
-        window.openStockSheet = async () => {
-            closeSidebar();
-            document.getElementById('stock-sheet').classList.add('open');
-            document.getElementById('ss-list').innerHTML = '<p style="text-align:center; color:var(--muted);">טוען...</p>';
-            try {
-                await Promise.all([refreshProducts(),
-                    fetch(`${API}/api/categories/tree?_t=${Date.now()}`).then(r => r.json()).then(tree => { categoryTree = tree; })]);
-            } catch (e) {}
-            ssShown = 60; renderStockSheet();
-        };
-        window.closeStockSheet = () => { document.getElementById('stock-sheet').classList.remove('open'); if (typeof rerenderCurrent === 'function') rerenderCurrent(); };
-        function ssSetTab(t) {
-            ssTab = t; ssShown = 60;
-            document.getElementById('ss-tab-out').classList.toggle('on', t === 'out');
-            document.getElementById('ss-tab-all').classList.toggle('on', t === 'all');
-            renderStockSheet();
-        }
-        document.getElementById('ss-tab-out').onclick = () => ssSetTab('out');
-        document.getElementById('ss-tab-all').onclick = () => ssSetTab('all');
-        document.getElementById('ss-q').addEventListener('input', () => { clearTimeout(ssTimer); ssTimer = setTimeout(() => { ssShown = 60; renderStockSheet(); }, 200); });
-        function renderStockSheet() {
-            const q = document.getElementById('ss-q').value.trim();
-            // Searching: best matches first. Otherwise: the site's order, with a heading per category.
-            let list = q ? searchProducts(q).map(p => ({ p, group: null })) : ssSorted();
-            const outCount = allProducts.filter(p => !p.in_stock).length;
-            document.getElementById('ss-tab-out').textContent = `אזלו (${outCount})`;
-            if (ssTab === 'out') list = list.filter(x => !x.p.in_stock);
-            const wrap = document.getElementById('ss-list'); wrap.innerHTML = '';
-            if (!list.length) {
-                wrap.innerHTML = `<p style="text-align:center; color:var(--muted); margin-top:30px;">${ssTab === 'out' ? (q ? 'אין מוצר שאזל בשם הזה.' : '✓ אין מוצרים שאזלו') : 'לא נמצאו מוצרים.'}</p>`;
-                return;
-            }
-            let lastGroup;
-            list.slice(0, ssShown).forEach(({ p, group }) => {
-                if (group && group !== lastGroup) {
-                    const h = document.createElement('div'); h.className = 'ss-group'; h.textContent = group; wrap.appendChild(h);
-                    lastGroup = group;
-                }
-                wrap.appendChild(ssRow(p));
-            });
-            if (list.length > ssShown) {
-                const more = document.createElement('button'); more.type = 'button'; more.className = 'btn btn-ghost btn-block';
-                more.textContent = `הצגת עוד (${list.length - ssShown})`; more.onclick = () => { ssShown += 60; renderStockSheet(); };
-                wrap.appendChild(more);
-            }
-        }
-        function ssRow(p) {
-            const row = document.createElement('div'); row.className = 'ss-row';
-            row.innerHTML = `<img alt="" loading="lazy" src="${esc(imgUrl(p.image))}"><div class="ss-name"></div>
-                <span class="ss-state"></span><button type="button" class="ss-switch" role="switch"></button>`;
-            row.querySelector('img').onerror = function () { this.onerror = null; this.src = PLACEHOLDER; };
-            const nm = row.querySelector('.ss-name'); nm.textContent = p.name;
-            const small = document.createElement('small'); small.textContent = [p.category, money(p.price)].filter(Boolean).join(' · '); nm.appendChild(small);
-            const sw = row.querySelector('.ss-switch'), st = row.querySelector('.ss-state');
-            const paint = on => { sw.classList.toggle('on', on); sw.setAttribute('aria-checked', on ? 'true' : 'false');
-                sw.setAttribute('aria-label', (on ? 'במלאי' : 'אזל') + ': ' + p.name); st.textContent = on ? 'במלאי' : 'אזל'; st.className = 'ss-state ' + (on ? 'on' : 'off'); };
-            paint(p.in_stock);
-            const set = async on => {
-                if (on === p.in_stock || sw.disabled) return;
-                sw.disabled = true; paint(on);
-                try {
-                    const r = await fetch(`${API}/api/staff/products/${p.id}/stock`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ in_stock: on }) });
-                    if (!r.ok) throw new Error();
-                    p.in_stock = on;
-                    const g = allProducts.find(x => x.id === p.id); if (g) g.in_stock = on;
-                    document.getElementById('ss-tab-out').textContent = `אזלו (${allProducts.filter(x => !x.in_stock).length})`;
-                    if (ssTab === 'out') row.classList.toggle('back', on);   // stays in view until the list is reopened, so a mistake is easy to undo
-                } catch (e) { paint(p.in_stock); alert('לא נשמר. בדקו את החיבור ונסו שוב.'); }
-                sw.disabled = false;
-            };
-            sw.addEventListener('click', () => set(!p.in_stock));
-            // slide: a horizontal drag on the switch sets the side it was dragged to
-            let sx = null;
-            sw.addEventListener('pointerdown', e => { sx = e.clientX; });
-            sw.addEventListener('pointerup', e => {
-                if (sx === null) return; const dx = e.clientX - sx; sx = null;
-                if (Math.abs(dx) > 18) { e.preventDefault(); sw.dataset.slid = '1'; set(dx < 0); setTimeout(() => delete sw.dataset.slid, 50); }
-            });
-            sw.addEventListener('click', e => { if (sw.dataset.slid) e.stopImmediatePropagation(); }, true);
-            return row;
-        }
-        document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('stock-sheet').classList.contains('open')) closeStockSheet(); });
-
         // ===================== Product photo zoom =====================
         // Opens whatever photo is shown in the product window (also a new photo not saved yet).
         // Zoom: double-tap/click, mouse wheel, pinch, or the +/− buttons; drag to move. Only a view.
@@ -2454,6 +2316,7 @@
                 showAuthMode('2fa'); return;
             }
             setToken(d.token); currentUser = d.user; closeAuth();
+            if (currentUser.role === 'employee') { location.href = '/app'; return; }   // staff work in the products app
             if (currentUser.role === 'admin') await loadAdminCats();
             renderAccount(); refreshAllCardControls();
         }

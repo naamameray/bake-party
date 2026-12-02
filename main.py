@@ -120,6 +120,8 @@ try:
     # are not all marked as new. Only products added from now on get a date.
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS created_at TIMESTAMP;")
     init_cur.execute("ALTER TABLE Products ALTER COLUMN created_at SET DEFAULT NOW();")
+    # Inactive (like Wolt's "inactive"): kept, but not shown or sold on the site, and disabled on Wolt
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;")
     # When a product was last sent to Wolt in the "new products" file (so it isn't sent again)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS wolt_exported_at TIMESTAMPTZ;")
     # Purchase data from supplier invoices: cost, barcode and the supplier's item code
@@ -550,7 +552,8 @@ try:
         DECLARE wp BOOLEAN;
         BEGIN
             IF TG_OP = 'INSERT' OR NEW.price IS DISTINCT FROM OLD.price
-               OR (NEW.stock_quantity > 0) IS DISTINCT FROM (OLD.stock_quantity > 0) THEN
+               OR (NEW.stock_quantity > 0) IS DISTINCT FROM (OLD.stock_quantity > 0)
+               OR NEW.hidden IS DISTINCT FROM OLD.hidden THEN
                 wp := (TG_OP = 'INSERT' OR NEW.price IS DISTINCT FROM OLD.price);
                 INSERT INTO wolt_sync_queue (product_id, queued_at, with_price) VALUES (NEW.id, NOW(), wp)
                 ON CONFLICT (product_id) DO UPDATE SET queued_at = NOW(),
@@ -559,7 +562,7 @@ try:
             RETURN NEW;
         END $$ LANGUAGE plpgsql;
         DROP TRIGGER IF EXISTS trg_wolt_queue ON Products;
-        CREATE TRIGGER trg_wolt_queue AFTER INSERT OR UPDATE OF price, stock_quantity ON Products
+        CREATE TRIGGER trg_wolt_queue AFTER INSERT OR UPDATE OF price, stock_quantity, hidden ON Products
             FOR EACH ROW EXECUTE FUNCTION wolt_queue_product();
         -- Name / description / photo changes are not sent by the item API (price and stock only), so they
         -- are listed for the admin to pass on to Wolt. One open row per product and field; the "old" value
@@ -2278,7 +2281,7 @@ def library_list(unused: bool = False, pending: bool = False, q: str = "", barco
 def library_missing(q: str = "", limit: int = 60, offset: int = 0, sess: dict = Depends(require_staff)):
     """Products on the site that have no photo yet ("what still needs a photo"), and whether a photo
     for them is already waiting for approval."""
-    conds, params = ["COALESCE(p.image_url, '') = ''", "p.category_id IS NOT NULL"], []
+    conds, params = ["COALESCE(p.image_url, '') = ''", "p.category_id IS NOT NULL", "NOT p.hidden"], []
     if q.strip():
         conds.append("(p.name ILIKE %s OR p.barcode LIKE %s)"); params += [f"%{q.strip()}%", f"%{q.strip()}%"]
     where = " AND ".join(conds)
@@ -2498,7 +2501,7 @@ def _fetch_categories(where_clause, params=()):
         ),
         counts AS (
             SELECT t.root AS cat_id, COUNT(p.id) AS product_count
-            FROM tree t LEFT JOIN Products p ON p.category_id = t.id
+            FROM tree t LEFT JOIN Products p ON p.category_id = t.id AND NOT p.hidden
             GROUP BY t.root
         )
         SELECT c.id, c.name, c.parent_id, c.image_url,
@@ -2532,7 +2535,7 @@ def get_products():
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
-        WHERE p.category_id IS NOT NULL 
+        WHERE p.category_id IS NOT NULL AND NOT p.hidden
         ORDER BY p.stock_quantity DESC, p.id;
     """)
     data = _serialize_products(cur.fetchall()); cur.close(); conn.close()
@@ -2550,7 +2553,7 @@ def get_new_products(limit: int = 8):
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
         FROM Products p
         LEFT JOIN Categories c ON p.category_id = c.id
-        WHERE p.category_id IS NOT NULL
+        WHERE p.category_id IS NOT NULL AND NOT p.hidden
           AND p.created_at IS NOT NULL
           AND p.created_at > NOW() - INTERVAL '45 days'
         ORDER BY p.created_at DESC, p.id DESC
@@ -2776,7 +2779,7 @@ def get_products_on_sale():
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
-        WHERE p.is_on_sale = TRUE AND p.category_id IS NOT NULL
+        WHERE p.is_on_sale = TRUE AND p.category_id IS NOT NULL AND NOT p.hidden
         ORDER BY p.id;
     """)
     data = _serialize_products(cur.fetchall()); cur.close(); conn.close()
@@ -2790,7 +2793,7 @@ def get_product_detail(product_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -2808,7 +2811,7 @@ def get_product_detail(product_id: int):
         
     cur.close(); conn.close()
     return {
-        "id": r[0], "name": r[1], "price": float(r[2]), "in_stock": r[3] > 0,
+        "id": r[0], "name": r[1], "price": float(r[2]), "in_stock": r[3] > 0 and not r[16],   # inactive: can't be ordered
         "category": r[4], "image": r[5] if r[5] else PLACEHOLDER, "category_id": r[6],
         "weight_grams": r[7], "units_per_package": r[8],
         "notes": r[9],
@@ -3623,7 +3626,7 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
     try:
         if not _orders_open(cur):
             raise HTTPException(status_code=409, detail="כרגע לא מקבלים הזמנות באתר. אפשר להתקשר או לשלוח וואטסאפ.")
-        cur.execute("SELECT id, name, price, stock_quantity, image_url FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL;",
+        cur.execute("SELECT id, name, price, stock_quantity, image_url FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL AND NOT hidden;",
                     (list(qty.keys()),))
         found = {r[0]: r for r in cur.fetchall()}
         missing = [pid for pid in qty if pid not in found]
@@ -3955,7 +3958,7 @@ def customer_pick_substitute(order_id: int, t: str, body: SubstituteBody):
     if not miss:
         cur.close(); conn.close()
         raise HTTPException(status_code=404, detail="הפריט החסר לא נמצא")
-    cur.execute("SELECT name, price, stock_quantity, image_url FROM Products WHERE id = %s AND category_id IS NOT NULL;", (body.product_id,))
+    cur.execute("SELECT name, price, stock_quantity, image_url FROM Products WHERE id = %s AND category_id IS NOT NULL AND NOT hidden;", (body.product_id,))
     p = cur.fetchone()
     if not p or (p[2] or 0) <= 0:
         cur.close(); conn.close()
@@ -4022,13 +4025,52 @@ def staff_product_search(q: str = "", sess: dict = Depends(require_staff)):
     if len(q) < 2:
         return []
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT id, name, price, stock_quantity > 0 FROM Products WHERE name ILIKE %s AND category_id IS NOT NULL "
+    cur.execute("SELECT id, name, price, stock_quantity > 0 FROM Products WHERE name ILIKE %s AND category_id IS NOT NULL AND NOT hidden "
                 "ORDER BY (stock_quantity > 0) DESC, name LIMIT 12;", (f"%{q}%",))
     rows = cur.fetchall(); cur.close(); conn.close()
     return [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": bool(r[3])} for r in rows]
 
 class StockBody(BaseModel):
     in_stock: bool
+
+@app.get("/api/staff/products")
+def staff_products(sess: dict = Depends(require_staff)):
+    """Every product for the staff app (including inactive ones), in the site's order: categories by their
+    order, then products as the site lists them."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
+    cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
+    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode FROM Products
+                   WHERE category_id IS NOT NULL ORDER BY id;""")
+    rows = cur.fetchall(); cur.close(); conn.close()
+    def main_of(cid):
+        seen = set()
+        while cid in cats and cats[cid]["parent"] and cid not in seen:
+            seen.add(cid); cid = cats[cid]["parent"]
+        return cid
+    mains = sorted({main_of(r[5]) for r in rows if r[5] in cats}, key=lambda c: (cats[c]["sort"], c))
+    out = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
+            "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
+            "active": not r[6], "barcode": r[7]} for r in rows]
+    rank = {c: i for i, c in enumerate(mains)}
+    sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
+    out.sort(key=lambda p: (rank.get(p["main_id"], 9999), sub_rank(p["category_id"]), p["id"]))
+    return {"products": out, "categories": [{"id": c, "name": cats[c]["name"]} for c in mains]}
+
+class ActiveBody(BaseModel):
+    active: bool
+
+@app.post("/api/staff/products/{product_id}/active")
+def staff_set_active(product_id: int, body: ActiveBody, sess: dict = Depends(require_staff)):
+    """Active / inactive (like Wolt): an inactive product stays in the system but isn't shown or sold on the
+    site, and is disabled on Wolt."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE Products SET hidden = %s WHERE id = %s RETURNING name;", (not body.active, product_id))
+    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="המוצר לא נמצא")
+    _audit(sess, "product_active" if body.active else "product_inactive", "product", product_id, {"name": r[0]})
+    return {"ok": True}
 
 @app.post("/api/staff/products/{product_id}/stock")
 def staff_set_stock(product_id: int, body: StockBody, sess: dict = Depends(require_staff)):
@@ -4706,7 +4748,7 @@ def sitemap():
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT id FROM Categories ORDER BY id;")
     cats = [r[0] for r in cur.fetchall()]
-    cur.execute("SELECT id FROM Products WHERE category_id IS NOT NULL ORDER BY id;")
+    cur.execute("SELECT id FROM Products WHERE category_id IS NOT NULL AND NOT hidden ORDER BY id;")
     prods = [r[0] for r in cur.fetchall()]
     cur.close(); conn.close()
     urls = [f"  <url><loc>{SITE_URL}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>"]
@@ -6219,7 +6261,7 @@ def run_wolt_item_sync(force=False):
             next_ok = max(state.get("last_sent", 0) + interval * 60, state.get("retry_after", 0))
             if not force and time_module.time() < next_ok:
                 continue
-            cur.execute("""SELECT q.product_id, q.queued_at, p.price, p.stock_quantity, q.with_price FROM wolt_sync_queue q
+            cur.execute("""SELECT q.product_id, q.queued_at, p.price, p.stock_quantity, q.with_price, p.hidden FROM wolt_sync_queue q
                            JOIN Products p ON p.id = q.product_id ORDER BY q.queued_at LIMIT %s;""", (WOLT_ITEMS_BATCH,))
             rows = cur.fetchall()
             cur.execute("SELECT sku, queued_at FROM wolt_sync_removed ORDER BY queued_at LIMIT %s;", (WOLT_ITEMS_BATCH,))
@@ -6228,11 +6270,13 @@ def run_wolt_item_sync(force=False):
                 continue
             data = [{"sku": wolt_sku(sku) if str(sku).isdigit() else sku, "enabled": False,
                      **({"in_stock": False} if kind == "retail" else {})} for sku, _ in removed]
-            for pid, _, price, stock, with_price in rows:
+            for pid, _, price, stock, with_price, hidden in rows:
                 item = {"sku": wolt_sku(pid)}
                 if with_price and price and float(price) > 0:
                     item["price"] = int(round(invoice_ai.wolt_price_from_site(float(price)) * 100))
-                if kind == "retail":
+                if hidden:
+                    item["enabled"] = False                    # inactive on the site = inactive on Wolt
+                elif kind == "retail":
                     item.update({"enabled": True, "in_stock": (stock or 0) > 0})
                 else:
                     item["enabled"] = (stock or 0) > 0
@@ -6240,7 +6284,7 @@ def run_wolt_item_sync(force=False):
             try:
                 _wolt_api("PATCH", f"/venues/{venue}/items", venue, {"data": data})
                 # Remove only what was sent and hasn't changed again since
-                for pid, queued_at, _, _, _ in rows:
+                for pid, queued_at, *_ in rows:
                     cur.execute("DELETE FROM wolt_sync_queue WHERE product_id = %s AND queued_at = %s;", (pid, queued_at))
                 for item in data:
                     pid = _pid_from_sku(item.get("sku"))
@@ -7676,6 +7720,15 @@ def serve_admin():
 @app.get("/staff.html")
 def serve_staff():
     return FileResponse(os.path.join(STATIC_DIR, "staff.html"), headers=_NO_CACHE_HTML)
+
+@app.get("/app")
+@app.get("/app.html")
+def serve_staff_app():
+    return FileResponse(os.path.join(STATIC_DIR, "app.html"), headers=_NO_CACHE_HTML)
+
+@app.get("/staff-alerts.js")
+def serve_staff_alerts():
+    return FileResponse(os.path.join(STATIC_DIR, "staff-alerts.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 @app.get("/photos")
 @app.get("/photos.html")

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="/manifest-staff.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#2B1E22">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="B&P חנות">
+<title>מוצרים | Bake & Party</title>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F4F2F3;--card:#fff;--ink:#2B1E22;--muted:#8A7A7F;--line:#E6E0E2;--ok:#1F9D55;--bad:#D23B3B;--off:#B9B1B4;--accent:#E05276}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font-family:'Rubik','Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;padding:10px 14px 12px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.top h1{margin:0;font-size:1.2em}
+.top nav{display:flex;gap:6px;flex-wrap:wrap}
+.top a,.top button{background:rgba(255,255,255,.12);color:#fff;border:none;border-radius:999px;padding:8px 12px;font-size:.92em;font-family:inherit;text-decoration:none;cursor:pointer;position:relative}
+.top .badge{position:absolute;top:-6px;left:-6px;background:var(--accent);border-radius:999px;font-size:.75em;padding:1px 6px;font-weight:800}
+.search{margin-top:10px}
+.search input{width:100%;height:44px;border:none;border-radius:12px;padding:0 14px;font-size:1.02em;font-family:inherit}
+.filters{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:var(--hh,108px);z-index:15}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:10px 12px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;border:1.5px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;padding:8px 14px;font-size:.95em;font-family:inherit;cursor:pointer;white-space:nowrap}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink);font-weight:700}
+.chip .n{opacity:.7;font-size:.85em;margin-inline-start:4px}
+.status-chips{border-top:1px solid var(--line)}
+main{padding:4px 0 80px}
+.group{padding:16px 16px 6px;font-weight:800;color:var(--muted);font-size:.9em}
+.row{display:flex;align-items:center;gap:12px;background:var(--card);padding:10px 14px;border-bottom:1px solid var(--line)}
+.row img{width:58px;height:58px;object-fit:contain;border-radius:10px;background:#fff;border:1px solid var(--line);flex-shrink:0;cursor:zoom-in}
+.row .noimg{width:58px;height:58px;border-radius:10px;background:#F7F3F4;display:flex;align-items:center;justify-content:center;font-size:1.5em;flex-shrink:0}
+.row .info{flex:1;min-width:0}
+.row .nm{font-weight:600;font-size:1.02em;line-height:1.3}
+.row .sub{color:var(--muted);font-size:.85em;margin-top:2px}
+.row .st{font-size:.8em;font-weight:700;margin-top:3px}
+.st.in{color:var(--ok)}.st.out{color:var(--bad)}.st.inactive{color:var(--muted)}
+.row.inactive .nm,.row.inactive img{opacity:.45}
+.sw{position:relative;width:62px;height:36px;border-radius:999px;border:none;background:var(--off);cursor:pointer;flex-shrink:0;transition:background .2s}
+.sw::after{content:'';position:absolute;top:4px;right:4px;width:28px;height:28px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);transition:right .2s}
+.sw.on{background:var(--ok)}.sw.on::after{right:30px}
+.sw:disabled{opacity:.35}
+.more{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:1.3em;cursor:pointer;flex-shrink:0;color:var(--ink)}
+.empty{text-align:center;color:var(--muted);padding:40px 16px}
+.load-more{display:block;margin:14px auto;border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:10px 18px;font-family:inherit;font-size:1em;cursor:pointer}
+/* sheets and dialogs */
+.veil{position:fixed;inset:0;background:rgba(20,10,14,.5);z-index:50;display:none;align-items:flex-end;justify-content:center}
+.veil.open{display:flex}
+.sheet{background:#fff;width:100%;max-width:560px;border-radius:20px 20px 0 0;padding:16px 16px 22px}
+.sheet h3{margin:0 0 4px;font-size:1.15em}
+.sheet p{margin:0 0 14px;color:var(--muted)}
+.sheet button{display:block;width:100%;border:none;border-radius:14px;padding:15px;font-size:1.05em;font-family:inherit;font-weight:700;margin-top:8px;cursor:pointer;background:#F4F2F3;color:var(--ink)}
+.sheet .danger{background:var(--bad);color:#fff}
+.sheet .primary{background:var(--ink);color:#fff}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;z-index:60;display:none;max-width:90vw}
+/* photo viewer */
+#zoom{position:fixed;inset:0;z-index:70;background:#fff;display:none;touch-action:none;overflow:hidden}
+#zoom.open{display:block}
+#zoom img{position:absolute;top:50%;left:50%;max-width:96vw;max-height:88vh;transform:translate(-50%,-50%);user-select:none;-webkit-user-drag:none}
+#zoom .x{position:absolute;top:12px;left:12px;width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:1.5em;z-index:2}
+#zoom .cap{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:var(--muted);font-size:.9em}
+.login{max-width:420px;margin:60px auto;background:#fff;border-radius:18px;padding:22px;text-align:center}
+.login a{display:inline-block;margin-top:12px;background:var(--ink);color:#fff;border-radius:999px;padding:12px 20px;text-decoration:none}
+</style>
+</head>
+<body>
+<div id="need-login" class="login" hidden>
+  <h2>📦 מוצרים</h2>
+  <p>העמוד הזה לצוות החנות. נכנסים עם חשבון העובד.</p>
+  <a href="/staff.html?next=app">כניסה</a>
+</div>
+
+<div id="main" hidden>
+  <header>
+    <div class="top">
+      <h1>📦 מוצרים</h1>
+      <nav>
+        <a href="/staff.html#orders">🛒 הזמנות<span class="badge" id="orders-badge" hidden></span></a>
+        <a href="/staff.html#shift">⏱️ משמרת</a>
+        <a href="/admin.html" id="admin-link" hidden>⚙️ ניהול</a>
+      </nav>
+    </div>
+    <div class="search"><input type="search" id="q" placeholder="חיפוש מוצר לפי שם או ברקוד" autocomplete="off"></div>
+  </header>
+  <div class="filters" id="filters">
+    <div class="chips" id="cat-chips"></div>
+    <div class="chips status-chips" id="status-chips">
+      <button class="chip on" data-st="all" type="button">הכל<span class="n" id="n-all"></span></button>
+      <button class="chip" data-st="in" type="button">במלאי<span class="n" id="n-in"></span></button>
+      <button class="chip" data-st="out" type="button">אזל<span class="n" id="n-out"></span></button>
+      <button class="chip" data-st="inactive" type="button">לא פעילים<span class="n" id="n-inactive"></span></button>
+    </div>
+  </div>
+  <main id="list"><div class="empty">טוען...</div></main>
+</div>
+
+<div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
+<div class="toast" id="toast"></div>
+<div id="zoom"><button class="x" type="button" aria-label="סגירה">×</button><img alt=""><div class="cap">לחיצה כפולה או צביטה להגדלה · גרירה להזזה</div></div>
+
+<script>
+const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';
+const $ = id => document.getElementById(id);
+const token = () => { try { return localStorage.getItem('bp_token'); } catch (e) { return null; } };
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const img = u => !u ? '' : (u.startsWith('/') ? API + u : u);
+let me = null, products = [], cats = [], catSel = 'all', stSel = 'all', shown = 80, qTimer = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, { ...opts, headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' } });
+  let d = {}; try { d = await r.json(); } catch (e) {}
+  if (r.status === 401) { $('main').hidden = true; $('need-login').hidden = false; throw new Error('צריך להיכנס שוב'); }
+  if (!r.ok) throw new Error(d.detail || 'שגיאה');
+  return d;
+}
+function toast(t) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 2600); }
+
+async function load() {
+  const d = await api('/api/staff/products');
+  products = d.products; cats = d.categories;
+  $('cat-chips').innerHTML = `<button class="chip${catSel === 'all' ? ' on' : ''}" data-cat="all" type="button">כל הקטגוריות</button>` +
+    cats.map(c => `<button class="chip${String(catSel) === String(c.id) ? ' on' : ''}" data-cat="${c.id}" type="button">${esc(c.name)}</button>`).join('');
+  $('cat-chips').querySelectorAll('[data-cat]').forEach(b => b.onclick = () => {
+    catSel = b.dataset.cat; shown = 80;
+    $('cat-chips').querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b)); render(); window.scrollTo(0, 0);
+  });
+  render();
+}
+function search(q) {
+  const t = q.trim().toLowerCase(); if (!t) return null;
+  const digits = t.replace(/\s/g, '');
+  if (/^\d{5,}$/.test(digits)) return p => (p.barcode || '').includes(digits);
+  const words = t.split(/\s+/);
+  return p => words.every(w => p.name.toLowerCase().includes(w) || String(p.id) === w);
+}
+function render() {
+  const f = search($('q').value);
+  const inCat = products.filter(p => (catSel === 'all' || String(p.main_id) === String(catSel)) && (!f || f(p)));
+  const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
+                out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length };
+  Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
+  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active));
+  const wrap = $('list'); wrap.innerHTML = '';
+  if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
+  let last = null;
+  list.slice(0, shown).forEach(p => {
+    if (p.category !== last) { const h = document.createElement('div'); h.className = 'group'; h.textContent = p.category || ''; wrap.appendChild(h); last = p.category; }
+    wrap.appendChild(row(p));
+  });
+  if (list.length > shown) {
+    // More rows load by themselves when the end of the list comes into view (the button is only a fallback)
+    const b = document.createElement('button'); b.className = 'load-more'; b.type = 'button';
+    b.textContent = `טוען עוד... (${list.length - shown})`; b.onclick = () => more();
+    wrap.appendChild(b);
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); more(); } }, { rootMargin: '600px' });
+      io.observe(b);
+    }
+  }
+}
+function more() {
+  const y = window.scrollY; shown += 120; render(); window.scrollTo(0, y);
+}
+function row(p) {
+  const el = document.createElement('div'); el.className = 'row' + (p.active ? '' : ' inactive');
+  const status = !p.active ? '<div class="st inactive">לא פעיל</div>' : p.in_stock ? '<div class="st in">במלאי</div>' : '<div class="st out">אזל</div>';
+  el.innerHTML = `${p.image ? `<img src="${esc(img(p.image))}" alt="" loading="lazy">` : '<div class="noimg">🧁</div>'}
+    <div class="info"><div class="nm"></div><div class="sub">₪${p.price.toFixed(2)} · #${p.id}</div>${status}</div>
+    <button class="sw${p.active && p.in_stock ? ' on' : ''}" type="button" role="switch" aria-checked="${p.active && p.in_stock}" ${p.active ? '' : 'disabled'}></button>
+    <button class="more" type="button" aria-label="אפשרויות">⋯</button>`;
+  el.querySelector('.nm').textContent = p.name;
+  const im = el.querySelector('img'); if (im) { im.onerror = () => im.replaceWith(Object.assign(document.createElement('div'), { className: 'noimg', textContent: '🧁' })); im.onclick = () => openZoom(p); }
+  el.querySelector('.sw').onclick = () => setStock(p, !p.in_stock);
+  // swipe on the switch: drag toward "on" (left in Hebrew) or "off"
+  const sw = el.querySelector('.sw'); let sx = null;
+  sw.addEventListener('pointerdown', e => sx = e.clientX);
+  sw.addEventListener('pointerup', e => { if (sx === null) return; const dx = e.clientX - sx; sx = null; if (Math.abs(dx) > 16) { sw._slid = 1; setStock(p, dx < 0); setTimeout(() => sw._slid = 0, 60); } });
+  sw.addEventListener('click', e => { if (sw._slid) e.stopImmediatePropagation(); }, true);
+  el.querySelector('.more').onclick = () => actions(p);
+  return el;
+}
+async function setStock(p, on) {
+  if (!p.active || on === p.in_stock) return;
+  const was = p.in_stock; p.in_stock = on; render();
+  try { await api(`/api/staff/products/${p.id}/stock`, { method: 'POST', body: JSON.stringify({ in_stock: on }) }); toast(on ? `✓ ${p.name}: במלאי` : `✓ ${p.name}: אזל`); }
+  catch (e) { p.in_stock = was; render(); toast('לא נשמר: ' + e.message); }
+}
+// action sheet + a second confirmation
+function sheet(html) { $('sheet').innerHTML = html; $('veil').classList.add('open'); }
+function closeSheet() { $('veil').classList.remove('open'); }
+$('veil').onclick = e => { if (e.target.id === 'veil') closeSheet(); };
+function actions(p) {
+  sheet(`<h3></h3><p>₪${p.price.toFixed(2)} · ${esc(p.category || '')}</p>
+    ${p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
+    ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
+    <button type="button" data-a="close">ביטול</button>`);
+  $('sheet').querySelector('h3').textContent = p.name;
+  $('sheet').querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    if (a === 'close') return closeSheet();
+    if (a === 'active') return confirmStep(p, 'להחזיר את המוצר לפעיל?', 'הוא יחזור להופיע באתר ובוולט.', '✅ כן, להפוך לפעיל', 'primary', () => setActive(p, true));
+    if (a === 'inactive') return confirmStep(p, 'להפוך את המוצר ללא פעיל?', 'הוא לא יופיע באתר ולא יימכר בוולט, עד שתחזירו אותו. הוא לא נמחק.', '🚫 כן, להפוך ללא פעיל', 'danger', () => setActive(p, false));
+    if (a === 'delete') return confirmStep(p, 'למחוק את המוצר לגמרי?', 'אי אפשר לבטל. הוא יימחק מהאתר ויושבת בוולט. אם רק רוצים להסתיר אותו, עדיף "לא פעיל".', '🗑️ כן, למחוק', 'danger', () => remove(p));
+  });
+}
+function confirmStep(p, title, text, yes, cls, fn) {
+  sheet(`<h3>${esc(title)}</h3><p><b></b><br>${esc(text)}</p><button type="button" class="${cls}" data-yes>${esc(yes)}</button><button type="button" data-no>ביטול</button>`);
+  $('sheet').querySelector('p b').textContent = p.name;
+  $('sheet').querySelector('[data-yes]').onclick = () => { closeSheet(); fn(); };
+  $('sheet').querySelector('[data-no]').onclick = closeSheet;
+}
+async function setActive(p, active) {
+  try { await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) }); p.active = active; render(); toast(active ? '✓ המוצר פעיל' : '✓ המוצר לא פעיל'); }
+  catch (e) { toast('לא נשמר: ' + e.message); }
+}
+async function remove(p) {
+  try { await api(`/api/admin/products/${p.id}`, { method: 'DELETE' }); products = products.filter(x => x.id !== p.id); render(); toast('✓ המוצר נמחק'); }
+  catch (e) { toast('לא נמחק: ' + e.message); }
+}
+// photo viewer: double tap / pinch / wheel to zoom, drag to move
+const z = { s: 1, x: 0, y: 0, pts: new Map(), pinch: null, drag: null };
+function zApply() { $('zoom').querySelector('img').style.transform = `translate(calc(-50% + ${z.x}px), calc(-50% + ${z.y}px)) scale(${z.s})`; }
+function zReset() { z.s = 1; z.x = 0; z.y = 0; zApply(); }
+function openZoom(p) { $('zoom').querySelector('img').src = img(p.image); zReset(); $('zoom').classList.add('open'); }
+$('zoom').querySelector('.x').onclick = () => $('zoom').classList.remove('open');
+(() => {
+  const box = $('zoom');
+  box.addEventListener('dblclick', e => { if (e.target.closest('button')) return; z.s > 1.01 ? zReset() : (z.s = 2.5, zApply()); });
+  box.addEventListener('wheel', e => { e.preventDefault(); z.s = Math.min(8, Math.max(1, z.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); if (z.s === 1) { z.x = z.y = 0; } zApply(); }, { passive: false });
+  box.addEventListener('pointerdown', e => { if (e.target.tagName !== 'IMG') return; box.setPointerCapture(e.pointerId); z.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (z.pts.size === 2) { const [a, b] = [...z.pts.values()]; z.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: z.s }; z.drag = null; } else z.drag = { x: e.clientX - z.x, y: e.clientY - z.y }; });
+  box.addEventListener('pointermove', e => { if (!z.pts.has(e.pointerId)) return; z.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (z.pinch && z.pts.size === 2) { const [a, b] = [...z.pts.values()]; z.s = Math.min(8, Math.max(1, z.pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / z.pinch.d)); zApply(); }
+    else if (z.drag && z.s > 1.01) { z.x = e.clientX - z.drag.x; z.y = e.clientY - z.drag.y; zApply(); } });
+  const up = e => { z.pts.delete(e.pointerId); if (z.pts.size < 2) z.pinch = null; if (!z.pts.size) { z.drag = null; if (z.s <= 1.01) zReset(); } };
+  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+})();
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('zoom').classList.remove('open'); closeSheet(); } });
+
+$('status-chips').querySelectorAll('[data-st]').forEach(b => b.onclick = () => {
+  stSel = b.dataset.st; shown = 80; $('status-chips').querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b)); render();
+});
+$('q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = 80; render(); }, 200); };
+function fitHeader() { document.documentElement.style.setProperty('--hh', document.querySelector('header').offsetHeight + 'px'); }
+window.addEventListener('resize', fitHeader);
+
+// waiting orders count on the orders button
+async function badge() {
+  try { const d = await api('/api/staff/orders?scope=active'); const n = d.orders.filter(o => o.status === 'new').length;
+    $('orders-badge').hidden = !n; $('orders-badge').textContent = n; } catch (e) {}
+}
+
+(async () => {
+  if (!token()) { $('need-login').hidden = false; return; }
+  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
+  if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
+  $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; fitHeader();
+  try { await load(); } catch (e) { $('list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  badge(); setInterval(badge, 20000);
+  setInterval(() => { if (!document.hidden && !$('veil').classList.contains('open')) load().catch(() => {}); }, 60000);   // others' changes
+  const s = document.createElement('script'); s.src = '/staff-alerts.js'; document.body.appendChild(s);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>

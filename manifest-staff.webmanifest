@@ -3,7 +3,7 @@
   "name": "Bake & Party - צוות",
   "short_name": "B&P צוות",
   "description": "הזמנות ומשמרות לצוות Bake & Party",
-  "start_url": "/staff.html",
+  "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "lang": "he",

@@ -129,6 +129,7 @@ td.num,th.num{text-align:left;direction:ltr;font-variant-numeric:tabular-nums}
   <header>
     <h1 id="hello">אזור צוות</h1>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn" href="/app">📦 מוצרים</a>
       <a class="btn ghost" href="/photos">📚 מאגר תמונות</a>
       <a class="btn ghost" id="admin-link" href="/admin.html" style="display:none">פאנל ניהול</a>
       <button class="btn ghost" id="logout-btn" type="button">התנתק</button>
@@ -261,6 +262,8 @@ async function loginStep(path, body) {
     if (!['employee','admin'].includes(d.user.role)) throw new Error('האזור הזה מיועד לצוות בלבד');
     setToken(d.token);
     if (d.user.must_change_password) { $('pw-old').value = $('password').value; show('pw-view'); return; }
+    // Employees start on the product list (like Wolt's store app); orders and shift are one tap away
+    if (new URLSearchParams(location.search).get('next') === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
     start(d.user);
   } catch (e) { $('login-error').textContent = e.message; }
 }
@@ -655,5 +658,6 @@ init();
     <div class="pv-info"><div class="pv-name"></div><div class="pv-rows"></div></div>
   </div>
 </div>
+<script src="/staff-alerts.js" defer></script>
 </body>
 </html>

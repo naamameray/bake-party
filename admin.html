@@ -644,6 +644,8 @@
 
         function showLogin(){ adminView.style.display='none'; document.getElementById('pw-view').style.display='none'; loginView.style.display='block'; }
         function showAdmin(){ loginView.style.display='none'; document.getElementById('pw-view').style.display='none'; adminView.style.display='block'; loadAdminData();
+            const tab = location.hash.slice(1);
+            if (tab && tab !== 'hours' && document.getElementById('tab-btn-' + tab)) switchTab(tab);
             fetch(`${API}/api/admin/reviews?status=pending`, { headers: authHeaders() }).then(r => r.ok ? r.json() : null).then(d => { if (d && d.counts.pending) document.getElementById('rv-pending-badge').textContent = `(${d.counts.pending})`; }).catch(() => {}); }
         function showPwChange(){ loginView.style.display='none'; adminView.style.display='none'; document.getElementById('pw-view').style.display='block'; }
 
@@ -787,6 +789,8 @@
         let productsLoaded = false;
         let categoriesLoaded = false;
         window.switchTab = function(name) {
+            // Remember the tab in the address, so a refresh (or a shared link) opens the same tab
+            if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
             document.getElementById('tab-btn-hours').classList.toggle('active', name === 'hours');
             document.getElementById('tab-btn-products').classList.toggle('active', name === 'products');
             document.getElementById('tab-btn-categories').classList.toggle('active', name === 'categories');
