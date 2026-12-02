@@ -122,19 +122,19 @@ header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;colo
   .filters{position:static}
   .chips{flex-wrap:wrap;overflow:visible;gap:6px;padding:8px 16px}
   .chip{padding:5px 12px;font-size:.86em;border-width:1px}
-  #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:10px;padding:12px 16px 40px}
-  .group,#list>.empty,#list>.load-more{grid-column:1/-1}
+  #list{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:8px;padding:12px 16px 40px}
   .group{padding:10px 4px 0}
   .row{border:1px solid var(--line)!important;border-radius:16px;box-shadow:var(--shadow)}
   header{padding-left:16px;padding-right:16px}
 }
-@media (min-width:1700px){ #list{grid-template-columns:repeat(auto-fill,minmax(520px,1fr))} }
 /* very small phones */
 @media (max-width:360px){ .row{gap:8px;padding:10px} .row img,.row .noimg{width:48px;height:48px} .sw{width:54px;height:32px} .sw::after{width:24px;height:24px} .sw.on::after{right:26px} .more{width:36px;height:36px} }
-/* folded while scrolling down (phones): only the search and the categories stay */
-body.folded header .top,body.folded #status-chips{display:none}
-body.folded header{padding-top:8px;padding-bottom:8px}
-body.folded header .search{margin-top:0}
+/* Folded while scrolling down: the bar slides up by the height of its top row (logo + menu), so only the search
+   and the filters stay. Nothing is removed from the page, so the page never jumps and the bar can't flicker. */
+header{transition:top .2s ease}
+.filters{transition:top .2s ease}
+body.folded header{top:calc(-1 * var(--fold,0px))}
+body.folded .filters{top:calc(var(--hh,108px) - var(--fold,0px))}
 @media (max-width:759px){ .chip{padding:7px 12px;font-size:.9em} .chips{padding:8px 12px} .search input{height:40px} }
 </style>
 </head>
@@ -319,7 +319,11 @@ $('status-chips').querySelectorAll('[data-st]').forEach(b => b.onclick = () => {
   stSel = b.dataset.st; shown = 80; $('status-chips').querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b)); render();
 });
 $('q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = 80; render(); }, 200); };
-function fitHeader() { document.documentElement.style.setProperty('--hh', document.querySelector('header').offsetHeight + 'px'); }
+function fitHeader() {
+  const h = document.querySelector('header'), se = h.querySelector('.search');
+  document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px');
+  document.documentElement.style.setProperty('--fold', Math.max(0, se.offsetTop - 8) + 'px');   // height of the logo + menu row
+}
 window.addEventListener('resize', fitHeader);
 // While scrolling down, the top part folds away so the list gets the screen; scrolling up brings it back.
 (() => {
@@ -331,7 +335,6 @@ window.addEventListener('resize', fitHeader);
       const b = document.body, was = b.classList.contains('folded');
       if (down && y > 140 && !was) b.classList.add('folded');
       else if ((up || y < 60) && was) b.classList.remove('folded');
-      if (was !== b.classList.contains('folded') && typeof fitHeader === 'function') fitHeader();
       if (down || up) lastY = y; ticking = false;
     });
   }, { passive: true });

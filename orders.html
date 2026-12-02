@@ -207,8 +207,10 @@ header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;colo
   .tiles{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
 }
 @media (max-width:360px){ .tab{font-size:.88em} .tab .n{min-width:18px;padding:1px 4px} .chk{width:42px;height:42px} .item .ph,.item .noph{width:54px;height:54px} }
-/* folded while scrolling down (phones): only the status tabs stay */
-@media (max-width:759px){ body.folded header .top,body.folded header .open-row{display:none} body.folded .tabs{margin-top:0} }
+/* Folded while scrolling down (phones): the bar slides up so only the status tabs stay; nothing is removed,
+   so the page doesn't jump and the bar can't flicker */
+header{transition:top .2s ease}
+@media (max-width:759px){ body.folded header{top:calc(-1 * var(--fold,0px))} }
 </style>
 </head>
 <body>
@@ -627,7 +629,7 @@ window.bpOpenOrder = key => {
       const b = document.body, was = b.classList.contains('folded');
       if (down && y > 140 && !was) b.classList.add('folded');
       else if ((up || y < 60) && was) b.classList.remove('folded');
-      if (was !== b.classList.contains('folded') && typeof fitHeader === 'function') fitHeader();
+      if (!was && b.classList.contains('folded')) { const h = document.querySelector('header'); document.documentElement.style.setProperty('--fold', h.querySelector('.tabs').offsetTop + 'px'); }
       if (down || up) lastY = y; ticking = false;
     });
   }, { passive: true });
