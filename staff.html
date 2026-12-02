@@ -264,7 +264,9 @@ async function loginStep(path, body) {
     setToken(d.token);
     if (d.user.must_change_password) { $('pw-old').value = $('password').value; show('pw-view'); return; }
     // Employees start on the product list (like Wolt's store app); orders and shift are one tap away
-    if (new URLSearchParams(location.search).get('next') === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
+    const nx = new URLSearchParams(location.search).get('next');
+    if (nx === 'orders') { location.href = '/orders'; return; }
+    if (nx === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
     start(d.user);
   } catch (e) { $('login-error').textContent = e.message; }
 }

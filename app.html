@@ -68,6 +68,8 @@ main{padding:4px 0 80px}
 #zoom .cap{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:var(--muted);font-size:.9em}
 .login{max-width:420px;margin:60px auto;background:#fff;border-radius:18px;padding:22px;text-align:center}
 .login a{display:inline-block;margin-top:12px;background:var(--ink);color:#fff;border-radius:999px;padding:12px 20px;text-decoration:none}
+.top a .lbl{white-space:nowrap}
+@media (max-width:480px){.top a .lbl{display:none}.top a{padding:8px 11px;font-size:1.05em}}
 </style>
 </head>
 <body>
@@ -82,9 +84,10 @@ main{padding:4px 0 80px}
     <div class="top">
       <h1>📦 מוצרים</h1>
       <nav>
-        <a href="/staff.html#orders">🛒 הזמנות<span class="badge" id="orders-badge" hidden></span></a>
-        <a href="/staff.html#shift">⏱️ משמרת</a>
-        <a href="/admin.html" id="admin-link" hidden>⚙️ ניהול</a>
+        <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
+        <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
+        <a href="/staff.html#shift" title="משמרת" aria-label="משמרת">⏱️<span class="lbl"> משמרת</span></a>
+        <a href="/admin.html" id="admin-link" hidden title="ניהול" aria-label="ניהול">⚙️<span class="lbl"> ניהול</span></a>
       </nav>
     </div>
     <div class="search"><input type="search" id="q" placeholder="חיפוש מוצר לפי שם או ברקוד" autocomplete="off"></div>

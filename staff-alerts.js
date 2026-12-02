@@ -47,7 +47,7 @@
     const o = current;
     box.querySelector('.ic').textContent = o.wolt ? '🛵' : '🛒';
     box.querySelector('h1').textContent = o.wolt ? 'הזמנת וולט חדשה!' : 'הזמנה חדשה באתר!';
-    box.querySelector('.det').innerHTML = `<b>#${esc(o.number)}</b>${o.name ? ' · ' + esc(o.name) : ''}<br>${o.count} פריטים${o.total != null ? ' · ₪' + Number(o.total).toFixed(2) : ''}`;
+    box.querySelector('.det').innerHTML = `<b>#${esc(o.number)}</b>${o.name ? ' · ' + esc(o.name) : ''}<br>${o.count === 1 ? 'פריט אחד' : o.count + ' פריטים'}${o.total != null ? ' · ₪' + Number(o.total).toFixed(2) : ''}`;
     box.querySelector('.more').textContent = list.length > 1 ? `ועוד ${list.length - 1} הזמנות חדשות` : '';
     box.querySelector('.go').textContent = '📋 לפתיחת ההזמנה';
     if (!box.classList.contains('open')) { box.classList.add('open'); ring(); clearInterval(ringTimer); ringTimer = setInterval(ring, 6000); }
@@ -57,9 +57,10 @@
   box.querySelector('.go').onclick = () => {
     const o = current; if (!o) return;
     ack(o.key); hide();
-    const target = '/staff.html' + (o.wolt ? '#wolt' : '#order-' + o.id);
-    if (location.pathname === '/staff.html') { location.hash = target.split('#')[1]; const el = document.querySelector(o.wolt ? '#wolt-list' : `.order[data-id="${o.id}"]`); el && el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-    else location.href = target;
+    // opens the order on the orders screen, ready to accept
+    const key = (o.wolt ? 'w-' : 's-') + o.id;
+    if (window.bpOpenOrder && /^\/orders/.test(location.pathname)) window.bpOpenOrder(key);
+    else location.href = '/orders#' + key;
   };
 
   async function get(path) {

@@ -132,6 +132,26 @@ async function load() {
   if (d.processing) refreshTimer = setTimeout(load, 4000);
 }
 
+// Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it
+// as is or to make a cleaned copy (white background, centred). Resolves 'keep' | 'clean' | null (cancelled).
+function askPhotoClean(src) {
+  return new Promise(res => {
+    const v = document.createElement('div');
+    v.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(20,10,14,.55);display:flex;align-items:center;justify-content:center;padding:16px';
+    const btn = 'display:block;width:100%;border:none;border-radius:12px;padding:13px;margin-top:8px;font-size:1em;font-weight:700;cursor:pointer;font-family:inherit;';
+    v.innerHTML = `<div style="background:#fff;border-radius:18px;padding:18px;max-width:380px;width:100%;text-align:center;color:#2B1E22">
+      <img alt="" src="${src}" style="width:150px;height:150px;object-fit:contain;border-radius:12px;border:1px solid #eee;background:#fff">
+      <h3 style="margin:10px 0 4px">איך להשתמש בתמונה?</h3>
+      <p style="margin:0 0 12px;color:#8A7A7F;font-size:.92em">התמונה במאגר נשארת כמו שצולמה בכל מקרה.</p>
+      <button type="button" data-v="keep" style="${btn}background:#2B1E22;color:#fff">📷 כמו שהיא</button>
+      <button type="button" data-v="clean" style="${btn}background:#FDE8EE;color:#B8264E">✨ לשפר: רקע לבן וממורכז</button>
+      <button type="button" data-v="" style="${btn}background:#F4F2F3;color:#2B1E22;font-weight:500">ביטול</button></div>`;
+    v.querySelectorAll('button').forEach(b => b.onclick = () => { v.remove(); res(b.dataset.v || null); });
+    v.onclick = e => { if (e.target === v) { v.remove(); res(null); } };
+    document.body.appendChild(v);
+  });
+}
+
 function card(ph) {
   const el = document.createElement('div'); el.className = 'ph';
   const status = ph.status === 'processing' ? '<span class="tag proc">✨ בעיבוד</span>'
@@ -149,8 +169,10 @@ function card(ph) {
   el.querySelectorAll('[data-use]').forEach(btn => btn.onclick = async () => {
     const pid = +btn.dataset.use;
     if (btn.dataset.replace && !confirm('למוצר כבר יש תמונה. להחליף אותה בתמונה הזו?')) return;
+    const mode = await askPhotoClean(esc(img(ph.url || ph.original_url)));
+    if (!mode) return;
     btn.disabled = true;
-    try { await api(`/api/library/photos/${ph.id}/use`, { method: 'POST', json: { product_id: pid } }); load(); loadMissing(true); }
+    try { await api(`/api/library/photos/${ph.id}/use`, { method: 'POST', json: { product_id: pid, clean: mode === 'clean' } }); load(); loadMissing(true); }
     catch (e) { alert(e.message); btn.disabled = false; }
   });
   const rej = el.querySelector('[data-act=reject]');
