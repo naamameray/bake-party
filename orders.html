@@ -193,7 +193,22 @@ header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;colo
 .note.info{background:var(--brand-soft)!important;color:#8E2F4B!important}
 .toast{background:var(--ink)!important;border-radius:999px!important}
 
-@media (min-width:760px){ header .top,header .open-row,header .tabs{max-width:760px;margin-left:auto;margin-right:auto} .range{flex-wrap:wrap} }
+/* Computer / tablet: the whole width is used, order cards side by side */
+@media (min-width:760px){
+  main{max-width:none;padding:16px 16px 60px}
+  header{padding-left:16px;padding-right:16px}
+  .tabs{max-width:720px}
+  #v-list,#h-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;align-items:start}
+  #v-list>.empty,#h-list>.empty,#h-list>.day,#h-list>.err{grid-column:1/-1}
+  .card{margin-bottom:0}
+  .range{flex-wrap:wrap}
+  .chip{padding:6px 13px;font-size:.9em}
+  .dates{max-width:520px}
+  .tiles{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+}
+@media (max-width:360px){ .tab{font-size:.88em} .tab .n{min-width:18px;padding:1px 4px} .chk{width:42px;height:42px} .item .ph,.item .noph{width:54px;height:54px} }
+/* folded while scrolling down (phones): only the status tabs stay */
+@media (max-width:759px){ body.folded header .top,body.folded header .open-row{display:none} body.folded .tabs{margin-top:0} }
 </style>
 </head>
 <body>
@@ -602,6 +617,21 @@ window.bpOpenOrder = key => {
   if (o) { tab = o.view; markTabs(); openOrder(o); }
 };
 
+// While scrolling down, the top part folds away so the list gets the screen; scrolling up brings it back.
+(() => {
+  let lastY = window.scrollY, ticking = false;
+  window.addEventListener('scroll', () => {
+    if (ticking) return; ticking = true;
+    requestAnimationFrame(() => {
+      const y = window.scrollY, down = y > lastY + 4, up = y < lastY - 4;
+      const b = document.body, was = b.classList.contains('folded');
+      if (down && y > 140 && !was) b.classList.add('folded');
+      else if ((up || y < 60) && was) b.classList.remove('folded');
+      if (was !== b.classList.contains('folded') && typeof fitHeader === 'function') fitHeader();
+      if (down || up) lastY = y; ticking = false;
+    });
+  }, { passive: true });
+})();
 (async () => {
   if (!token()) { $('need-login').hidden = false; return; }
   try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
