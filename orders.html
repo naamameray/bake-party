@@ -253,7 +253,7 @@ header,.d-head{background:linear-gradient(120deg,#FF85A2,#E05276)!important;colo
   </div>
   <div class="d-body"><div class="d-inner" id="d-body"></div></div>
   <div class="d-foot" id="d-foot"><div class="in">
-    <div class="sum"><div>לתשלום בחנות</div><b id="d-total"></b></div>
+    <div class="sum"><div id="d-sum-label">לתשלום בחנות</div><b id="d-total"></b></div>
     <button class="go" type="button" id="d-go"></button>
   </div></div>
 </div>
@@ -294,7 +294,7 @@ function woltView(o) {
     const m = /^BP-0*(\d+)$/i.exec(it.sku || ''); const pid = m ? +m[1] : null;
     return { key: 'w' + k, name: it.name, quantity: it.count || 1, product_id: pid, image: pid ? prodImg.get(pid) : null, unit_price: null };
   });
-  return { ...o, wolt: true, key: 'w-' + o.id, view: WST[o.status] || 'new', items };
+  return { ...o, wolt: true, key: 'w-' + o.id, view: WST[o.status] || 'new', items, created_iso: o.created_iso || o.created_at };
 }
 function siteView(o) { return { ...o, key: 's-' + o.id, view: o.status }; }
 function allActive() {
@@ -419,14 +419,14 @@ function renderDetail() {
   $('d-sub').textContent = (o.wolt ? 'וולט · ' : '') + (o.created_iso ? `${new Date(o.created_iso).toLocaleDateString('he-IL')} ${hhmm(o.created_iso)} · ${ago(o.created_iso)}` : (o.created_at || ''));
   $('d-tag').className = 'tag ' + o.view; $('d-tag').textContent = status;
   const active = o.wolt ? !['delivered', 'rejected'].includes(o.status) : ['new', 'preparing', 'ready'].includes(o.status);
-  const canPick = o.wolt ? active : ['preparing', 'ready'].includes(o.status);
+  const canPick = o.view === 'preparing';
   $('d-more').hidden = o.wolt || !active;
   const [done, all] = progress(o);
   let h = '';
   if (o.wolt) {
     h += `<div class="box"><div class="cust"><div class="who"><b>${esc(o.name || 'לקוח וולט')}</b><div>${esc(o.delivery_type === 'takeaway' ? 'איסוף עצמי' : o.delivery_type ? 'משלוח' : '')}</div></div></div>
       ${o.comment ? `<div class="note">📝 ${esc(o.comment)}</div>` : ''}
-      <div class="note info">🛵 את ההזמנה מאשרים ומסמנים "מוכנה" באייפד של וולט. כאן מסמנים מה כבר נאסף.</div></div>`;
+      <div class="note info">🛵 את ההזמנה מאשרים ומסמנים "מוכנה" באייפד של וולט.${canPick ? " כאן מסמנים מה כבר נאסף." : ""}</div></div>`;
   } else {
     h += `<div class="box"><div class="cust"><div class="who"><b>${esc(o.name)}</b><div>${esc(o.phone || '')}${o.email ? ' · ' + esc(o.email) : ''}${o.registered ? ' · לקוח רשום' : ''}</div></div>
         ${o.phone ? `<a class="circle call" href="tel:${esc(o.phone)}" aria-label="התקשרות">📞</a><a class="circle wa" target="_blank" rel="noopener" href="${esc(waHref(o))}" aria-label="וואטסאפ">💬</a>` : ''}</div>
@@ -442,6 +442,7 @@ function renderDetail() {
   $('d-body').innerHTML = h;
   // footer
   $('d-total').textContent = o.total != null ? money(o.total) : '—';
+  $('d-sum-label').textContent = o.wolt ? 'סה״כ (שולם בוולט)' : o.status === 'picked_up' ? 'שולם בחנות' : 'לתשלום בחנות';
   const go = $('d-go'); go.className = 'go'; go.disabled = busy;
   const next = o.wolt ? null : { new: ['preparing', '✓ קבלת ההזמנה', 'accept'], preparing: ['ready', '✓ מוכנה לאיסוף', 'ready'], ready: ['picked_up', '✓ הלקוח אסף ושילם', ''] }[o.status];
   if (next) { go.hidden = false; go.textContent = next[1]; if (next[2]) go.classList.add(next[2]); go.onclick = () => advance(o, next[0]); }
