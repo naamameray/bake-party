@@ -4151,6 +4151,35 @@ def staff_set_stock(product_id: int, body: StockBody, sess: dict = Depends(requi
     _audit(sess, "stock_change", "product", product_id, {"name": r[0], "in_stock": body.in_stock})
     return {"ok": True}
 
+class BulkProductsBody(BaseModel):
+    ids: List[int]
+    action: str                  # active | inactive | in_stock | out_of_stock | delete (admin only)
+
+@app.post("/api/staff/products/bulk")
+def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_staff)):
+    """One action on many products at once (multi-select in the staff app, like Wolt's).
+    Saved right away; Wolt gets the changes through the usual sync queue. Deleting is for the admin only."""
+    ids = sorted({int(i) for i in body.ids if int(i) > 0})
+    if not ids:
+        raise HTTPException(status_code=400, detail="לא נבחרו מוצרים")
+    if len(ids) > 3000:
+        raise HTTPException(status_code=400, detail="יותר מדי מוצרים בפעם אחת")
+    sql = {"active": "UPDATE Products SET hidden = FALSE WHERE id = ANY(%s) RETURNING id;",
+           "inactive": "UPDATE Products SET hidden = TRUE WHERE id = ANY(%s) RETURNING id;",
+           "in_stock": "UPDATE Products SET stock_quantity = 100 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) <= 0 RETURNING id;",
+           "out_of_stock": "UPDATE Products SET stock_quantity = 0 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) > 0 RETURNING id;",
+           "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;"}.get(body.action)
+    if not sql:
+        raise HTTPException(status_code=400, detail="פעולה לא מוכרת")
+    if body.action == "delete" and sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="רק המנהלת יכולה למחוק מוצרים")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute(sql, (ids,))
+    changed = [r[0] for r in cur.fetchall()]
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "products_bulk_" + body.action, "product", None, {"count": len(changed), "ids": changed[:500]})
+    return {"ok": True, "changed": len(changed), "selected": len(ids)}
+
 class OrdersOpenBody(BaseModel):
     open: bool
 
