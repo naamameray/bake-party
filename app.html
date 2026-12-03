@@ -136,6 +136,44 @@ header{transition:top .2s ease}
 body.folded header{top:calc(-1 * var(--fold,0px))}
 body.folded .filters{top:calc(var(--hh,108px) - var(--fold,0px))}
 @media (max-width:759px){ .chip{padding:7px 12px;font-size:.9em} .chips{padding:8px 12px} .search input{height:40px} }
+/* Wolt-like rows: badges, tap the row for the product card; multi-select */
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.badge-st{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.78em;font-weight:700}
+.badge-st.inactive{background:var(--bad);color:#fff}
+.badge-st.out{background:#F6A623;color:#fff}
+.badge-st.in{background:transparent;color:var(--ok);padding:2px 0}
+.row .info{cursor:pointer}
+.chev{width:34px;height:40px;border:none;background:none;font-size:1.5em;color:var(--muted);cursor:pointer;flex-shrink:0}
+.pick{width:30px;height:30px;border-radius:50%;border:2px solid #E3B8C5;background:#fff;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;cursor:pointer}
+.row.sel{background:var(--brand-soft)!important}
+.row.sel .pick{background:var(--brand);border-color:var(--brand)}
+.sel-chip{margin-inline-start:auto}
+.sel-chip.on{background:var(--ink)!important;border-color:var(--ink)!important}
+body.selecting main{padding-bottom:170px}
+#selbar{position:fixed;left:0;right:0;bottom:0;z-index:45;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 20px rgba(224,82,118,.15);padding:10px 12px max(12px,env(safe-area-inset-bottom))}
+#selbar .sb-top{display:flex;justify-content:space-between;align-items:center;gap:8px;max-width:1000px;margin:0 auto 8px}
+#selbar .sb-top b{font-size:1.05em}
+#selbar .sb-top button{border:none;background:none;color:var(--brand);font-family:inherit;font-weight:700;font-size:.95em;padding:6px 8px;cursor:pointer}
+#selbar .sb-acts{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:6px;max-width:1000px;margin:0 auto}
+#selbar .sb-acts button{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:10px 4px;font-family:inherit;font-weight:700;font-size:.88em;cursor:pointer;color:var(--ink);white-space:nowrap}
+@media (max-width:759px){ .sel-chip{order:-1;margin-inline-start:0} }
+#selbar .sb-acts button:disabled{opacity:.4}
+#selbar .sb-acts .del{background:var(--bad);border-color:var(--bad);color:#fff}
+/* product card sheet */
+.pcard-img{display:block;width:100%;max-height:230px;object-fit:contain;margin:0 auto 10px;border-radius:14px;background:#fff;cursor:zoom-in}
+.pcard-meta{color:var(--muted);margin:6px 0 2px}
+.inv-help{color:#8a6f78;font-size:.92em;margin:4px 0 10px}
+.sheet .inv-pick{display:block;text-align:center;padding:15px;border-radius:999px;margin:8px 0;font-weight:700;font-size:1.05em;cursor:pointer;background:#fff;border:1.5px solid #F4C7D3;color:#4a2b35}
+.sheet .inv-pick.primary{background:linear-gradient(135deg,#E8557A,#F07CA0);color:#fff;border:0}
+.inv-list{margin:12px 0 6px;font-size:.9em}
+.inv-row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid #FBE3EA}
+.inv-st.draft{color:#B86E00;font-weight:700}.inv-st.applied{color:#1E8E4E;font-weight:700}
+.inv-ok,.inv-err{padding:10px 12px;border-radius:12px;font-weight:700;margin:6px 0}
+.inv-ok{background:#E7F7EE;color:#1E7A45}.inv-err{background:#FDE8E8;color:#B3261E}
+.inv-spin{width:38px;height:38px;margin:18px auto;border-radius:50%;border:4px solid #FBE3EA;border-top-color:#E8557A;animation:invspin 1s linear infinite}
+@keyframes invspin{to{transform:rotate(360deg)}}
+.sheet .soft-out{background:#FFF3DF!important;color:#B86E00!important}
+.sheet .soft-in{background:#E3F4EA!important;color:#1F6B41!important}
 </style>
 </head>
 <body>
@@ -152,6 +190,7 @@ body.folded .filters{top:calc(var(--hh,108px) - var(--fold,0px))}
       <nav>
         <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
         <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
+        <a href="#" id="inv-btn" title="העלאת חשבונית" aria-label="העלאת חשבונית">🧾<span class="lbl"> חשבונית</span></a>
         <a href="/staff.html#shift" title="משמרת" aria-label="משמרת">⏱️<span class="lbl"> משמרת</span></a>
         <a href="/admin.html" id="admin-link" hidden title="ניהול" aria-label="ניהול">⚙️<span class="lbl"> ניהול</span></a>
       </nav>
@@ -165,11 +204,22 @@ body.folded .filters{top:calc(var(--hh,108px) - var(--fold,0px))}
       <button class="chip" data-st="in" type="button">במלאי<span class="n" id="n-in"></span></button>
       <button class="chip" data-st="out" type="button">אזל<span class="n" id="n-out"></span></button>
       <button class="chip" data-st="inactive" type="button">לא פעילים<span class="n" id="n-inactive"></span></button>
+      <button class="chip sel-chip" id="sel-btn" type="button">☑️ בחירה מרובה</button>
     </div>
   </div>
   <main id="list"><div class="empty">טוען...</div></main>
 </div>
 
+<div id="selbar" hidden>
+  <div class="sb-top"><b id="sel-n">נבחרו 0</b><span><button type="button" id="sel-all">בחירת הכל</button><button type="button" id="sel-none">ניקוי</button><button type="button" id="sel-exit">סיום</button></span></div>
+  <div class="sb-acts">
+    <button type="button" data-bulk="active">✅ פעיל</button>
+    <button type="button" data-bulk="inactive">🚫 לא פעיל</button>
+    <button type="button" data-bulk="in_stock">📦 במלאי</button>
+    <button type="button" data-bulk="out_of_stock">⛔ אזל</button>
+    <button type="button" data-bulk="delete" class="del" id="bulk-del" hidden>🗑️ מחיקה</button>
+  </div>
+</div>
 <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
 <div id="zoom"><button class="x" type="button" aria-label="סגירה">×</button><img alt=""><div class="cap">לחיצה כפולה או צביטה להגדלה · גרירה להזזה</div></div>
@@ -181,6 +231,8 @@ const token = () => { try { return localStorage.getItem('bp_token'); } catch (e)
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const img = u => !u ? '' : (u.startsWith('/') ? API + u : u);
 let me = null, products = [], cats = [], catSel = 'all', stSel = 'all', shown = 80, qTimer = null, loaded = false;
+let selecting = false, selected = new Set(), visible = [];   // multi-select
+const sku = id => 'BP-' + String(id).padStart(6, '0');
 
 async function api(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' } });
@@ -218,6 +270,7 @@ function render() {
                 out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length };
   Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
   const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active));
+  visible = list; updateSelBar();
   const wrap = $('list'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
   let last = null;
@@ -239,45 +292,58 @@ function render() {
 function more() {
   const y = window.scrollY; shown += 120; render(); window.scrollTo(0, y);
 }
+function badgesHtml(p) {
+  return `<div class="badges">${!p.active ? '<span class="badge-st inactive">לא פעיל</span>' : ''}${!p.in_stock ? '<span class="badge-st out">אזל</span>' : ''}${p.active && p.in_stock ? '<span class="badge-st in">במלאי</span>' : ''}</div>`;
+}
 function row(p) {
-  const el = document.createElement('div'); el.className = 'row' + (p.active ? '' : ' inactive');
-  const status = !p.active ? '<div class="st inactive">לא פעיל</div>' : p.in_stock ? '<div class="st in">במלאי</div>' : '<div class="st out">אזל</div>';
-  el.innerHTML = `${p.image ? `<img src="${esc(img(p.image))}" alt="" loading="lazy">` : '<div class="noimg">🧁</div>'}
-    <div class="info"><div class="nm"></div><div class="sub">₪${p.price.toFixed(2)} · #${p.id}</div>${status}</div>
-    <button class="sw${p.active && p.in_stock ? ' on' : ''}" type="button" role="switch" aria-checked="${p.active && p.in_stock}" ${p.active ? '' : 'disabled'}></button>
-    <button class="more" type="button" aria-label="אפשרויות">⋯</button>`;
+  const el = document.createElement('div'); el.className = 'row' + (p.active ? '' : ' inactive') + (selected.has(p.id) ? ' sel' : '');
+  el.innerHTML = `${selecting ? `<button class="pick" type="button" aria-label="בחירה">${selected.has(p.id) ? '✓' : ''}</button>` : ''}
+    ${p.image ? `<img src="${esc(img(p.image))}" alt="" loading="lazy">` : '<div class="noimg">🧁</div>'}
+    <div class="info"><div class="nm"></div><div class="sub">₪${p.price.toFixed(2)} · מק״ט ${sku(p.id)}</div>${badgesHtml(p)}</div>
+    ${selecting ? '' : `<button class="sw${p.active && p.in_stock ? ' on' : ''}" type="button" role="switch" aria-label="במלאי" aria-checked="${p.active && p.in_stock}" ${p.active ? '' : 'disabled'}></button>
+    <button class="chev" type="button" aria-label="פעולות"><span dir="ltr">‹</span></button>`}`;
   el.querySelector('.nm').textContent = p.name;
-  const im = el.querySelector('img'); if (im) { im.onerror = () => im.replaceWith(Object.assign(document.createElement('div'), { className: 'noimg', textContent: '🧁' })); im.onclick = () => openZoom(p); }
-  el.querySelector('.sw').onclick = () => setStock(p, !p.in_stock);
+  const im = el.querySelector('img');
+  if (im) im.onerror = () => im.replaceWith(Object.assign(document.createElement('div'), { className: 'noimg', textContent: '🧁' }));
+  if (selecting) { el.onclick = () => toggleSel(p.id); return el; }
+  if (im) im.onclick = () => openZoom(p);
+  el.querySelector('.info').onclick = () => actions(p);
+  el.querySelector('.chev').onclick = () => actions(p);
+  const sw = el.querySelector('.sw');
+  sw.onclick = () => setStock(p, !p.in_stock);
   // swipe on the switch: drag toward "on" (left in Hebrew) or "off"
-  const sw = el.querySelector('.sw'); let sx = null;
+  let sx = null;
   sw.addEventListener('pointerdown', e => sx = e.clientX);
   sw.addEventListener('pointerup', e => { if (sx === null) return; const dx = e.clientX - sx; sx = null; if (Math.abs(dx) > 16) { sw._slid = 1; setStock(p, dx < 0); setTimeout(() => sw._slid = 0, 60); } });
   sw.addEventListener('click', e => { if (sw._slid) e.stopImmediatePropagation(); }, true);
-  el.querySelector('.more').onclick = () => actions(p);
   return el;
 }
-async function setStock(p, on) {
-  if (!p.active || on === p.in_stock) return;
-  const was = p.in_stock; p.in_stock = on; render();
+async function setStock(p, on, fromCard) {
+  if ((!p.active && !fromCard) || on === p.in_stock) return;
+  const was = p.in_stock; p.in_stock = on; render(); if (fromCard) actions(p);
   try { await api(`/api/staff/products/${p.id}/stock`, { method: 'POST', body: JSON.stringify({ in_stock: on }) }); toast(on ? `✓ ${p.name}: במלאי` : `✓ ${p.name}: אזל`); }
-  catch (e) { p.in_stock = was; render(); toast('לא נשמר: ' + e.message); }
+  catch (e) { p.in_stock = was; render(); if (fromCard) actions(p); toast('לא נשמר: ' + e.message); }
 }
-// action sheet + a second confirmation
 function sheet(html) { $('sheet').innerHTML = html; $('veil').classList.add('open'); }
 function closeSheet() { $('veil').classList.remove('open'); }
 $('veil').onclick = e => { if (e.target.id === 'veil') closeSheet(); };
+// Product card, like Wolt's: every button saves right away (no "save" step). Only deleting asks again.
 function actions(p) {
-  sheet(`<h3></h3><p>₪${p.price.toFixed(2)} · ${esc(p.category || '')}</p>
+  sheet(`${p.image ? `<img class="pcard-img" src="${esc(img(p.image))}" alt="">` : ''}
+    <h3></h3>${badgesHtml(p)}
+    <div class="pcard-meta">₪${p.price.toFixed(2)} · מק״ט ${sku(p.id)}${p.category ? ' · ' + esc(p.category) : ''}</div>
     ${p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
+    ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
     ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
-    <button type="button" data-a="close">ביטול</button>`);
+    <button type="button" data-a="close">סגירה</button>`);
   $('sheet').querySelector('h3').textContent = p.name;
+  const pi = $('sheet').querySelector('.pcard-img');
+  if (pi) { pi.onerror = () => pi.remove(); pi.onclick = () => { closeSheet(); openZoom(p); }; }
   $('sheet').querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
     const a = b.dataset.a;
     if (a === 'close') return closeSheet();
-    if (a === 'active') return confirmStep(p, 'להחזיר את המוצר לפעיל?', 'הוא יחזור להופיע באתר ובוולט.', '✅ כן, להפוך לפעיל', 'primary', () => setActive(p, true));
-    if (a === 'inactive') return confirmStep(p, 'להפוך את המוצר ללא פעיל?', 'הוא לא יופיע באתר ולא יימכר בוולט, עד שתחזירו אותו. הוא לא נמחק.', '🚫 כן, להפוך ללא פעיל', 'danger', () => setActive(p, false));
+    if (a === 'active' || a === 'inactive') return setActive(p, a === 'active');
+    if (a === 'in' || a === 'out') return setStock(p, a === 'in', true);
     if (a === 'delete') return confirmStep(p, 'למחוק את המוצר לגמרי?', 'אי אפשר לבטל. הוא יימחק מהאתר ויושבת בוולט. אם רק רוצים להסתיר אותו, עדיף "לא פעיל".', '🗑️ כן, למחוק', 'danger', () => remove(p));
   });
 }
@@ -288,13 +354,99 @@ function confirmStep(p, title, text, yes, cls, fn) {
   $('sheet').querySelector('[data-no]').onclick = closeSheet;
 }
 async function setActive(p, active) {
-  try { await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) }); p.active = active; render(); toast(active ? '✓ המוצר פעיל' : '✓ המוצר לא פעיל'); }
-  catch (e) { toast('לא נשמר: ' + e.message); }
+  const was = p.active; p.active = active; render(); actions(p);
+  try { await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) }); toast(active ? `✓ ${p.name}: פעיל` : `✓ ${p.name}: לא פעיל`); }
+  catch (e) { p.active = was; render(); actions(p); toast('לא נשמר: ' + e.message); }
 }
 async function remove(p) {
   try { await api(`/api/admin/products/${p.id}`, { method: 'DELETE' }); products = products.filter(x => x.id !== p.id); render(); toast('✓ המוצר נמחק'); }
   catch (e) { toast('לא נמחק: ' + e.message); }
 }
+// ---- supplier invoice: the employee only uploads it; the admin reviews and approves it in the admin panel ----
+const INV_ST = { draft: '⏳ ממתינה לאישור', applied: '✓ אושרה ונקלטה' };
+async function invoiceSheet(msg) {
+  sheet(`<h3>🧾 העלאת חשבונית ספק</h3>
+    <p class="inv-help">מצלמים את החשבונית (או בוחרים קובץ PDF). המנהלת תעבור עליה ותאשר. שום מחיר באתר לא משתנה עד האישור.</p>
+    ${msg || ''}
+    <label class="inv-pick primary">📷 צילום חשבונית<input type="file" accept="image/*" capture="environment" hidden></label>
+    <label class="inv-pick">📄 בחירת קובץ (PDF או תמונה)<input type="file" accept="image/*,application/pdf" hidden></label>
+    <div class="inv-list"><small>טוען את החשבוניות שהעליתי...</small></div>
+    <button type="button" data-a="close">סגירה</button>`);
+  $('sheet').querySelector('[data-a=close]').onclick = closeSheet;
+  $('sheet').querySelectorAll('.inv-pick input').forEach(inp => inp.onchange = () => inp.files[0] && uploadInvoice(inp.files[0]));
+  try {
+    const r = await fetch(API + '/api/staff/invoices', { headers: { 'Authorization': 'Bearer ' + token() } });
+    const items = r.ok ? await r.json() : [];
+    const box = $('sheet').querySelector('.inv-list'); if (!box) return;
+    box.innerHTML = items.length ? '<b>החשבוניות שהעליתי</b>' : '';
+    items.slice(0, 10).forEach(it => {
+      const row = document.createElement('div'); row.className = 'inv-row';
+      const a = document.createElement('span'); a.textContent = `${it.supplier || 'ספק לא מזוהה'}${it.invoice_number ? ' · ' + it.invoice_number : ''} · ${new Date(it.created_at).toLocaleDateString('he-IL')}`;
+      const b = document.createElement('span'); b.className = 'inv-st ' + it.status; b.textContent = INV_ST[it.status] || it.status;
+      row.append(a, b); box.appendChild(row);
+    });
+  } catch (e) {}
+}
+async function uploadInvoice(file) {
+  if (file.size > 20 * 1024 * 1024) { toast('הקובץ גדול מדי (עד 20MB)'); return; }
+  sheet(`<h3>🧾 קוראים את החשבונית...</h3><p class="inv-help">זה לוקח בערך חצי דקה. אפשר להשאיר את המסך פתוח.</p><div class="inv-spin"></div>`);
+  const fd = new FormData(); fd.append('file', file);
+  try {
+    const r = await fetch(API + '/api/staff/invoices', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || 'שגיאה');
+    const box = document.createElement('div'); box.className = 'inv-ok';
+    box.textContent = `✓ החשבונית נשלחה לאישור${d.supplier ? ' · ' + d.supplier : ''}${d.lines ? ' · ' + (d.lines === 1 ? 'שורה אחת' : d.lines + ' שורות') : ''}`;
+    if (d.duplicate) box.textContent += ' · ⚠️ נראה שחשבונית עם אותו מספר כבר נקלטה';
+    invoiceSheet(box.outerHTML);
+  } catch (e) {
+    const box = document.createElement('div'); box.className = 'inv-err'; box.textContent = 'לא נשלחה: ' + e.message;
+    invoiceSheet(box.outerHTML);
+  }
+}
+$('inv-btn').onclick = e => { e.preventDefault(); invoiceSheet(); };
+
+// ---- multi-select: pick many products, then one action for all of them (saved right away) ----
+function setSelecting(on) {
+  selecting = on; selected.clear();
+  document.body.classList.toggle('selecting', on); $('sel-btn').classList.toggle('on', on);
+  $('sel-btn').textContent = on ? '✕ ביטול בחירה' : '☑️ בחירה מרובה';
+  $('selbar').hidden = !on; render();
+}
+function toggleSel(id) { selected.has(id) ? selected.delete(id) : selected.add(id); render(); }
+function updateSelBar() {
+  if (!selecting) return;
+  $('sel-n').textContent = `נבחרו ${selected.size}`;
+  $('sel-all').textContent = `בחירת הכל (${visible.length})`;
+  $('selbar').querySelectorAll('[data-bulk]').forEach(b => b.disabled = !selected.size);
+}
+$('sel-btn').onclick = () => setSelecting(!selecting);
+$('sel-exit').onclick = () => setSelecting(false);
+$('sel-none').onclick = () => { selected.clear(); render(); };
+$('sel-all').onclick = () => { visible.forEach(p => selected.add(p.id)); render(); };
+const BULK_DONE = { active: 'הפכו לפעילים', inactive: 'הפכו ללא פעילים', in_stock: 'סומנו במלאי', out_of_stock: 'סומנו כאזל', delete: 'נמחקו' };
+async function bulk(action) {
+  const ids = [...selected]; if (!ids.length) return;
+  try {
+    const d = await api('/api/staff/products/bulk', { method: 'POST', body: JSON.stringify({ ids, action }) });
+    const set = new Set(ids);
+    if (action === 'delete') products = products.filter(p => !set.has(p.id));
+    else products.forEach(p => { if (!set.has(p.id)) return;
+      if (action === 'active') p.active = true; else if (action === 'inactive') p.active = false;
+      else if (action === 'in_stock') p.in_stock = true; else if (action === 'out_of_stock') p.in_stock = false; });
+    toast(`✓ ${ids.length} מוצרים ${BULK_DONE[action]}`);
+    setSelecting(false);
+  } catch (e) { toast('לא נשמר: ' + e.message); }
+}
+$('selbar').querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => {
+  const action = b.dataset.bulk;
+  if (action !== 'delete') return bulk(action);
+  const n = selected.size;
+  sheet(`<h3>למחוק ${n} מוצרים לגמרי?</h3><p>אי אפשר לבטל. הם יימחקו מהאתר ויושבתו בוולט. אם רק רוצים להסתיר אותם, עדיף "לא פעיל".</p>
+    <button type="button" class="danger" data-yes>🗑️ כן, למחוק ${n} מוצרים</button><button type="button" data-no>ביטול</button>`);
+  $('sheet').querySelector('[data-no]').onclick = closeSheet;
+  $('sheet').querySelector('[data-yes]').onclick = () => { closeSheet(); bulk('delete'); };
+});
 // photo viewer: double tap / pinch / wheel to zoom, drag to move
 const z = { s: 1, x: 0, y: 0, pts: new Map(), pinch: null, drag: null };
 function zApply() { $('zoom').querySelector('img').style.transform = `translate(calc(-50% + ${z.x}px), calc(-50% + ${z.y}px)) scale(${z.s})`; }
@@ -361,7 +513,7 @@ async function badge() {
   if (!token()) { $('need-login').hidden = false; return; }
   try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
   if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
-  $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; fitHeader();
+  $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; $('bulk-del').hidden = me.role !== 'admin'; fitHeader();
   await firstLoad();
   badge(); setInterval(badge, 20000);
   setInterval(() => { if (loaded && !document.hidden && !$('veil').classList.contains('open')) load().catch(() => {}); }, 60000);   // others' changes
