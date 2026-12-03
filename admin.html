@@ -2072,7 +2072,7 @@
                     const row = document.createElement('div');
                     row.style.cssText = 'padding:6px 0; border-bottom:1px solid var(--pink-light); display:flex; gap:8px; justify-content:space-between; flex-wrap:wrap;';
                     const t = document.createElement('span');
-                    t.textContent = `${it.supplier || 'ספק לא מזוהה'}${it.invoice_number ? ' · ' + it.invoice_number : ''} · ${new Date(it.created_at).toLocaleDateString('he-IL')}`;
+                    t.textContent = `${it.supplier || 'ספק לא מזוהה'}${it.invoice_number ? ' · ' + it.invoice_number : ''} · ${new Date(it.created_at).toLocaleDateString('he-IL')}${it.uploaded_by ? ' · הועלתה ע״י ' + it.uploaded_by : ''}`;
                     const st = document.createElement('span');
                     if (it.status === 'applied') st.textContent = `✓ נקלטה (${it.summary ? it.summary.updated + ' עודכנו, ' + it.summary.created + ' חדשים' : ''})`;
                     else { st.innerHTML = (it.already_applied ? '<b style="color:#c62828;">⚠️ עותק של חשבונית שכבר נקלטה</b> · ' : '') + '<a href="#">טיוטה, להמשך אישור</a> ';

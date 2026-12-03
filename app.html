@@ -162,6 +162,16 @@ body.selecting main{padding-bottom:170px}
 /* product card sheet */
 .pcard-img{display:block;width:100%;max-height:230px;object-fit:contain;margin:0 auto 10px;border-radius:14px;background:#fff;cursor:zoom-in}
 .pcard-meta{color:var(--muted);margin:6px 0 2px}
+.inv-help{color:#8a6f78;font-size:.92em;margin:4px 0 10px}
+.sheet .inv-pick{display:block;text-align:center;padding:15px;border-radius:999px;margin:8px 0;font-weight:700;font-size:1.05em;cursor:pointer;background:#fff;border:1.5px solid #F4C7D3;color:#4a2b35}
+.sheet .inv-pick.primary{background:linear-gradient(135deg,#E8557A,#F07CA0);color:#fff;border:0}
+.inv-list{margin:12px 0 6px;font-size:.9em}
+.inv-row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid #FBE3EA}
+.inv-st.draft{color:#B86E00;font-weight:700}.inv-st.applied{color:#1E8E4E;font-weight:700}
+.inv-ok,.inv-err{padding:10px 12px;border-radius:12px;font-weight:700;margin:6px 0}
+.inv-ok{background:#E7F7EE;color:#1E7A45}.inv-err{background:#FDE8E8;color:#B3261E}
+.inv-spin{width:38px;height:38px;margin:18px auto;border-radius:50%;border:4px solid #FBE3EA;border-top-color:#E8557A;animation:invspin 1s linear infinite}
+@keyframes invspin{to{transform:rotate(360deg)}}
 .sheet .soft-out{background:#FFF3DF!important;color:#B86E00!important}
 .sheet .soft-in{background:#E3F4EA!important;color:#1F6B41!important}
 </style>
@@ -180,6 +190,7 @@ body.selecting main{padding-bottom:170px}
       <nav>
         <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
         <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
+        <a href="#" id="inv-btn" title="העלאת חשבונית" aria-label="העלאת חשבונית">🧾<span class="lbl"> חשבונית</span></a>
         <a href="/staff.html#shift" title="משמרת" aria-label="משמרת">⏱️<span class="lbl"> משמרת</span></a>
         <a href="/admin.html" id="admin-link" hidden title="ניהול" aria-label="ניהול">⚙️<span class="lbl"> ניהול</span></a>
       </nav>
@@ -351,6 +362,50 @@ async function remove(p) {
   try { await api(`/api/admin/products/${p.id}`, { method: 'DELETE' }); products = products.filter(x => x.id !== p.id); render(); toast('✓ המוצר נמחק'); }
   catch (e) { toast('לא נמחק: ' + e.message); }
 }
+// ---- supplier invoice: the employee only uploads it; the admin reviews and approves it in the admin panel ----
+const INV_ST = { draft: '⏳ ממתינה לאישור', applied: '✓ אושרה ונקלטה' };
+async function invoiceSheet(msg) {
+  sheet(`<h3>🧾 העלאת חשבונית ספק</h3>
+    <p class="inv-help">מצלמים את החשבונית (או בוחרים קובץ PDF). המנהלת תעבור עליה ותאשר. שום מחיר באתר לא משתנה עד האישור.</p>
+    ${msg || ''}
+    <label class="inv-pick primary">📷 צילום חשבונית<input type="file" accept="image/*" capture="environment" hidden></label>
+    <label class="inv-pick">📄 בחירת קובץ (PDF או תמונה)<input type="file" accept="image/*,application/pdf" hidden></label>
+    <div class="inv-list"><small>טוען את החשבוניות שהעליתי...</small></div>
+    <button type="button" data-a="close">סגירה</button>`);
+  $('sheet').querySelector('[data-a=close]').onclick = closeSheet;
+  $('sheet').querySelectorAll('.inv-pick input').forEach(inp => inp.onchange = () => inp.files[0] && uploadInvoice(inp.files[0]));
+  try {
+    const r = await fetch(API + '/api/staff/invoices', { headers: { 'Authorization': 'Bearer ' + token() } });
+    const items = r.ok ? await r.json() : [];
+    const box = $('sheet').querySelector('.inv-list'); if (!box) return;
+    box.innerHTML = items.length ? '<b>החשבוניות שהעליתי</b>' : '';
+    items.slice(0, 10).forEach(it => {
+      const row = document.createElement('div'); row.className = 'inv-row';
+      const a = document.createElement('span'); a.textContent = `${it.supplier || 'ספק לא מזוהה'}${it.invoice_number ? ' · ' + it.invoice_number : ''} · ${new Date(it.created_at).toLocaleDateString('he-IL')}`;
+      const b = document.createElement('span'); b.className = 'inv-st ' + it.status; b.textContent = INV_ST[it.status] || it.status;
+      row.append(a, b); box.appendChild(row);
+    });
+  } catch (e) {}
+}
+async function uploadInvoice(file) {
+  if (file.size > 20 * 1024 * 1024) { toast('הקובץ גדול מדי (עד 20MB)'); return; }
+  sheet(`<h3>🧾 קוראים את החשבונית...</h3><p class="inv-help">זה לוקח בערך חצי דקה. אפשר להשאיר את המסך פתוח.</p><div class="inv-spin"></div>`);
+  const fd = new FormData(); fd.append('file', file);
+  try {
+    const r = await fetch(API + '/api/staff/invoices', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || 'שגיאה');
+    const box = document.createElement('div'); box.className = 'inv-ok';
+    box.textContent = `✓ החשבונית נשלחה לאישור${d.supplier ? ' · ' + d.supplier : ''}${d.lines ? ' · ' + (d.lines === 1 ? 'שורה אחת' : d.lines + ' שורות') : ''}`;
+    if (d.duplicate) box.textContent += ' · ⚠️ נראה שחשבונית עם אותו מספר כבר נקלטה';
+    invoiceSheet(box.outerHTML);
+  } catch (e) {
+    const box = document.createElement('div'); box.className = 'inv-err'; box.textContent = 'לא נשלחה: ' + e.message;
+    invoiceSheet(box.outerHTML);
+  }
+}
+$('inv-btn').onclick = e => { e.preventDefault(); invoiceSheet(); };
+
 // ---- multi-select: pick many products, then one action for all of them (saved right away) ----
 function setSelecting(on) {
   selecting = on; selected.clear();

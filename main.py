@@ -5726,6 +5726,37 @@ def _invoice_kind(data, filename):
 async def upload_invoice(file: UploadFile = File(...), sess: dict = Depends(require_admin)):
     """Reads an invoice with AI and returns its lines matched to products. Nothing in the catalogue
     changes here: the result is saved as a draft and applied only after approval."""
+    return await _read_and_store_invoice(file, sess)
+
+@app.post("/api/staff/invoices")
+async def staff_upload_invoice(file: UploadFile = File(...), sess: dict = Depends(require_staff)):
+    """An employee uploads a supplier invoice. It is read and saved as a draft for the admin to review
+    and approve in the admin panel; the employee never sees or changes prices from here."""
+    doc = await _read_and_store_invoice(file, sess)
+    if sess.get("role") != "admin":
+        try:
+            who = sess.get("name") or "עובד"
+            push_to_admins("📄 חשבונית חדשה ממתינה לאישור",
+                           f"{who} העלה/תה חשבונית{(' של ' + doc['supplier']) if doc.get('supplier') else ''}", "/admin.html#products")
+        except Exception:
+            pass
+        _audit(sess, "invoice_upload", "invoice", doc["id"], {"supplier": doc.get("supplier")})
+    return {"id": doc["id"], "supplier": doc.get("supplier"), "invoice_number": doc.get("invoice_number"),
+            "invoice_date": doc.get("invoice_date"), "lines": len(doc.get("lines") or []),
+            "duplicate": bool(doc.get("duplicate_of"))}
+
+@app.get("/api/staff/invoices")
+def staff_list_invoices(sess: dict = Depends(require_staff)):
+    """The invoices this user uploaded, with their status only (no prices)."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, supplier, invoice_number, invoice_date, status, created_at FROM invoices "
+                "WHERE created_by = %s ORDER BY id DESC LIMIT 30;", (sess["user_id"],))
+    rows = [{"id": r[0], "supplier": r[1], "invoice_number": r[2], "invoice_date": r[3],
+             "status": r[4], "created_at": r[5].isoformat() if r[5] else None} for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+async def _read_and_store_invoice(file, sess):
     import asyncio
     _simple_rate_limit(_invoice_hits, str(sess["user_id"]), 30, 3600, "יותר מדי חשבוניות בשעה. נסו שוב מאוחר יותר.")
     api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -5765,11 +5796,12 @@ async def upload_invoice(file: UploadFile = File(...), sess: dict = Depends(requ
 @app.get("/api/admin/invoices")
 def list_invoices(sess: dict = Depends(require_admin)):
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT id, supplier, invoice_number, invoice_date, status, created_at, applied_at, summary "
-                "FROM invoices ORDER BY id DESC LIMIT 30;")
+    cur.execute("SELECT i.id, i.supplier, i.invoice_number, i.invoice_date, i.status, i.created_at, i.applied_at, i.summary, "
+                "u.name, u.role FROM invoices i LEFT JOIN users u ON u.id = i.created_by ORDER BY i.id DESC LIMIT 30;")
     rows = [{"id": r[0], "supplier": r[1], "invoice_number": r[2], "invoice_date": r[3], "status": r[4],
              "created_at": r[5].isoformat() if r[5] else None, "applied_at": r[6].isoformat() if r[6] else None,
-             "summary": json.loads(r[7]) if r[7] else None} for r in cur.fetchall()]
+             "summary": json.loads(r[7]) if r[7] else None,
+             "uploaded_by": r[8] if r[9] == "employee" else None} for r in cur.fetchall()]
     # Same supplier + invoice number uploaded more than once: mark the copies
     cur.execute("""SELECT COALESCE(supplier, ''), invoice_number, COUNT(*), BOOL_OR(status = 'applied')
                    FROM invoices WHERE invoice_number IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) > 1;""")
