@@ -684,7 +684,6 @@
                 <p>חומרי גלם, אביזרי אפייה, קישוטים ובלונים. חנות משפחתית ביוני נתניהו 25, גבעת שמואל.</p>
                 <div class="hero-actions">
                     <button class="btn" type="button" onclick="showAllProducts()">לכל המוצרים</button>
-                    <button class="btn btn-ghost" type="button" onclick="openSales()">🎁 מבצעים</button>
                     <a class="btn btn-ghost" href="https://wolt.com/he/isr/petah-tikva/venue/pinookim-givat-shmuel" target="_blank" rel="noopener">🛵 הזמנה בוולט</a>
                 </div>
             </div>
@@ -1266,8 +1265,7 @@
                 } else if (params.has('order')) {
                     loadMainCategories();
                     openTracking(parseInt(params.get('order')), params.get('t'));
-                } else if (params.has('sale')) openSales();
-                else if (params.has('all')) showAllProducts();
+                } else if (params.has('all')) showAllProducts();
                 else { if (searchInput.value) { searchInput.value = ''; syncSearchBox(); } loadMainCategories(); }
                 renderedBase = base;
             } finally { routing = false; }
@@ -1856,11 +1854,6 @@
             crumbs.push({label: sub.name});
             showProducts(prods, sub.name, crumbs);
         }
-        window.openSales = function() {
-            currentMain = null; currentSub = null;
-            nav('sale');
-            showProducts(allProducts.filter(p => p.is_on_sale), 'מבצעים חמים 🎁', [{label:'דף ראשי', fn: goHome}, {label: 'מבצעים'}]);
-        };
         function showAllProducts() {
             currentMain = null; currentSub = null;
             nav('all');
