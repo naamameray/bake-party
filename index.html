@@ -684,7 +684,6 @@
                 <p>חומרי גלם, אביזרי אפייה, קישוטים ובלונים. חנות משפחתית ביוני נתניהו 25, גבעת שמואל.</p>
                 <div class="hero-actions">
                     <button class="btn" type="button" onclick="showAllProducts()">לכל המוצרים</button>
-                    <button class="btn btn-ghost" type="button" onclick="openSales()">🎁 מבצעים</button>
                     <a class="btn btn-ghost" href="https://wolt.com/he/isr/petah-tikva/venue/pinookim-givat-shmuel" target="_blank" rel="noopener">🛵 הזמנה בוולט</a>
                 </div>
             </div>
@@ -1266,8 +1265,7 @@
                 } else if (params.has('order')) {
                     loadMainCategories();
                     openTracking(parseInt(params.get('order')), params.get('t'));
-                } else if (params.has('sale')) openSales();
-                else if (params.has('all')) showAllProducts();
+                } else if (params.has('all')) showAllProducts();
                 else { if (searchInput.value) { searchInput.value = ''; syncSearchBox(); } loadMainCategories(); }
                 renderedBase = base;
             } finally { routing = false; }
@@ -1709,7 +1707,6 @@
             bar.innerHTML = '';
             const mk = (cls, html, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.innerHTML = html; b.onclick = fn; bar.appendChild(b); return b; };
             mk('chip', '🏠 ראשי', goHome);
-            mk('chip sale', '🎁 מבצעים', openSales);
             const wolt = document.createElement('a'); wolt.className = 'chip wolt'; wolt.href = WOLT_URL; wolt.target = '_blank'; wolt.rel = 'noopener'; wolt.textContent = '🛵 וולט'; bar.appendChild(wolt);
             categoryTree.forEach(main => {
                 const item = document.createElement('div');
@@ -1857,11 +1854,6 @@
             crumbs.push({label: sub.name});
             showProducts(prods, sub.name, crumbs);
         }
-        window.openSales = function() {
-            currentMain = null; currentSub = null;
-            nav('sale');
-            showProducts(allProducts.filter(p => p.is_on_sale), 'מבצעים חמים 🎁', [{label:'דף ראשי', fn: goHome}, {label: 'מבצעים'}]);
-        };
         function showAllProducts() {
             currentMain = null; currentSub = null;
             nav('all');
@@ -1879,7 +1871,6 @@
                 c.appendChild(a);
             };
             if (parentMain) tile('special', '🛒', 'כל המוצרים', null, () => openMainAll(parentMain), `/category/${parentMain.id}`);
-            if (isHome) tile('sale', '🎁', 'מבצעים חמים', null, openSales);
             cats.forEach(cat => {
                 const hasImg = cat.image && !cat.image.startsWith('data:');
                 const img = hasImg ? `<img src="${esc(imgUrl(cat.image))}" alt="" loading="lazy">` : esc(cat.name.charAt(0));
@@ -2663,7 +2654,7 @@
             const body = document.getElementById('cats-body');
             body.innerHTML = '';
             const top = document.createElement('div'); top.className = 'cat-subs'; top.style.display = 'flex'; top.style.padding = '12px 0';
-            [['🎁 מבצעים', openSales], ['🛒 כל המוצרים', showAllProducts], ['🏠 דף ראשי', goHome]].forEach(([t, fn]) => {
+            [['🛒 כל המוצרים', showAllProducts], ['🏠 דף ראשי', goHome]].forEach(([t, fn]) => {
                 const b = document.createElement('button'); b.type = 'button'; b.className = 'all'; b.textContent = t;
                 b.onclick = () => { closeCatsSheet(); fn(); window.scrollTo(0, 0); }; top.appendChild(b);
             });

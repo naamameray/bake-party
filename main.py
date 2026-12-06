@@ -122,6 +122,8 @@ try:
     init_cur.execute("ALTER TABLE Products ALTER COLUMN created_at SET DEFAULT NOW();")
     # Inactive (like Wolt's "inactive"): kept, but not shown or sold on the site, and disabled on Wolt
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;")
+    # Manual order of products in the store (drag to arrange in the admin panel). NULL = by id (new products go last).
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sort_order INTEGER;")
     # When a product was last sent to Wolt in the "new products" file (so it isn't sent again)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS wolt_exported_at TIMESTAMPTZ;")
     # Purchase data from supplier invoices: cost, barcode and the supplier's item code
@@ -2551,7 +2553,7 @@ def get_products():
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
-        ORDER BY p.stock_quantity DESC, p.id;
+        ORDER BY p.stock_quantity DESC, COALESCE(p.sort_order, p.id), p.id;
     """)
     data = _serialize_products(cur.fetchall()); cur.close(); conn.close()
     return data
@@ -2598,7 +2600,7 @@ def get_category_products(category_id: int):
                SELECT 1 FROM product_categories pc 
                WHERE pc.product_id = p.id AND pc.category_id IN (SELECT id FROM subtree)
            )
-        ORDER BY p.stock_quantity DESC, p.id;
+        ORDER BY p.stock_quantity DESC, COALESCE(p.sort_order, p.id), p.id;
         """,
         (category_id,),
     )
@@ -2982,6 +2984,68 @@ def admin_update_category(category_id: int, body: CategoryUpdateBody, sess: dict
         cur.close(); conn.close()
         raise HTTPException(status_code=404, detail="הקטגוריה לא נמצאה")
     conn.commit(); cur.close(); conn.close()
+    return {"ok": True}
+
+class ReorderBody(BaseModel):
+    ids: List[int]
+
+@app.post("/api/admin/categories/reorder")
+def admin_reorder_categories(body: ReorderBody, sess: dict = Depends(require_admin)):
+    """Drag to arrange: the categories (all with the same parent) in their new order."""
+    ids = [int(i) for i in body.ids]
+    if not ids or len(ids) != len(set(ids)) or len(ids) > 500:
+        raise HTTPException(status_code=400, detail="רשימה לא תקינה")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT DISTINCT parent_id FROM Categories WHERE id = ANY(%s);", (ids,))
+    parents = cur.fetchall()
+    cur.execute("SELECT COUNT(*) FROM Categories WHERE id = ANY(%s);", (ids,))
+    if cur.fetchone()[0] != len(ids) or len(parents) != 1:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=400, detail="אפשר לסדר רק קטגוריות באותה רמה")
+    for i, cid in enumerate(ids):
+        cur.execute("UPDATE Categories SET sort_order = %s WHERE id = %s;", ((i + 1) * 10, cid))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "categories_reorder", "category", None, {"ids": ids[:200]})
+    return {"ok": True}
+
+@app.get("/api/admin/products/order")
+def admin_products_order(category_id: int, sess: dict = Depends(require_admin)):
+    """The products of a category (with its subcategories) in their manual order, for drag to arrange."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""
+        WITH RECURSIVE subtree AS (
+            SELECT id FROM Categories WHERE id = %s
+            UNION ALL
+            SELECT c.id FROM Categories c JOIN subtree s ON c.parent_id = s.id
+        )
+        SELECT p.id, p.name, p.price, p.stock_quantity, p.image_url, p.hidden FROM Products p
+        WHERE p.category_id IN (SELECT id FROM subtree)
+           OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id IN (SELECT id FROM subtree))
+        ORDER BY COALESCE(p.sort_order, p.id), p.id;""", (category_id,))
+    rows = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
+             "active": not r[5]} for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+@app.post("/api/admin/products/reorder")
+def admin_reorder_products(body: ReorderBody, sess: dict = Depends(require_admin)):
+    """Drag to arrange the products of one category. The positions these products already hold are
+    handed out again in the new order, so their place relative to products of other categories
+    (which matters on "all products" and in parent categories) doesn't jump."""
+    ids = [int(i) for i in body.ids]
+    if not ids or len(ids) != len(set(ids)) or len(ids) > 3000:
+        raise HTTPException(status_code=400, detail="רשימה לא תקינה")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, COALESCE(sort_order, id) FROM Products WHERE id = ANY(%s);", (ids,))
+    slots = cur.fetchall()
+    if len(slots) != len(ids):
+        cur.close(); conn.close()
+        raise HTTPException(status_code=400, detail="חלק מהמוצרים לא נמצאו. רעננו את העמוד ונסו שוב.")
+    positions = sorted(v for _, v in slots)
+    for pid, pos in zip(ids, positions):
+        cur.execute("UPDATE Products SET sort_order = %s WHERE id = %s;", (pos, pid))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "products_reorder", "product", None, {"count": len(ids)})
     return {"ok": True}
 
 @app.delete("/api/admin/categories/{category_id}")
@@ -4109,7 +4173,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
     cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode FROM Products
-                   WHERE category_id IS NOT NULL ORDER BY id;""")
+                   WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
     rows = cur.fetchall(); cur.close(); conn.close()
     def main_of(cid):
         seen = set()
@@ -4122,7 +4186,8 @@ def staff_products(sess: dict = Depends(require_staff)):
             "active": not r[6], "barcode": r[7]} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
-    out.sort(key=lambda p: (rank.get(p["main_id"], 9999), sub_rank(p["category_id"]), p["id"]))
+    pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
+    out.sort(key=lambda p: (rank.get(p["main_id"], 9999), sub_rank(p["category_id"]), pos[p["id"]]))
     return {"products": out, "categories": [{"id": c, "name": cats[c]["name"]} for c in mains]}
 
 class ActiveBody(BaseModel):
