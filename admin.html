@@ -108,6 +108,22 @@
         .prod-del-btn:hover { background: #fdecec; }
         .prod-table-head { display: grid; grid-template-columns: 50px 1.6fr 1fr 1fr 90px; gap: 12px; font-size: 0.8em; font-weight: bold; color: var(--muted); padding: 0 12px 8px; }
         
+        .ord-h { font-size: 1em; margin: 14px 0 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .ord-saved { font-size: .85em; font-weight: bold; color: #1E8E4E; }
+        .ord-saved.err { color: #c62828; }
+        .ord-note { color: var(--muted); font-size: .85em; margin: -4px 0 8px; }
+        .ord-list { display: flex; flex-direction: column; gap: 6px; max-width: 640px; }
+        .ord-item { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid var(--pink-light); border-radius: 12px; padding: 6px 10px; user-select: none; -webkit-user-select: none; }
+        .ord-item img, .ord-item .ord-noimg { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: #FFF0F4; display: flex; align-items: center; justify-content: center; flex: none; }
+        .ord-item .ord-name { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3; font-size: .95em; }
+        @media (max-width: 600px) { .ord-item { gap: 7px; padding: 6px 8px; } .ord-item .ord-num { min-width: 14px; } }
+        .ord-item .ord-tag { font-size: .78em; font-weight: bold; border-radius: 999px; padding: 2px 8px; flex: none; }
+        .ord-tag.out { background: #FFF3DF; color: #B86E00; } .ord-tag.off { background: #FDE8E8; color: #c62828; }
+        .ord-item .ord-meta { color: #999; font-size: .8em; flex: none; }
+        .ord-item .ord-num { color: #aaa; font-size: .8em; min-width: 22px; text-align: center; flex: none; }
+        .drag-h { border: none; background: #FFF0F4; color: #b0687c; border-radius: 10px; width: 40px; height: 40px; font-size: 1.2em; cursor: grab; touch-action: none; flex: none; }
+        .ord-item.dragging { box-shadow: 0 8px 24px rgba(180,60,100,.25); border-color: var(--pink-main); transform: scale(1.02); position: relative; z-index: 5; background: #FFF9FB; }
+        .ord-item.dragging .drag-h { cursor: grabbing; background: var(--pink-main); color: #fff; }
         .admin-cat-main { background: #fffafa; border: 2px solid var(--pink-main); border-radius: 12px; padding: 12px; margin-bottom: 15px; }
         .admin-cat-header { display: flex; justify-content: space-between; align-items: center; font-weight: bold; font-size: 1.1em; color: var(--pink-dark); border-bottom: 1px dashed var(--pink-light); padding-bottom: 8px; margin-bottom: 8px; }
         .admin-cat-actions { display: flex; gap: 6px; }
@@ -406,6 +422,25 @@
                     </p>
                     <button class="btn" style="margin-bottom: 15px;" onclick="addCategoryPrompt(null)">+ קטגוריה ראשית חדשה</button>
                     <div id="cat-tree-list">טוען קטגוריות...</div>
+                </div>
+                <div class="card" id="ord-card">
+                    <h2>🔀 סידור החנות בגרירה</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">
+                        תופסים את <b>☰</b> וגוררים למקום הרצוי. <b>כל שינוי נשמר מיד</b> ומופיע באתר, אין צורך ללחוץ "שמירה".
+                    </p>
+                    <h3 class="ord-h">סדר הקטגוריות באתר <span class="ord-saved" id="ord-cats-msg"></span></h3>
+                    <div class="ord-list" id="ord-cats">טוען...</div>
+                    <h3 class="ord-h" style="margin-top:22px;">סידור המוצרים בתוך קטגוריה</h3>
+                    <select id="ord-cat-select" style="width:100%; max-width:420px;"></select>
+                    <div id="ord-subs-wrap" hidden>
+                        <h3 class="ord-h">סדר תתי-הקטגוריות <span class="ord-saved" id="ord-subs-msg"></span></h3>
+                        <div class="ord-list" id="ord-subs"></div>
+                    </div>
+                    <div id="ord-prods-wrap" hidden>
+                        <h3 class="ord-h">סדר המוצרים <span class="ord-saved" id="ord-prods-msg"></span></h3>
+                        <p class="ord-note">באתר, מוצרים שאזלו מהמלאי מוצגים בסוף הרשימה עד שהם חוזרים למלאי.</p>
+                        <div class="ord-list" id="ord-prods"></div>
+                    </div>
                 </div>
             </div>
 
@@ -884,8 +919,114 @@
                 const res = await fetch(`${API}/api/categories/tree`);
                 currentTree = await res.json();
                 categoriesLoaded = true;
-                renderAdminTree();
+                renderAdminTree(); renderOrderCard();
             } catch(e) { document.getElementById('cat-tree-list').innerHTML = 'שגיאה בטעינת קטגוריות.'; }
+        }
+
+        // ----- Drag to arrange (categories, subcategories, products). Works with a mouse and with a finger. -----
+        function makeSortable(list, onDrop) {
+            const ids = () => [...list.querySelectorAll('.ord-item')].map(x => +x.dataset.id);
+            const renumber = () => list.querySelectorAll('.ord-num').forEach((n, i) => n.textContent = i + 1);
+            list.onpointerdown = e => {
+                const h = e.target.closest('.drag-h'); if (!h || !list.contains(h)) return;
+                e.preventDefault();
+                const item = h.closest('.ord-item'), before = ids().join();
+                item.classList.add('dragging');
+                let y = e.clientY, timer = null;
+                const place = () => {
+                    const others = [...list.querySelectorAll('.ord-item:not(.dragging)')];
+                    const next = others.find(o => { const r = o.getBoundingClientRect(); return y < r.top + r.height / 2; });
+                    if (next) { if (item.nextElementSibling !== next) list.insertBefore(item, next); }
+                    else if (list.lastElementChild !== item) list.appendChild(item);
+                };
+                const scroll = () => { const m = 70; if (y < m) window.scrollBy(0, -12); else if (y > innerHeight - m) window.scrollBy(0, 12); else return; place(); };
+                timer = setInterval(scroll, 16);
+                const move = ev => { y = ev.clientY; place(); };
+                const up = () => {
+                    clearInterval(timer); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
+                    item.classList.remove('dragging'); renumber();
+                    if (ids().join() !== before) onDrop(ids());
+                };
+                document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
+            };
+            // keyboard: focus ☰ and use the up/down arrows
+            list.onkeydown = e => {
+                const h = e.target.closest('.drag-h'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+                e.preventDefault(); const item = h.closest('.ord-item');
+                const sib = e.key === 'ArrowUp' ? item.previousElementSibling : item.nextElementSibling; if (!sib) return;
+                if (e.key === 'ArrowUp') list.insertBefore(item, sib); else list.insertBefore(sib, item);
+                h.focus(); renumber(); onDrop(ids());
+            };
+        }
+        function ordItem(id, name, extra, imgHtml) {
+            const d = document.createElement('div'); d.className = 'ord-item'; d.dataset.id = id;
+            d.innerHTML = `<button type="button" class="drag-h" aria-label="גרירה לשינוי המקום">☰</button><span class="ord-num"></span>${imgHtml || ''}<span class="ord-name"></span>${extra || ''}`;
+            d.querySelector('.ord-name').textContent = name;
+            return d;
+        }
+        function ordSaved(msgId, ok, text) {
+            const m = document.getElementById(msgId); m.className = 'ord-saved' + (ok ? '' : ' err');
+            m.textContent = text || (ok ? '✓ נשמר' : 'לא נשמר'); clearTimeout(m._t); m._t = setTimeout(() => m.textContent = '', 2500);
+        }
+        async function ordPost(path, ids, msgId) {
+            try {
+                const r = await fetch(`${API}${path}`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ids }) });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                ordSaved(msgId, true); return true;
+            } catch (e) { ordSaved(msgId, false, 'לא נשמר: ' + e.message); return false; }
+        }
+        function fillOrdList(listId, items) {
+            const list = document.getElementById(listId); list.innerHTML = '';
+            items.forEach(it => list.appendChild(it));
+            list.querySelectorAll('.ord-num').forEach((n, i) => n.textContent = i + 1);
+            return list;
+        }
+        function renderOrderCard() {
+            // main categories
+            const cats = fillOrdList('ord-cats', currentTree.map(m => ordItem(m.id, m.name, `<span class="ord-meta">${m.product_count} מוצרים</span>`)));
+            makeSortable(cats, async ids => {
+                if (await ordPost('/api/admin/categories/reorder', ids, 'ord-cats-msg')) {
+                    currentTree.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)); renderAdminTree(); fillOrdSelect();
+                } else loadCategoriesTab();
+            });
+            fillOrdSelect();
+        }
+        function fillOrdSelect() {
+            const sel = document.getElementById('ord-cat-select'), was = sel.value;
+            sel.innerHTML = '<option value="">בחרי קטגוריה...</option>';
+            currentTree.forEach(m => {
+                sel.add(new Option(`📁 ${m.name}`, m.id));
+                (m.subcategories || []).forEach(s => sel.add(new Option(`   ↳ ${s.name}`, s.id)));
+            });
+            sel.value = was;
+            sel.onchange = loadOrderProducts;
+        }
+        async function loadOrderProducts() {
+            const id = +document.getElementById('ord-cat-select').value;
+            const main = currentTree.find(m => m.id === id);
+            const subsWrap = document.getElementById('ord-subs-wrap'), prodsWrap = document.getElementById('ord-prods-wrap');
+            subsWrap.hidden = !(main && main.subcategories && main.subcategories.length > 1);
+            prodsWrap.hidden = !id; if (!id) return;
+            if (!subsWrap.hidden) {
+                const subs = fillOrdList('ord-subs', main.subcategories.map(s => ordItem(s.id, s.name, `<span class="ord-meta">${s.product_count} מוצרים</span>`)));
+                makeSortable(subs, async ids => {
+                    if (await ordPost('/api/admin/categories/reorder', ids, 'ord-subs-msg')) {
+                        main.subcategories.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)); renderAdminTree(); fillOrdSelect();
+                    } else loadCategoriesTab();
+                });
+            }
+            const list = document.getElementById('ord-prods'); list.textContent = 'טוען...';
+            try {
+                const r = await fetch(`${API}/api/admin/products/order?category_id=${id}`, { headers: authHeaders() });
+                const prods = await r.json(); if (!r.ok) throw new Error(prods.detail || 'שגיאה');
+                if (!prods.length) { list.textContent = 'אין מוצרים בקטגוריה הזו.'; return; }
+                fillOrdList('ord-prods', prods.map(p => ordItem(p.id, p.name,
+                    (!p.active ? '<span class="ord-tag off">לא פעיל</span>' : (!p.in_stock ? '<span class="ord-tag out">אזל</span>' : '')) + `<span class="ord-meta">₪${p.price.toFixed(2)}</span>`,
+                    p.image ? `<img src="${escHtml(p.image)}" alt="" loading="lazy">` : '<span class="ord-noimg">🧁</span>')));
+                list.querySelectorAll('img').forEach(im => im.onerror = () => { const s = document.createElement('span'); s.className = 'ord-noimg'; s.textContent = '🧁'; im.replaceWith(s); });
+                makeSortable(list, async ids => { if (!(await ordPost('/api/admin/products/reorder', ids, 'ord-prods-msg'))) loadOrderProducts(); });
+            } catch (e) { list.textContent = 'שגיאה בטעינה: ' + e.message; }
         }
 
         function renderAdminTree() {
