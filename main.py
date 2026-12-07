@@ -3015,6 +3015,48 @@ def admin_reorder_categories(body: ReorderBody, sess: dict = Depends(require_adm
     _audit(sess, "categories_reorder", "category", None, {"ids": ids[:200]})
     return {"ok": True}
 
+class MoveCategoryBody(BaseModel):
+    to_category_id: int
+    from_category_id: Optional[int] = None    # every product of this category (not its subcategories)
+    ids: Optional[List[int]] = None           # or just these products
+
+@app.post("/api/admin/products/move-category")
+def admin_move_products_category(body: MoveCategoryBody, sess: dict = Depends(require_admin)):
+    """Moves products to another category in one go: all the products of a category, or selected ones.
+    A product's second category (if it has one) is kept."""
+    if (body.from_category_id is None) == (body.ids is None):
+        raise HTTPException(status_code=400, detail="צריך לבחור קטגוריה או מוצרים")
+    to = body.to_category_id
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT name FROM Categories WHERE id = %s;", (to,)); r = cur.fetchone()
+    if not r:
+        cur.close(); conn.close(); raise HTTPException(status_code=404, detail="קטגוריית היעד לא נמצאה")
+    to_name = r[0]
+    if body.from_category_id is not None:
+        frm = body.from_category_id
+        if frm == to:
+            cur.close(); conn.close(); raise HTTPException(status_code=400, detail="זו אותה קטגוריה")
+        cur.execute("""SELECT id FROM Products WHERE category_id = %s
+                       UNION SELECT product_id FROM product_categories WHERE category_id = %s;""", (frm, frm))
+        pids = [x[0] for x in cur.fetchall()]
+        cur.execute("UPDATE Products SET category_id = %s WHERE category_id = %s;", (to, frm))
+        cur.execute("""INSERT INTO product_categories (product_id, category_id)
+                       SELECT product_id, %s FROM product_categories WHERE category_id = %s ON CONFLICT DO NOTHING;""", (to, frm))
+        cur.execute("DELETE FROM product_categories WHERE category_id = %s;", (frm,))
+    else:
+        pids = sorted({int(i) for i in body.ids if int(i) > 0})
+        if not pids or len(pids) > 3000:
+            cur.close(); conn.close(); raise HTTPException(status_code=400, detail="רשימה לא תקינה")
+        # the old main category link is replaced by the new one; a second category stays
+        cur.execute("""DELETE FROM product_categories pc USING Products p
+                       WHERE pc.product_id = p.id AND p.id = ANY(%s) AND pc.category_id = p.category_id;""", (pids,))
+        cur.execute("UPDATE Products SET category_id = %s WHERE id = ANY(%s);", (to, pids))
+        cur.execute("""INSERT INTO product_categories (product_id, category_id)
+                       SELECT id, %s FROM Products WHERE id = ANY(%s) ON CONFLICT DO NOTHING;""", (to, pids))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "products_move_category", "category", to, {"to": to_name, "from": body.from_category_id, "count": len(pids)})
+    return {"ok": True, "moved": len(pids), "to": to_name}
+
 @app.get("/api/admin/products/order")
 def admin_products_order(category_id: int, sess: dict = Depends(require_admin)):
     """The products of a category (with its subcategories) in their manual order, for drag to arrange."""
