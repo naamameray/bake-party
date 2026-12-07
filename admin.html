@@ -108,6 +108,9 @@
         .prod-del-btn:hover { background: #fdecec; }
         .prod-table-head { display: grid; grid-template-columns: 50px 1.6fr 1fr 1fr 90px; gap: 12px; font-size: 0.8em; font-weight: bold; color: var(--muted); padding: 0 12px 8px; }
         
+        .cat-with-img { display: inline-flex; align-items: center; gap: 8px; }
+        .cat-thumb { width: 40px; height: 40px; border-radius: 10px; object-fit: cover; flex: none; border: 1px solid var(--pink-light); }
+        .cat-thumb-empty { display: inline-flex; align-items: center; justify-content: center; background: #FFF0F4; opacity: .6; font-size: .9em; }
         .ord-h { font-size: 1em; margin: 14px 0 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         .ord-saved { font-size: .85em; font-weight: bold; color: #1E8E4E; }
         .ord-saved.err { color: #c62828; }
@@ -1029,6 +1032,25 @@
             } catch (e) { list.textContent = 'שגיאה בטעינה: ' + e.message; }
         }
 
+        function catThumb(c) {
+            const ok = c.image && !String(c.image).startsWith('data:');
+            return ok ? `<img class="cat-thumb" src="${escHtml(c.image)}" alt="" onerror="this.remove()">` : '<span class="cat-thumb cat-thumb-empty" title="אין תמונה">📷</span>';
+        }
+        window.setCatImage = function (id) {
+            const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+            inp.onchange = async () => {
+                const f = inp.files[0]; if (!f) return;
+                try {
+                    const fd = new FormData(); fd.append('file', f);
+                    let r = await fetch(`${API}/api/admin/upload-image`, { method: 'POST', headers: { 'Authorization': authHeaders()['Authorization'] }, body: fd });
+                    let d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                    r = await fetch(`${API}/api/admin/categories/${id}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ image_url: d.url }) });
+                    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+                    loadCategoriesTab();
+                } catch (e) { alert('התמונה לא נשמרה: ' + e.message); }
+            };
+            inp.click();
+        };
         function renderAdminTree() {
             const cont = document.getElementById('cat-tree-list');
             cont.innerHTML = '';
@@ -1041,8 +1063,9 @@
                     m.subcategories.forEach(s => {
                         subsHtml += `
                             <div class="admin-subcat-row">
-                                <span>↳ ${escHtml(s.name)} <small style="color:#aaa;">(${s.product_count} מוצרים)</small></span>
+                                <span class="cat-with-img">${catThumb(s)}↳ ${escHtml(s.name)} <small style="color:#aaa;">(${s.product_count} מוצרים)</small></span>
                                 <div class="admin-cat-actions">
+                                    <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="setCatImage(${s.id})">📷 תמונה</button>
                                     <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="editCategoryPrompt(${s.id}, '${s.name.replace(/'/g, "\\'")}')">ערוך</button>
                                     <button class="btn danger" style="padding:4px 8px; font-size:0.8em;" onclick="deleteCategory(${s.id}, '${s.name.replace(/'/g, "\\'")}')">מחק</button>
                                 </div>
@@ -1053,8 +1076,9 @@
 
                 d.innerHTML = `
                     <div class="admin-cat-header">
-                        <span>📁 ${escHtml(m.name)} <small style="color:#aaa;font-weight:normal;">(${m.product_count} מוצרים תחת הראשי)</small></span>
+                        <span class="cat-with-img">${catThumb(m)}📁 ${escHtml(m.name)} <small style="color:#aaa;font-weight:normal;">(${m.product_count} מוצרים תחת הראשי)</small></span>
                         <div class="admin-cat-actions">
+                            <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="setCatImage(${m.id})">📷 תמונה</button>
                             <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="editCategoryPrompt(${m.id}, '${m.name.replace(/'/g, "\\'")}')">ערוך שם</button>
                             <button class="btn danger" style="padding:4px 8px; font-size:0.8em;" onclick="deleteCategory(${m.id}, '${m.name.replace(/'/g, "\\'")}')">מחק</button>
                         </div>

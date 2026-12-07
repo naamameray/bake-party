@@ -2963,6 +2963,7 @@ class CategoryUpdateBody(BaseModel):
     name: Optional[str] = None
     parent_id: Optional[int] = None
     sort_order: Optional[int] = None
+    image_url: Optional[str] = None      # a picture uploaded to this site (/images/...); "" removes it
 
 @app.post("/api/admin/categories")
 def admin_create_category(body: CategoryCreateBody, sess: dict = Depends(require_admin)):
@@ -2977,6 +2978,12 @@ def admin_update_category(category_id: int, body: CategoryUpdateBody, sess: dict
     fields = body.model_dump(exclude_unset=True)
     if not fields:
         raise HTTPException(status_code=400, detail="לא נשלחו שדות לעדכון")
+    if "image_url" in fields:
+        u = (fields["image_url"] or "").strip()
+        import re as _re
+        if u and not _re.fullmatch(r"/images/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp|gif)", u):
+            raise HTTPException(status_code=400, detail="תמונה לא תקינה")
+        fields["image_url"] = u or None
     conn = get_conn(); cur = conn.cursor()
     sets = ", ".join(f"{k} = %s" for k in fields)
     cur.execute(f"UPDATE Categories SET {sets} WHERE id = %s RETURNING id;", list(fields.values()) + [category_id])

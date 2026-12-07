@@ -405,6 +405,31 @@
         .detail-buy .qty { box-shadow: none; border: 1px solid var(--line); }
         .detail-buy .btn { flex: 1; margin: 0; }
 
+        /* ---------- Arrange mode (admin) ---------- */
+        #arrange-btn { margin-inline-start: auto; background: #4A2E35; }
+        #arrange-btn[hidden], #arrange-bar[hidden] { display: none !important; }
+        #arrange-bar { position: sticky; top: 8px; z-index: 30; display: flex; gap: 10px; align-items: center; justify-content: space-between;
+            background: #FFF4D6; border: 2px solid #F2C14E; border-radius: 16px; padding: 10px 14px; margin: 0 0 14px; font-size: .92em; box-shadow: var(--shadow); }
+        #arrange-bar .btn { flex: none; background: #2E9E5B; }
+        body.arranging .arr-item { position: relative; cursor: grab; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+            outline: 2px dashed #F2C14E; outline-offset: 2px; animation: arr-wiggle .9s ease-in-out infinite alternate; }
+        body.arranging .arr-item:nth-child(2n) { animation-delay: -.45s; }
+        body.arranging .arr-locked .arr-item { animation: none; outline: none; cursor: default; }
+        body.arranging .arr-item img { pointer-events: none; -webkit-user-drag: none; }
+        @keyframes arr-wiggle { from { transform: rotate(-.6deg); } to { transform: rotate(.6deg); } }
+        @media (prefers-reduced-motion: reduce) { body.arranging .arr-item { animation: none; } }
+        .arr-item.arr-dragging { opacity: .25; animation: none !important; }
+        .arr-ghost { position: fixed; z-index: 2000; pointer-events: none; margin: 0; transform: scale(1.06) rotate(-2deg) !important; animation: none !important;
+            box-shadow: 0 18px 40px rgba(74,46,53,.35); opacity: .95; }
+        body.arr-busy, body.arr-busy * { cursor: grabbing !important; }
+        .arr-cam { position: absolute; top: 6px; left: 6px; z-index: 3; width: 38px; height: 38px; border-radius: 50%; background: #fff; display: flex;
+            align-items: center; justify-content: center; font-size: 1.15em; box-shadow: 0 3px 10px rgba(0,0,0,.2); cursor: pointer; }
+        .arr-cam.arr-move { left: auto; right: 6px; }
+        #arr-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; transition: .2s; z-index: 2100;
+            background: #4A2E35; color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 700; pointer-events: none; max-width: 90vw; text-align: center; }
+        #arr-toast.show { opacity: 1; transform: translateX(-50%); }
+        @media (max-width: 760px) { #arrange-bar { position: static; flex-direction: column; align-items: stretch; text-align: center; } }
+
         /* ---------- Floating categories button + all-categories sheet ---------- */
         #cats-fab { position: fixed; right: 16px; bottom: 16px; z-index: 740; border: none; border-radius: 999px; padding: 13px 18px;
             background: #4A2E35; color: #fff; font-weight: 700; font-size: .95em; cursor: pointer; box-shadow: 0 8px 22px rgba(0,0,0,.25);
@@ -695,6 +720,11 @@
             <button id="back-button" class="back-btn" type="button">→ חזרה</button>
             <h1 id="main-title">הקטגוריות שלנו</h1>
             <span id="result-count"></span>
+            <button id="arrange-btn" class="btn btn-sm" type="button" hidden onclick="toggleArrange()">✋ סידור ותמונות</button>
+        </div>
+        <div id="arrange-bar" hidden>
+            <div><b>מצב סידור</b> · תופסים ריבוע וגוררים אותו למקום אחר (בטלפון: לחיצה ארוכה ואז גרירה). 📷 מחליף את התמונה של הקטגוריה, 📁 מעביר תת-קטגוריה לקטגוריה ראשית אחרת. כל שינוי נשמר מיד.</div>
+            <button class="btn btn-sm" type="button" onclick="toggleArrange(false)">✓ סיום</button>
         </div>
         <div class="filters" id="filters">
             <label class="chip" style="cursor:pointer;"><input type="checkbox" id="f-instock" style="margin:0;"> רק מה שבמלאי</label>
@@ -1417,6 +1447,8 @@
                 ha.innerHTML = `<button class="ha-btn" type="button" onclick="openAuth('login')">כניסה</button><button class="ha-btn primary" type="button" onclick="openAuth('register')">הרשמה</button>`;
             }
             document.getElementById('search-box').classList.toggle('admin-cam', !!(currentUser && currentUser.role === 'admin'));
+            document.getElementById('arrange-btn').hidden = !(currentUser && currentUser.role === 'admin');
+            if (!(currentUser && currentUser.role === 'admin') && document.body.classList.contains('arranging')) toggleArrange(false);
             const cEdit = document.getElementById('contact-edit-btn');
             if (cEdit) cEdit.style.display = (currentUser && currentUser.role === 'admin') ? 'block' : 'none';
         }
@@ -1863,9 +1895,10 @@
         function renderCategoryCircles(cats, isHome, parentMain) {
             const c = document.getElementById('categories-container');
             c.innerHTML = '';
-            const tile = (cls, imgHtml, name, count, onClick, href) => {
+            const tile = (cls, imgHtml, name, count, onClick, href, cid) => {
                 const a = document.createElement('a');
                 a.className = 'category-circle ' + cls; a.href = href || '#';
+                if (cid) { a.dataset.cid = cid; a.classList.add('arr-item'); }
                 a.innerHTML = `<span class="circle-img">${imgHtml}</span><span class="cat-name">${esc(name)}</span>${count ? `<span class="cat-count">${count} מוצרים</span>` : ''}`;
                 a.onclick = e => { e.preventDefault(); onClick(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
                 c.appendChild(a);
@@ -1874,9 +1907,11 @@
             cats.forEach(cat => {
                 const hasImg = cat.image && !cat.image.startsWith('data:');
                 const img = hasImg ? `<img src="${esc(imgUrl(cat.image))}" alt="" loading="lazy">` : esc(cat.name.charAt(0));
-                tile('', img, cat.name, cat.product_count, () => { if (isHome) openMain(cat); else openSub(cat); }, `/category/${cat.id}`);
+                tile('', img, cat.name, cat.product_count, () => { if (isHome) openMain(cat); else openSub(cat); }, `/category/${cat.id}`, cat.id);
             });
             c.querySelectorAll('.circle-img img').forEach(img => img.onerror = function () { this.parentNode.textContent = '🧁'; });
+            arrangeCats = { list: cats, isHome, parentMain };
+            decorateArrange();
             markActiveChip();
         }
 
@@ -1915,7 +1950,7 @@
         function productCard(p, isNew) {
             const a = document.createElement('a');
             a.className = 'product-card' + (p.in_stock ? '' : ' out');
-            a.href = `/product/${p.id}`; a.dataset.pid = p.id;
+            a.href = `/product/${p.id}`; a.dataset.pid = p.id; if (!isNew) a.classList.add('arr-item');
             const meta = p.weight_grams ? `${p.weight_grams} גרם` : (p.units_per_package ? `${p.units_per_package} יח'` : '');
             a.innerHTML = `
                 <div class="p-img-wrap">
@@ -1946,6 +1981,7 @@
             const frag = document.createDocumentFragment();
             list.slice(0, shownCount).forEach(p => frag.appendChild(productCard(p)));
             container.appendChild(frag);
+            decorateArrange();
             if (list.length > shownCount) {
                 const b = document.createElement('button'); b.className = 'btn btn-ghost'; b.type = 'button';
                 b.textContent = `הצגת עוד (${list.length - shownCount} נוספים)`;
@@ -1953,6 +1989,182 @@
                 more.appendChild(b);
             }
         }
+
+        // ===================== Arrange mode (admin): drag category squares and product cards, set category pictures =====================
+        let arrangeCats = null;
+        function arranging() { return document.body.classList.contains('arranging'); }
+        window.toggleArrange = function (on) {
+            on = on === undefined ? !arranging() : on;
+            document.body.classList.toggle('arranging', on);
+            document.getElementById('arrange-bar').hidden = !on;
+            const b = document.getElementById('arrange-btn'); b.textContent = on ? '✓ סיום סידור' : '✋ סידור ותמונות';
+            decorateArrange();
+        };
+        function decorateArrange() {
+            document.querySelectorAll('.arr-cam').forEach(x => x.remove());
+            if (!arranging()) return;
+            const inSubs = arrangeCats && !arrangeCats.isHome;
+            document.querySelectorAll('#categories-container .category-circle[data-cid]').forEach(t => {
+                const cam = document.createElement('span'); cam.className = 'arr-cam'; cam.textContent = '📷'; cam.title = 'החלפת תמונה'; cam.setAttribute('role', 'button');
+                t.appendChild(cam);
+                if (inSubs) {
+                    const mv = document.createElement('span'); mv.className = 'arr-cam arr-move'; mv.textContent = '📁'; mv.title = 'העברה לקטגוריה ראשית אחרת'; mv.setAttribute('role', 'button');
+                    t.appendChild(mv);
+                }
+            });
+            const sortOk = !document.getElementById('f-sort').value;
+            document.getElementById('products-container').classList.toggle('arr-locked', !sortOk);
+        }
+        function arrToast(t) {
+            let el = document.getElementById('arr-toast');
+            if (!el) { el = document.createElement('div'); el.id = 'arr-toast'; document.body.appendChild(el); }
+            el.textContent = t; el.classList.add('show'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 2400);
+        }
+        // reorder `arr` (array of objects) so the objects with these ids take, in this order, the places those objects held
+        function permute(arr, ids, key) {
+            const pos = ids.map(id => arr.findIndex(x => x[key] === id)).filter(i => i >= 0).sort((a, b) => a - b);
+            const objs = ids.map(id => arr.find(x => x[key] === id)).filter(Boolean);
+            pos.forEach((p, i) => arr[p] = objs[i]);
+        }
+        async function saveCatOrder(ids) {
+            const r = await fetch(`${API}/api/admin/categories/reorder`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ids }) });
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+            if (arrangeCats.isHome) { permute(allCategories, ids, 'id'); permute(categoryTree, ids, 'id'); renderCategoryMenu(); }
+            else { const t = categoryTree.find(c => c.id === arrangeCats.parentMain.id); if (t && t.subcategories) permute(t.subcategories, ids, 'id'); renderCategoryMenu(); }
+        }
+        async function saveProductOrder(ids) {
+            const r = await fetch(`${API}/api/admin/products/reorder`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ids }) });
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+            permute(allProducts, ids, 'id'); if (currentFilteredProducts) permute(currentFilteredProducts, ids, 'id');
+        }
+        async function setCategoryImage(tile) {
+            const cid = +tile.dataset.cid;
+            const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+            inp.onchange = async () => {
+                const f = inp.files[0]; if (!f) return;
+                arrToast('מעלה תמונה...');
+                try {
+                    const fd = new FormData(); fd.append('file', f);
+                    let r = await fetch(`${API}/api/admin/upload-image`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
+                    let d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                    r = await fetch(`${API}/api/admin/categories/${cid}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ image_url: d.url }) });
+                    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+                    const upd = c => { if (c && c.id === cid) c.image = d.url; };
+                    allCategories.forEach(upd); categoryTree.forEach(m => { upd(m); (m.subcategories || []).forEach(upd); });
+                    tile.querySelector('.circle-img').innerHTML = `<img src="${esc(imgUrl(d.url))}" alt="">`;
+                    arrToast('✓ התמונה נשמרה');
+                } catch (e) { arrToast('התמונה לא נשמרה: ' + e.message); }
+            };
+            inp.click();
+        }
+        // Move a subcategory (with its products) to another main category
+        function moveSubcategory(tile) {
+            const cid = +tile.dataset.cid, from = arrangeCats.parentMain;
+            const sub = ((categoryTree.find(c => c.id === from.id) || {}).subcategories || []).find(c => c.id === cid) || { name: tile.querySelector('.cat-name').textContent };
+            const ov = document.createElement('div'); ov.className = 'modal-overlay open'; ov.id = 'move-modal';
+            ov.innerHTML = `<div class="modal" role="dialog" style="max-width:440px;">
+                <button class="close-x" type="button" aria-label="סגירה">×</button>
+                <h2 style="margin-top:0;">להעביר את "<span class="mv-name"></span>"</h2>
+                <p style="color:var(--muted);margin-top:-6px;">בוחרים לאיזו קטגוריה ראשית להעביר. המוצרים שבה עוברים איתה.</p>
+                <div class="mv-list"></div></div>`;
+            ov.querySelector('.mv-name').textContent = sub.name;
+            const list = ov.querySelector('.mv-list');
+            categoryTree.filter(m => m.id !== from.id && m.id !== cid).forEach(m => {
+                const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-ghost btn-block'; b.style.margin = '6px 0';
+                b.textContent = '📁 ' + m.name; b.dataset.id = m.id;
+                b.onclick = async () => {
+                    b.disabled = true;
+                    try {
+                        const r = await fetch(`${API}/api/admin/categories/${cid}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ parent_id: m.id }) });
+                        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+                        ov.remove();
+                        allCategories = await fetch(`${API}/api/categories?_t=${Date.now()}`).then(r => r.json());
+                        await loadCategoryMenu();
+                        const t = categoryTree.find(c => c.id === from.id);
+                        if (t && t.subcategories && t.subcategories.length) renderCategoryCircles(t.subcategories, false, t);
+                        else goHome();
+                        arrToast(`✓ "${sub.name}" הועברה ל"${m.name}"`);
+                    } catch (e) { b.disabled = false; arrToast('לא הועבר: ' + e.message); }
+                };
+                list.appendChild(b);
+            });
+            const close = () => ov.remove();
+            ov.querySelector('.close-x').onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
+            document.body.appendChild(ov);
+        }
+        // Drag: a long press (finger) or a small move (mouse) picks a square up; it follows the finger and the others make room.
+        function initArrangeDrag(container, getIds, save) {
+            let press = null, drag = null;
+            const items = () => [...container.querySelectorAll('.arr-item')];
+            const end = async () => {
+                if (press && press.timer) clearTimeout(press.timer);
+                if (drag) {
+                    const { el, ghost, before } = drag; drag = null;
+                    ghost.remove(); el.classList.remove('arr-dragging'); document.body.classList.remove('arr-busy');
+                    const ids = getIds();
+                    if (ids.join() !== before) {
+                        try { await save(ids); arrToast('✓ נשמר'); }
+                        catch (e) { arrToast('לא נשמר: ' + e.message); }
+                    }
+                    container._justDragged = true; setTimeout(() => container._justDragged = false, 50);
+                }
+                press = null;
+            };
+            const start = () => {
+                const el = press.el, r = el.getBoundingClientRect();
+                const ghost = el.cloneNode(true); ghost.classList.add('arr-ghost');
+                ghost.style.width = r.width + 'px'; ghost.style.height = r.height + 'px';
+                document.body.appendChild(ghost);
+                drag = { el, ghost, dx: press.x - r.left, dy: press.y - r.top, before: getIds().join() };
+                el.classList.add('arr-dragging'); document.body.classList.add('arr-busy');
+                if (navigator.vibrate) try { navigator.vibrate(15); } catch (e) {}
+                move(press.x, press.y);
+            };
+            const move = (x, y) => {
+                const { el, ghost } = drag;
+                ghost.style.left = (x - drag.dx) + 'px'; ghost.style.top = (y - drag.dy) + 'px';
+                const over = items().find(o => { if (o === el) return false; const r = o.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+                if (over) {
+                    const all = items();
+                    if (all.indexOf(el) < all.indexOf(over)) over.after(el); else over.before(el);
+                }
+                const m = 80; if (y < m) window.scrollBy(0, -14); else if (y > innerHeight - m) window.scrollBy(0, 14);
+            };
+            container.addEventListener('pointerdown', e => {
+                if (!arranging() || container.classList.contains('arr-locked') || e.button > 0) return;
+                const el = e.target.closest('.arr-item'); if (!el || e.target.closest('.arr-cam')) return;
+                press = { el, x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' };
+                if (press.touch) press.timer = setTimeout(() => { if (press) start(); }, 300);
+            });
+            document.addEventListener('pointermove', e => {
+                if (!press) return;
+                if (drag) { e.preventDefault(); move(e.clientX, e.clientY); return; }
+                const d = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+                if (press.touch) { if (d > 10) { clearTimeout(press.timer); press = null; } }   // the finger is scrolling the page
+                else if (d > 6) { press.x = e.clientX; press.y = e.clientY; start(); }
+            });
+            document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
+            // while a square is picked up, the page must not scroll under the finger
+            document.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, { passive: false });
+            container.addEventListener('contextmenu', e => { if (arranging()) e.preventDefault(); });
+            container.addEventListener('dragstart', e => { if (arranging()) e.preventDefault(); });   // the browser's own link dragging would steal the mouse
+            // in arrange mode a tap doesn't open the category or product
+            container.addEventListener('click', e => {
+                if (!arranging()) return;
+                const cam = e.target.closest('.arr-cam');
+                e.preventDefault(); e.stopPropagation();
+                if (cam && !container._justDragged) {
+                    if (cam.classList.contains('arr-move')) moveSubcategory(cam.closest('.category-circle'));
+                    else setCategoryImage(cam.closest('.category-circle'));
+                }
+                else if (container.classList.contains('arr-locked')) arrToast('כדי לסדר מוצרים, בחרי למעלה "מיון: מומלץ"');
+            }, true);
+        }
+        initArrangeDrag(document.getElementById('categories-container'),
+            () => [...document.querySelectorAll('#categories-container .arr-item')].map(x => +x.dataset.cid), saveCatOrder);
+        initArrangeDrag(document.getElementById('products-container'),
+            () => [...document.querySelectorAll('#products-container .arr-item')].map(x => +x.dataset.pid), saveProductOrder);
+        document.getElementById('f-sort').addEventListener('change', decorateArrange);
 
         // ===================== Product modal =====================
         function fillDetail(p) {
