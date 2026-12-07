@@ -424,6 +424,7 @@
         body.arr-busy, body.arr-busy * { cursor: grabbing !important; }
         .arr-cam { position: absolute; top: 6px; left: 6px; z-index: 3; width: 38px; height: 38px; border-radius: 50%; background: #fff; display: flex;
             align-items: center; justify-content: center; font-size: 1.15em; box-shadow: 0 3px 10px rgba(0,0,0,.2); cursor: pointer; }
+        .arr-cam.arr-move { left: auto; right: 6px; }
         #arr-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; transition: .2s; z-index: 2100;
             background: #4A2E35; color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 700; pointer-events: none; max-width: 90vw; text-align: center; }
         #arr-toast.show { opacity: 1; transform: translateX(-50%); }
@@ -722,7 +723,7 @@
             <button id="arrange-btn" class="btn btn-sm" type="button" hidden onclick="toggleArrange()">✋ סידור ותמונות</button>
         </div>
         <div id="arrange-bar" hidden>
-            <div><b>מצב סידור</b> · תופסים ריבוע וגוררים אותו למקום אחר (בטלפון: לחיצה ארוכה ואז גרירה). 📷 מחליף את התמונה של הקטגוריה. כל שינוי נשמר מיד.</div>
+            <div><b>מצב סידור</b> · תופסים ריבוע וגוררים אותו למקום אחר (בטלפון: לחיצה ארוכה ואז גרירה). 📷 מחליף את התמונה של הקטגוריה, 📁 מעביר תת-קטגוריה לקטגוריה ראשית אחרת. כל שינוי נשמר מיד.</div>
             <button class="btn btn-sm" type="button" onclick="toggleArrange(false)">✓ סיום</button>
         </div>
         <div class="filters" id="filters">
@@ -2002,9 +2003,14 @@
         function decorateArrange() {
             document.querySelectorAll('.arr-cam').forEach(x => x.remove());
             if (!arranging()) return;
+            const inSubs = arrangeCats && !arrangeCats.isHome;
             document.querySelectorAll('#categories-container .category-circle[data-cid]').forEach(t => {
                 const cam = document.createElement('span'); cam.className = 'arr-cam'; cam.textContent = '📷'; cam.title = 'החלפת תמונה'; cam.setAttribute('role', 'button');
                 t.appendChild(cam);
+                if (inSubs) {
+                    const mv = document.createElement('span'); mv.className = 'arr-cam arr-move'; mv.textContent = '📁'; mv.title = 'העברה לקטגוריה ראשית אחרת'; mv.setAttribute('role', 'button');
+                    t.appendChild(mv);
+                }
             });
             const sortOk = !document.getElementById('f-sort').value;
             document.getElementById('products-container').classList.toggle('arr-locked', !sortOk);
@@ -2024,7 +2030,7 @@
             const r = await fetch(`${API}/api/admin/categories/reorder`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ids }) });
             if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
             if (arrangeCats.isHome) { permute(allCategories, ids, 'id'); permute(categoryTree, ids, 'id'); renderCategoryMenu(); }
-            else { const t = categoryTree.find(c => c.id === arrangeCats.parentMain.id); if (t && t.subcategories) permute(t.subcategories, ids, 'id'); }
+            else { const t = categoryTree.find(c => c.id === arrangeCats.parentMain.id); if (t && t.subcategories) permute(t.subcategories, ids, 'id'); renderCategoryMenu(); }
         }
         async function saveProductOrder(ids) {
             const r = await fetch(`${API}/api/admin/products/reorder`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ids }) });
@@ -2050,6 +2056,41 @@
                 } catch (e) { arrToast('התמונה לא נשמרה: ' + e.message); }
             };
             inp.click();
+        }
+        // Move a subcategory (with its products) to another main category
+        function moveSubcategory(tile) {
+            const cid = +tile.dataset.cid, from = arrangeCats.parentMain;
+            const sub = ((categoryTree.find(c => c.id === from.id) || {}).subcategories || []).find(c => c.id === cid) || { name: tile.querySelector('.cat-name').textContent };
+            const ov = document.createElement('div'); ov.className = 'modal-overlay open'; ov.id = 'move-modal';
+            ov.innerHTML = `<div class="modal" role="dialog" style="max-width:440px;">
+                <button class="close-x" type="button" aria-label="סגירה">×</button>
+                <h2 style="margin-top:0;">להעביר את "<span class="mv-name"></span>"</h2>
+                <p style="color:var(--muted);margin-top:-6px;">בוחרים לאיזו קטגוריה ראשית להעביר. המוצרים שבה עוברים איתה.</p>
+                <div class="mv-list"></div></div>`;
+            ov.querySelector('.mv-name').textContent = sub.name;
+            const list = ov.querySelector('.mv-list');
+            categoryTree.filter(m => m.id !== from.id && m.id !== cid).forEach(m => {
+                const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-ghost btn-block'; b.style.margin = '6px 0';
+                b.textContent = '📁 ' + m.name; b.dataset.id = m.id;
+                b.onclick = async () => {
+                    b.disabled = true;
+                    try {
+                        const r = await fetch(`${API}/api/admin/categories/${cid}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ parent_id: m.id }) });
+                        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'שגיאה');
+                        ov.remove();
+                        allCategories = await fetch(`${API}/api/categories?_t=${Date.now()}`).then(r => r.json());
+                        await loadCategoryMenu();
+                        const t = categoryTree.find(c => c.id === from.id);
+                        if (t && t.subcategories && t.subcategories.length) renderCategoryCircles(t.subcategories, false, t);
+                        else goHome();
+                        arrToast(`✓ "${sub.name}" הועברה ל"${m.name}"`);
+                    } catch (e) { b.disabled = false; arrToast('לא הועבר: ' + e.message); }
+                };
+                list.appendChild(b);
+            });
+            const close = () => ov.remove();
+            ov.querySelector('.close-x').onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
+            document.body.appendChild(ov);
         }
         // Drag: a long press (finger) or a small move (mouse) picks a square up; it follows the finger and the others make room.
         function initArrangeDrag(container, getIds, save) {
@@ -2112,7 +2153,10 @@
                 if (!arranging()) return;
                 const cam = e.target.closest('.arr-cam');
                 e.preventDefault(); e.stopPropagation();
-                if (cam && !container._justDragged) setCategoryImage(cam.closest('.category-circle'));
+                if (cam && !container._justDragged) {
+                    if (cam.classList.contains('arr-move')) moveSubcategory(cam.closest('.category-circle'));
+                    else setCategoryImage(cam.closest('.category-circle'));
+                }
                 else if (container.classList.contains('arr-locked')) arrToast('כדי לסדר מוצרים, בחרי למעלה "מיון: מומלץ"');
             }, true);
         }
