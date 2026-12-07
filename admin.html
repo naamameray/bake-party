@@ -1051,6 +1051,37 @@
             };
             inp.click();
         };
+        // Move every product of one category to another, in one go
+        window.moveAllProducts = function (fromId) {
+            const all = []; currentTree.forEach(m => { all.push({ id: m.id, label: m.name, main: true }); (m.subcategories || []).forEach(s => all.push({ id: s.id, label: m.name + ' ← ' + s.name })); });
+            const from = all.find(c => c.id === fromId); if (!from) return;
+            const ov = document.createElement('div'); ov.id = 'mv-all';
+            ov.style.cssText = 'position:fixed;inset:0;background:rgba(43,28,33,.5);z-index:3000;display:flex;align-items:center;justify-content:center;padding:16px;';
+            ov.innerHTML = `<div style="background:#fff;border-radius:18px;padding:20px;max-width:460px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.3);">
+                <h3 style="margin:0 0 6px;">📦 העברת כל המוצרים</h3>
+                <p style="color:var(--muted);margin:0 0 12px;font-size:.92em;">מ: <b class="mv-from"></b><br>כל המוצרים שנמצאים ישירות בקטגוריה הזו יעברו לקטגוריה שתבחרי. הקטגוריה עצמה נשארת (ריקה), ואפשר למחוק אותה אחר כך.</p>
+                <label style="font-weight:bold;">לאן להעביר?</label>
+                <select class="mv-to" style="width:100%;margin:6px 0 14px;"><option value="">בחרי קטגוריה...</option></select>
+                <div style="display:flex;gap:8px;"><button class="btn mv-go" type="button" style="flex:1;">העברה</button><button class="btn ghost mv-cancel" type="button" style="flex:1;">ביטול</button></div>
+                <p class="mv-msg" style="font-weight:bold;margin:10px 0 0;"></p></div>`;
+            ov.querySelector('.mv-from').textContent = from.label;
+            const sel = ov.querySelector('.mv-to');
+            all.filter(c => c.id !== fromId).forEach(c => sel.add(new Option((c.main ? '📁 ' : '      ') + c.label, c.id)));
+            ov.querySelector('.mv-cancel').onclick = () => ov.remove();
+            ov.onclick = e => { if (e.target === ov) ov.remove(); };
+            ov.querySelector('.mv-go').onclick = async () => {
+                const to = +sel.value, msg = ov.querySelector('.mv-msg');
+                if (!to) { msg.style.color = '#c62828'; msg.textContent = 'בחרי לאן להעביר'; return; }
+                try {
+                    const r = await fetch(`${API}/api/admin/products/move-category`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ from_category_id: fromId, to_category_id: to }) });
+                    const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                    msg.style.color = 'var(--ok, #1E8E4E)'; msg.textContent = d.moved ? `✓ ${d.moved} מוצרים הועברו ל"${d.to}"` : 'לא היו מוצרים ישירות בקטגוריה הזו';
+                    ov.querySelector('.mv-go').hidden = true; ov.querySelector('.mv-cancel').textContent = 'סגירה';
+                    loadCategoriesTab(); if (typeof productsLoaded !== 'undefined' && productsLoaded) loadProductsTab();
+                } catch (e) { msg.style.color = '#c62828'; msg.textContent = 'לא הועבר: ' + e.message; }
+            };
+            document.body.appendChild(ov);
+        };
         function renderAdminTree() {
             const cont = document.getElementById('cat-tree-list');
             cont.innerHTML = '';
@@ -1066,6 +1097,7 @@
                                 <span class="cat-with-img">${catThumb(s)}↳ ${escHtml(s.name)} <small style="color:#aaa;">(${s.product_count} מוצרים)</small></span>
                                 <div class="admin-cat-actions">
                                     <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="setCatImage(${s.id})">📷 תמונה</button>
+                                    <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="moveAllProducts(${s.id})">📦 העברת המוצרים</button>
                                     <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="editCategoryPrompt(${s.id}, '${s.name.replace(/'/g, "\\'")}')">ערוך</button>
                                     <button class="btn danger" style="padding:4px 8px; font-size:0.8em;" onclick="deleteCategory(${s.id}, '${s.name.replace(/'/g, "\\'")}')">מחק</button>
                                 </div>
@@ -1079,6 +1111,7 @@
                         <span class="cat-with-img">${catThumb(m)}📁 ${escHtml(m.name)} <small style="color:#aaa;font-weight:normal;">(${m.product_count} מוצרים תחת הראשי)</small></span>
                         <div class="admin-cat-actions">
                             <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="setCatImage(${m.id})">📷 תמונה</button>
+                            <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="moveAllProducts(${m.id})">📦 העברת המוצרים</button>
                             <button class="btn ghost" style="padding:4px 8px; font-size:0.8em;" onclick="editCategoryPrompt(${m.id}, '${m.name.replace(/'/g, "\\'")}')">ערוך שם</button>
                             <button class="btn danger" style="padding:4px 8px; font-size:0.8em;" onclick="deleteCategory(${m.id}, '${m.name.replace(/'/g, "\\'")}')">מחק</button>
                         </div>
