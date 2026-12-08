@@ -2,7 +2,7 @@
 try {
   $dest = Join-Path $env:LOCALAPPDATA 'SugarSheetStudio'
   New-Item -ItemType Directory -Force -Path (Join-Path $dest 'lib') | Out-Null
-  Copy-Item -Path (Join-Path $PSScriptRoot 'sugar-sheet-studio.html'), (Join-Path $PSScriptRoot 'sugar-sheet-studio.ico') -Destination $dest -Force
+  Copy-Item -Path (Join-Path $PSScriptRoot 'sugar-sheet-studio.html'), (Join-Path $PSScriptRoot 'sugar-sheet-studio.ico'), (Join-Path $PSScriptRoot 'logo.jpg'), (Join-Path $PSScriptRoot 'logo-mark.jpg') -Destination $dest -Force
   Copy-Item -Path (Join-Path $PSScriptRoot 'lib\*') -Destination (Join-Path $dest 'lib') -Force
 
   $candidates = @(

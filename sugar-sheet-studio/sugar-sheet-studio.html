@@ -5,36 +5,62 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>סטודיו דפי סוכר</title>
 <style id="pagestyle">@page { size: 210mm 297mm; margin: 0; }</style>
+<link rel="icon" href="sugar-sheet-studio.ico">
 <style>
-  :root { --pink:#d81b60; --pink2:#fde7ef; --line:#ecc7d6; --ink:#2b2b2b; --muted:#7a7a7a; }
+  :root {
+    --pink:#e0457b; --pink-d:#c4325f; --pink2:#fde7ef; --pink3:#f8cfdc; --bg:#fbe9ef;
+    --gold:#b98a2e; --gold-l:#e8c36a; --blue:#7ec8e3; --yellow:#f6cf63;
+    --line:#f1c6d5; --ink:#3a2a30; --muted:#8a7279;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; font-family:"Segoe UI", Arial, sans-serif; background:#faf5f7; color:var(--ink); }
-  header { background:var(--pink); color:#fff; padding:10px 18px; display:flex; align-items:center; gap:14px; }
-  header h1 { font-size:20px; margin:0; font-weight:600; }
+  body { margin:0; font-family:"Segoe UI", Arial, sans-serif; color:var(--ink);
+    background:var(--bg) radial-gradient(circle at 12% 8%, #ffd9e5 0 18%, transparent 40%) fixed; }
+  /* ---------- header ---------- */
+  header { height:64px; padding:0 18px; display:flex; align-items:center; gap:14px;
+    background:linear-gradient(90deg,#f7b6c9,#fbd3df 45%,#f7b6c9); border-bottom:3px solid var(--gold-l);
+    box-shadow:0 2px 10px rgba(185,138,46,.18); }
+  header .mark { width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--gold-l); box-shadow:0 1px 6px rgba(0,0,0,.15); }
+  header .brand { display:flex; flex-direction:column; line-height:1.05; }
+  .gold { font-family:Georgia,"Times New Roman",serif; font-weight:700; letter-spacing:.5px;
+    background:linear-gradient(180deg,#e9c46a 0%,#b98a2e 50%,#8a5f17 100%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header .brand .gold { font-size:22px; }
+  header .brand small { font-size:14px; color:#9c4466; font-weight:600; margin-top:2px; }
   header .sp { flex:1; }
-  header button { background:rgba(255,255,255,.18); color:#fff; border:1px solid rgba(255,255,255,.5); }
-  main { display:grid; grid-template-columns:370px 1fr; gap:14px; padding:14px; height:calc(100vh - 54px); }
+  header button { background:rgba(255,255,255,.75); color:var(--pink-d); border:1px solid #fff; font-weight:600; }
+  header button:hover { background:#fff; }
+  header button.admin { border-color:var(--gold-l); color:#8a6420; }
+  /* ---------- layout ---------- */
+  main { display:grid; grid-template-columns:370px 1fr; gap:14px; padding:14px; height:calc(100vh - 64px); }
   .panel { overflow:auto; padding-left:4px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
-  .card h2 { font-size:15px; margin:0 0 10px; color:var(--pink); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:12px 14px; margin-bottom:12px; box-shadow:0 2px 8px rgba(224,69,123,.07); }
+  .card h2 { font-size:15px; margin:0 0 10px; color:var(--pink-d); display:flex; align-items:center; gap:8px; }
+  .card h2 .n { width:22px; height:22px; border-radius:50%; background:var(--pink); color:#fff; font-size:13px; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 0 0 2px var(--gold-l); }
   label { font-size:14px; }
   .row { display:flex; align-items:center; gap:8px; margin:7px 0; flex-wrap:wrap; }
   .row > span.l { min-width:110px; font-size:14px; }
-  input[type=number] { width:80px; padding:5px 6px; border:1px solid #ccc; border-radius:6px; font-size:14px; }
-  select { padding:5px 6px; border:1px solid #ccc; border-radius:6px; font-size:14px; }
-  button { font-family:inherit; font-size:14px; padding:7px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  input[type=number] { width:80px; padding:5px 6px; border:1px solid #e2c3cf; border-radius:8px; font-size:14px; }
+  input[type=password] { padding:8px 10px; border:1px solid #e2c3cf; border-radius:8px; font-size:18px; width:160px; text-align:center; letter-spacing:4px; }
+  input:focus, select:focus { outline:2px solid var(--pink3); border-color:var(--pink); }
+  input[type=range] { accent-color:var(--pink); }
+  input[type=checkbox] { accent-color:var(--pink); }
+  select { padding:5px 6px; border:1px solid #e2c3cf; border-radius:8px; font-size:14px; background:#fff; }
+  button { font-family:inherit; font-size:14px; padding:7px 12px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; }
   button:hover { background:var(--pink2); }
-  button.primary { background:var(--pink); color:#fff; border-color:var(--pink); font-size:17px; padding:11px; width:100%; font-weight:600; }
-  button.primary:hover { background:#b8154f; }
+  button.primary { background:linear-gradient(180deg,#ec5d8e,var(--pink-d)); color:#fff; border:2px solid var(--gold-l); font-size:17px; padding:11px; width:100%; font-weight:700; box-shadow:0 3px 10px rgba(224,69,123,.3); }
+  button.primary:hover { background:var(--pink-d); }
+  button.gbtn { background:linear-gradient(180deg,#f3d68a,#d1a447); border-color:#c99a3a; color:#4a3410; font-weight:700; }
+  button.gbtn:hover { background:#e8c36a; }
   .shapes { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; } .shapes button { padding:7px 4px; }
-  .shapes button.on { background:var(--pink); color:#fff; border-color:var(--pink); }
-  .drop { border:2px dashed var(--line); border-radius:10px; padding:16px; text-align:center; cursor:pointer; color:var(--muted); font-size:14px; }
-  .drop:hover, .drop.over { background:var(--pink2); }
+  .shapes button.on { background:var(--pink); color:#fff; border-color:var(--gold-l); }
+  .drop { border:2px dashed var(--pink3); border-radius:14px; padding:16px; text-align:center; cursor:pointer; color:var(--muted); font-size:14px; background:#fffafc; }
+  .drop:hover, .drop.over { background:var(--pink2); border-color:var(--pink); }
   .note { font-size:13px; color:var(--muted); margin-top:6px; line-height:1.5; }
   .warn { font-size:13px; color:#b3261e; margin-top:6px; }
-  #stage { position:relative; overflow:hidden; background:#e9e4e7; border-radius:10px; cursor:grab; touch-action:none; }
+  .locked { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); background:#fff8e8; border:1px solid #f0dca8; border-radius:10px; padding:7px 10px; margin-top:10px; }
+  #stage { position:relative; overflow:hidden; border-radius:16px; cursor:grab; touch-action:none;
+    background:#f3dde5 repeating-linear-gradient(45deg,rgba(255,255,255,.35) 0 12px,transparent 12px 24px); border:1px solid var(--line); }
   #stage.dragging { cursor:grabbing; }
-  #stageHint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; color:#666; pointer-events:none; }
+  #stageHint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; color:#8a5a6b; pointer-events:none; }
   .sheet { position:relative; width:210mm; background:#fff; overflow:hidden; }
   #stage .sheet { position:absolute; left:50%; top:50%; box-shadow:0 2px 14px rgba(0,0,0,.18); transform-origin:center center; }
   .strip { position:absolute; left:0; right:0; background:repeating-linear-gradient(45deg,#cfe6fb 0 3mm,#eaf4fd 3mm 6mm); display:flex; align-items:center; justify-content:center; font-size:4mm; color:#3a6f9e; }
@@ -44,17 +70,43 @@
   .item.cut { border:0.25mm solid #9a9a9a; }
   .item img { position:absolute; max-width:none; max-height:none; user-select:none; pointer-events:none; }
   #thumbs { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
-  .th { position:relative; width:58px; height:58px; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#fafafa; }
+  .th { position:relative; width:58px; height:58px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#fafafa; }
   .th img { width:100%; height:100%; object-fit:cover; }
   .th button { position:absolute; top:2px; left:2px; width:20px; height:20px; padding:0; border-radius:50%; font-size:12px; line-height:18px; background:rgba(255,255,255,.9); }
   button.q { padding:4px 9px; }
   .ph { background:#fbe3ec; display:flex; align-items:center; justify-content:center; color:#c77; font-size:4mm; }
   #print { display:none; }
-  .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; align-items:center; justify-content:center; z-index:10; }
+  /* ---------- dialogs ---------- */
+  .modal { position:fixed; inset:0; background:rgba(80,30,50,.35); display:none; align-items:center; justify-content:center; z-index:10; }
   .modal.show { display:flex; }
-  .modal .box { background:#fff; border-radius:12px; padding:20px 24px; max-width:640px; max-height:85vh; overflow:auto; line-height:1.6; font-size:15px; }
-  .modal h3 { color:var(--pink); margin:14px 0 6px; font-size:16px; }
+  .modal .box { background:#fff; border-radius:18px; border:2px solid var(--gold-l); padding:20px 24px; max-width:640px; max-height:85vh; overflow:auto; line-height:1.6; font-size:15px; box-shadow:0 10px 40px rgba(0,0,0,.25); }
+  .modal h3 { color:var(--pink-d); margin:14px 0 6px; font-size:16px; }
   .modal ol, .modal ul { margin:4px 0; padding-right:20px; }
+  #pinBox { text-align:center; min-width:320px; }
+  #pinBox img { width:84px; height:84px; border-radius:50%; border:2px solid var(--gold-l); object-fit:cover; }
+  #pinErr { color:#b3261e; font-size:13px; min-height:20px; }
+  /* admin drawer */
+  #admin { position:fixed; top:0; bottom:0; right:0; width:400px; max-width:95vw; background:#fff; z-index:9; transform:translateX(105%); visibility:hidden; transition:transform .25s ease, visibility 0s .25s;
+    box-shadow:-4px 0 30px rgba(0,0,0,.2); border-left:3px solid var(--gold-l); display:flex; flex-direction:column; }
+  #admin.show { transform:none; visibility:visible; transition:transform .25s ease; }
+  #admin .top { padding:14px 18px; background:linear-gradient(90deg,#f7b6c9,#fbd3df); display:flex; align-items:center; gap:10px; }
+  #admin .top b { font-size:18px; }
+  #admin .body { padding:14px 18px; overflow:auto; flex:1; }
+  #admin .foot { padding:12px 18px; border-top:1px solid var(--line); display:flex; gap:8px; flex-wrap:wrap; }
+  #admin .row > span.l { min-width:170px; }
+  #admin h4 { margin:16px 0 4px; color:var(--pink-d); font-size:15px; }
+  #admin h4:first-child { margin-top:0; }
+  #admin .changed { background:#fff3c4; }
+  #scrim { position:fixed; inset:0; background:rgba(80,30,50,.08); z-index:8; display:none; }
+  #scrim.show { display:block; }
+  /* splash */
+  #splash { position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:18px;
+    background:#f8c9d6 radial-gradient(circle at center,#fde3ec 0,#f6bfd0 70%); transition:opacity .6s ease; cursor:pointer; }
+  #splash img { width:min(62vh,78vw); border-radius:28px; box-shadow:0 12px 50px rgba(160,40,90,.35); animation:pop .7s ease-out both; }
+  #splash .gold { font-size:34px; animation:fadeup .8s .3s ease-out both; }
+  #splash.hide { opacity:0; pointer-events:none; }
+  @keyframes pop { from { transform:scale(.85); opacity:0; } to { transform:none; opacity:1; } }
+  @keyframes fadeup { from { transform:translateY(10px); opacity:0; } to { transform:none; opacity:1; } }
   @media print {
     body > *:not(#print) { display:none !important; }
     body { background:#fff; }
@@ -65,16 +117,20 @@
 </style>
 </head>
 <body>
+<div id="splash"><img src="logo.jpg" alt="Bake &amp; Party"><div class="gold">סטודיו דפי סוכר</div></div>
+
 <header>
-  <h1>סטודיו דפי סוכר</h1>
+  <img class="mark" src="logo-mark.jpg" alt="">
+  <div class="brand"><span class="gold">BAKE &amp; PARTY</span><small>סטודיו דפי סוכר</small></div>
   <span class="sp"></span>
   <button id="helpBtn">איך מגדירים את המדפסת?</button>
+  <button id="adminBtn" class="admin">🔒 הגדרות מנהל</button>
 </header>
 
 <main>
   <div class="panel">
     <div class="card">
-      <h2>1. בחירת תמונה</h2>
+      <h2><span class="n">1</span>בחירת תמונה</h2>
       <div class="drop" id="drop"></div>
       <div id="thumbs"></div>
       <div class="row" id="addRow" style="display:none"><button id="addBtn">+ הוספת תמונה נוספת</button></div>
@@ -88,7 +144,7 @@
     </div>
 
     <div class="card">
-      <h2>2. צורה וגודל</h2>
+      <h2><span class="n">2</span>צורה וגודל</h2>
       <div class="shapes">
         <button data-shape="full">דף מלא</button>
         <button data-shape="cupcake">קאפקייקס</button>
@@ -112,29 +168,52 @@
     </div>
 
     <div class="card">
+      <h2><span class="n">3</span>הדפסה</h2>
       <button class="primary" id="printBtn">הדפסה על דף סוכר</button>
       <div class="note">בחלון ההדפסה: מדפסת EPSON L1250, גודל נייר A4, שוליים "ללא" או "ברירת מחדל", קנה מידה 100%.</div>
-      <div class="row" style="margin-top:10px"><button id="testBtn">דף בדיקה (על נייר רגיל)</button></div>
-    </div>
-
-    <div class="card">
-      <h2>הגדרות דף הסוכר</h2>
-      <div class="row"><span class="l">רוחב השקף</span><input type="number" id="strip" step="0.5" min="0"> מ״מ</div>
-      <div class="row"><span class="l">השקף נכנס</span>
-        <select id="stripFirst"><option value="1">ראשון למדפסת</option><option value="0">אחרון</option></select>
-      </div>
-      <div class="row"><span class="l">מרווח ביטחון אחרי השקף</span><input type="number" id="safe" step="0.5" min="0"> מ״מ</div>
-      <div class="row"><span class="l">שוליים בצדדים</span><input type="number" id="edge" step="0.5" min="3"> מ״מ</div>
-      <div class="row"><span class="l">רווח בין צורות</span><input type="number" id="gap" step="0.5" min="0"> מ״מ</div>
-      <h2 style="margin-top:14px">כיול (אם ההדפסה זזה)</h2>
-      <div class="row"><span class="l">להזיז למטה</span><input type="number" id="calY" step="0.5"> מ״מ</div>
-      <div class="row"><span class="l">להזיז שמאלה</span><input type="number" id="calX" step="0.5"> מ״מ</div>
-      <div class="note">מספר שלילי מזיז לכיוון ההפוך. ההגדרות נשמרות אוטומטית במחשב הזה.</div>
+      <div class="locked">🔒 <span id="lockedInfo"></span></div>
     </div>
   </div>
 
   <div id="stage"><div id="stageHint">גררי את התמונה כדי להזיז אותה · גלגלת העכבר מגדילה ומקטינה</div></div>
 </main>
+
+<!-- admin settings: everything that can ruin the sheet if changed by mistake -->
+<div id="scrim"></div>
+<aside id="admin" aria-hidden="true">
+  <div class="top"><b>⚙ הגדרות מנהל</b><span style="flex:1"></span><button id="adminClose">✕ סגירה ונעילה</button></div>
+  <div class="body">
+    <h4>הגדרות דף הסוכר</h4>
+    <div class="row"><span class="l">רוחב השקף</span><input type="number" id="strip" step="0.5" min="0"> מ״מ</div>
+    <div class="row"><span class="l">השקף נכנס</span>
+      <select id="stripFirst"><option value="1">ראשון למדפסת</option><option value="0">אחרון</option></select>
+    </div>
+    <div class="row"><span class="l">מרווח ביטחון אחרי השקף</span><input type="number" id="safe" step="0.5" min="0"> מ״מ</div>
+    <div class="row"><span class="l">שוליים בצדדים</span><input type="number" id="edge" step="0.5" min="3"> מ״מ</div>
+    <div class="row"><span class="l">רווח בין צורות</span><input type="number" id="gap" step="0.5" min="0"> מ״מ</div>
+    <h4>כיול (אם ההדפסה זזה)</h4>
+    <div class="row"><span class="l">להזיז למטה</span><input type="number" id="calY" step="0.5"> מ״מ</div>
+    <div class="row"><span class="l">להזיז שמאלה</span><input type="number" id="calX" step="0.5"> מ״מ</div>
+    <div class="note">מספר שלילי מזיז לכיוון ההפוך. התצוגה מתעדכנת מיד כדי שתראי את השינוי, אבל הוא נשמר רק אחרי "שמירת השינויים".</div>
+    <div class="row" style="margin-top:12px"><button id="testBtn">דף בדיקה (על נייר רגיל)</button></div>
+    <h4>קוד מנהל</h4>
+    <div class="row"><button id="pinChange">החלפת קוד מנהל</button></div>
+  </div>
+  <div class="foot">
+    <button class="gbtn" id="adminSave" style="flex:1">שמירת השינויים</button>
+    <button id="adminUndo">ביטול השינויים</button>
+  </div>
+</aside>
+
+<div class="modal" id="pinModal"><div class="box" id="pinBox">
+  <img src="logo-mark.jpg" alt="">
+  <div style="font-size:18px;font-weight:700;margin-top:8px" id="pinTitle"></div>
+  <div class="note" id="pinSub"></div>
+  <div class="row" style="justify-content:center"><input type="password" id="pin1" inputmode="numeric" autocomplete="off"></div>
+  <div class="row" id="pin2Row" style="justify-content:center"><input type="password" id="pin2" inputmode="numeric" autocomplete="off" placeholder="שוב"></div>
+  <div id="pinErr"></div>
+  <div class="row" style="justify-content:center"><button class="gbtn" id="pinOk">אישור</button><button id="pinCancel">ביטול</button></div>
+</div></div>
 
 <div id="print"></div>
 
@@ -178,10 +257,13 @@ const state = {
 };
 
 // ---------- persistence ----------
+// state.s may hold an unsaved draft while the admin drawer is open;
+// only `committed` (the last settings the admin saved) is ever written to disk.
+let committed = null;
 function save() {
   try {
-    const { shape, circleD, cupD, square, rectW, rectH, count, fit, cut, s } = state;
-    localStorage.setItem(KEY, JSON.stringify({ shape, circleD, cupD, square, rectW, rectH, count, fit, cut, s }));
+    const { shape, circleD, cupD, square, rectW, rectH, count, fit, cut } = state;
+    localStorage.setItem(KEY, JSON.stringify({ shape, circleD, cupD, square, rectW, rectH, count, fit, cut, s: committed }));
   } catch (e) {}
 }
 function load() {
@@ -189,6 +271,7 @@ function load() {
     const d = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (d) { Object.assign(state, d, { s: Object.assign(state.s, d.s || {}) }); }
   } catch (e) {}
+  committed = { ...state.s };
 }
 
 // ---------- geometry ----------
@@ -262,8 +345,10 @@ function buildSheet(mode) {
   return { sheet, L };
 }
 
-let k = 1;
+let k = 1, rafId = 0;
+function renderSoon() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; render(); }); }
 function render() {
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
   const stage = document.getElementById('stage');
   const old = stage.querySelector('.sheet'); if (old) old.remove();
   const { sheet, L } = buildSheet('preview');
@@ -285,6 +370,10 @@ function render() {
   if (state.shape === 'cupcake') info += ` נכנסים ${L.fits ? L.max : 0} קאפקייקס בדף.`;
   else if (state.shape !== 'full') info += ` בגודל הזה נכנסים עד ${L.fits ? L.max : 0} בדף.`;
   document.getElementById('info').textContent = info;
+  const S = state.s;
+  document.getElementById('lockedInfo').textContent =
+    `הגדרות הדף נעולות: שקף ${S.strip} מ״מ (${S.stripFirst ? 'נכנס ראשון' : 'נכנס אחרון'}), שוליים ${S.edge} מ״מ, רווח ${S.gap} מ״מ` +
+    ((+S.calX || +S.calY) ? `, כיול ${S.calY}/${S.calX} מ״מ` : '') + '. שינוי רק דרך "הגדרות מנהל".';
   document.getElementById('warn').textContent = !L.fits ? `הצורה גדולה משטח ההדפסה (מקסימום ${cm(L.A.w)} × ${cm(L.A.h)} ס״מ). חלק ממנה ייחתך.` :
     (state.shape !== 'full' && state.shape !== 'cupcake' && state.count > L.max ? `ביקשת ${state.count}, אבל נכנסים רק ${L.max}.` : '');
 }
@@ -473,11 +562,11 @@ function syncInputs() {
 }
 function wire() {
   numFields.forEach(id => document.getElementById(id).addEventListener('input', e => { const v = parseFloat(e.target.value); if (v > 0) { state[id] = v; save(); render(); } }));
-  setFields.forEach(id => document.getElementById(id).addEventListener('input', e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { state.s[id] = v; save(); render(); } }));
-  document.getElementById('stripFirst').addEventListener('change', e => { state.s.stripFirst = e.target.value === '1'; save(); render(); });
+  setFields.forEach(id => document.getElementById(id).addEventListener('input', e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { state.s[id] = v; markChanged(); render(); } }));
+  document.getElementById('stripFirst').addEventListener('change', e => { state.s.stripFirst = e.target.value === '1'; markChanged(); render(); });
   document.getElementById('fit').addEventListener('change', e => { state.fit = e.target.value; save(); render(); });
   document.getElementById('cut').addEventListener('change', e => { state.cut = e.target.checked; save(); render(); });
-  document.getElementById('zoom').addEventListener('input', e => { state.zoom = e.target.value / 100; render(); });
+  document.getElementById('zoom').addEventListener('input', e => { state.zoom = e.target.value / 100; renderSoon(); });
   document.querySelectorAll('.shapes button').forEach(b => b.addEventListener('click', () => { state.shape = b.dataset.shape; state.panX = state.panY = 0; save(); render(); }));
   document.getElementById('fillBtn').addEventListener('click', () => { const L = computeLayout(); state.count = L.fits ? L.max : 1; syncInputs(); save(); render(); });
   document.getElementById('resetBtn').addEventListener('click', () => { state.zoom = 1; state.panX = state.panY = 0; syncInputs(); render(); });
@@ -495,9 +584,15 @@ function wire() {
   window.addEventListener('drop', e => addFiles(e.dataTransfer.files, state.images.length > 0 && e.shiftKey));
   window.addEventListener('paste', e => { const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith('image/')); if (it) addFiles([it.getAsFile()], false); });
 
-  document.getElementById('printBtn').addEventListener('click', () => {
+  const printNow = () => {
     if (!state.images.length) { alert('קודם צריך לבחור תמונה.'); return; }
     doPrint(buildSheet('print').sheet);
+  };
+  document.getElementById('printBtn').addEventListener('click', printNow);
+  // Ctrl+P prints the sugar sheet itself, not the app screen
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P' || e.code === 'KeyP')) { e.preventDefault(); if (!adminOpen()) printNow(); }
+    if (e.key === 'Escape') { if (document.getElementById('pinModal').classList.contains('show')) pinDone(false); else if (adminOpen()) closeAdmin(); }
   });
   document.getElementById('testBtn').addEventListener('click', () => doPrint(testSheet()));
   document.getElementById('helpBtn').addEventListener('click', () => document.getElementById('help').classList.add('show'));
@@ -511,15 +606,94 @@ function wire() {
   stage.addEventListener('pointermove', e => {
     if (!drag) return;
     state.panX += (e.clientX - drag[0]) / (MM * k); state.panY += (e.clientY - drag[1]) / (MM * k);
-    drag = [e.clientX, e.clientY]; render();
+    drag = [e.clientX, e.clientY]; renderSoon();
   });
   const end = () => { drag = null; stage.classList.remove('dragging'); };
   stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
-  stage.addEventListener('wheel', e => { if (!state.images.length) return; e.preventDefault(); state.zoom = Math.min(3, Math.max(0.5, state.zoom * (e.deltaY < 0 ? 1.05 : 1 / 1.05))); syncInputs(); render(); }, { passive: false });
+  stage.addEventListener('wheel', e => { if (!state.images.length) return; e.preventDefault(); state.zoom = Math.min(3, Math.max(0.5, state.zoom * (e.deltaY < 0 ? 1.05 : 1 / 1.05))); syncInputs(); renderSoon(); }, { passive: false });
   window.addEventListener('resize', render);
 }
 
-load(); setBusy(false); syncInputs(); wire(); renderThumbs(); render();
+// ---------- admin lock ----------
+// The admin code keeps the sheet settings from being changed by mistake.
+// It is stored on this computer only (as a hash), and it is not meant as real security.
+const PIN_KEY = 'sugar_sheet_studio_admin';
+function pinHash(p) { let h = 5381; for (const c of 'bp-sugar:' + p) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(36); }
+function storedPin() { try { return localStorage.getItem(PIN_KEY); } catch (e) { return null; } }
+function adminOpen() { return document.getElementById('admin').classList.contains('show'); }
+
+let pinResolve = null, pinMode = 'enter';
+function askPin(mode) {   // mode: 'enter' | 'new'
+  pinMode = mode;
+  const $ = id => document.getElementById(id);
+  $('pinTitle').textContent = mode === 'new' ? 'קביעת קוד מנהל' : 'כניסה להגדרות מנהל';
+  $('pinSub').textContent = mode === 'new' ? 'בחרי קוד (לפחות 4 ספרות) והקלידי אותו פעמיים. רק מי שיודע את הקוד יוכל לשנות את הגדרות הדף.' : 'הקלידי את קוד המנהל.';
+  $('pin2Row').style.display = mode === 'new' ? '' : 'none';
+  $('pin1').value = ''; $('pin2').value = ''; $('pinErr').textContent = '';
+  $('pinModal').classList.add('show');
+  setTimeout(() => $('pin1').focus(), 30);
+  return new Promise(r => { pinResolve = r; });
+}
+function pinDone(ok) { document.getElementById('pinModal').classList.remove('show'); const r = pinResolve; pinResolve = null; if (r) r(ok); }
+function pinSubmit() {
+  const $ = id => document.getElementById(id), a = $('pin1').value.trim();
+  if (pinMode === 'new') {
+    if (a.length < 4) { $('pinErr').textContent = 'הקוד צריך להיות לפחות 4 תווים.'; return; }
+    if (a !== $('pin2').value.trim()) { $('pinErr').textContent = 'שני הקודים לא זהים. נסי שוב.'; return; }
+    try { localStorage.setItem(PIN_KEY, pinHash(a)); } catch (e) {}
+    pinDone(true);
+  } else {
+    if (pinHash(a) === storedPin()) pinDone(true);
+    else { $('pinErr').textContent = 'קוד שגוי.'; $('pin1').value = ''; $('pin1').focus(); }
+  }
+}
+
+function sameSettings(a, b) { return Object.keys(a).every(k => a[k] === b[k]); }
+function markChanged() {
+  ['strip', 'safe', 'edge', 'gap', 'calX', 'calY', 'stripFirst'].forEach(id =>
+    document.getElementById(id).classList.toggle('changed', state.s[id] !== committed[id]));
+}
+async function openAdmin() {
+  if (!storedPin()) { if (!await askPin('new')) return; }
+  else if (!await askPin('enter')) return;
+  committed = { ...state.s };
+  syncInputs(); markChanged();
+  document.getElementById('admin').classList.add('show');
+  document.getElementById('scrim').classList.add('show');
+}
+function closeAdmin() {
+  if (!sameSettings(state.s, committed)) {
+    if (confirm('יש שינויים שלא נשמרו בהגדרות הדף.\n\nלשמור אותם? (ביטול = לחזור להגדרות הקודמות)')) { save(); }
+    else { state.s = { ...committed }; }
+  }
+  committed = { ...state.s };
+  document.getElementById('admin').classList.remove('show');
+  document.getElementById('scrim').classList.remove('show');
+  syncInputs(); render();
+}
+function wireAdmin() {
+  const $ = id => document.getElementById(id);
+  $('adminBtn').addEventListener('click', openAdmin);
+  $('adminClose').addEventListener('click', closeAdmin);
+  $('scrim').addEventListener('click', closeAdmin);
+  $('adminSave').addEventListener('click', () => {
+    if (sameSettings(state.s, committed)) { closeAdmin(); return; }
+    if (!confirm('לשמור את הגדרות הדף החדשות? הן ישפיעו על כל ההדפסות מעכשיו.')) return;
+    committed = { ...state.s }; save(); closeAdmin();
+  });
+  $('adminUndo').addEventListener('click', () => { state.s = { ...committed }; syncInputs(); markChanged(); render(); });
+  $('pinChange').addEventListener('click', async () => { if (await askPin('new')) alert('קוד המנהל הוחלף.'); });
+  $('pinOk').addEventListener('click', pinSubmit);
+  $('pinCancel').addEventListener('click', () => pinDone(false));
+  ['pin1', 'pin2'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (id === 'pin1' && pinMode === 'new' && !$('pin2').value) $('pin2').focus(); else pinSubmit(); } }));
+}
+
+// ---------- splash ----------
+function hideSplash() { const sp = document.getElementById('splash'); if (!sp || sp.classList.contains('hide')) return; sp.classList.add('hide'); setTimeout(() => sp.remove(), 700); }
+document.getElementById('splash').addEventListener('click', hideSplash);
+setTimeout(hideSplash, 2200);
+
+load(); setBusy(false); syncInputs(); wire(); wireAdmin(); renderThumbs(); render();
 </script>
 </body>
 </html>
