@@ -31,7 +31,11 @@
   header button.admin { border-color:var(--gold-l); color:#8a6420; }
   /* ---------- layout ---------- */
   main { display:grid; grid-template-columns:370px 1fr; gap:14px; padding:14px; height:calc(100vh - 64px); }
-  .panel { overflow:auto; padding-left:4px; }
+  .panel { display:flex; flex-direction:column; min-height:0; }
+  .panel .scroll { flex:1; min-height:0; overflow:auto; padding-left:4px; }
+  /* print button is always on screen, no scrolling needed */
+  .printbar { flex:none; padding-top:10px; border-top:2px solid var(--line); }
+  .printbar button.primary { font-size:18px; padding:13px; }
   .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:12px 14px; margin-bottom:12px; box-shadow:0 2px 8px rgba(224,69,123,.07); }
   .card h2 { font-size:15px; margin:0 0 10px; color:var(--pink-d); display:flex; align-items:center; gap:8px; }
   .card h2 .n { width:22px; height:22px; border-radius:50%; background:var(--pink); color:#fff; font-size:13px; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 0 0 2px var(--gold-l); }
@@ -128,7 +132,7 @@
 </header>
 
 <main>
-  <div class="panel">
+  <div class="panel"><div class="scroll">
     <div class="card">
       <h2><span class="n">1</span>בחירת תמונה</h2>
       <div class="drop" id="drop"></div>
@@ -168,11 +172,11 @@
     </div>
 
     <div class="card">
-      <h2><span class="n">3</span>הדפסה</h2>
-      <button class="primary" id="printBtn">הדפסה על דף סוכר</button>
-      <div class="note">בחלון ההדפסה: מדפסת EPSON L1250, גודל נייר A4, שוליים "ללא" או "ברירת מחדל", קנה מידה 100%.</div>
+      <div class="note" style="margin-top:0">בחלון ההדפסה: מדפסת EPSON L1250, גודל נייר A4, שוליים "ללא" או "ברירת מחדל", קנה מידה 100%.</div>
       <div class="locked">🔒 <span id="lockedInfo"></span></div>
     </div>
+  </div>
+  <div class="printbar"><button class="primary" id="printBtn">🖨 הדפסה על דף סוכר</button></div>
   </div>
 
   <div id="stage"><div id="stageHint">גררי את התמונה כדי להזיז אותה · גלגלת העכבר מגדילה ומקטינה</div></div>
