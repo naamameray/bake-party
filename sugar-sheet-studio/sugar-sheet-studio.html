@@ -317,8 +317,24 @@ function itemSize(A) {
 // The design is laid out on the sheet turned on its side, then mapped back onto the
 // physical sheet, so it comes out of the printer rotated by 90°.
 function isLand() { return state.orient === 'landscape'; }
+// Full sheet + calibration: the printer only gets a 297 mm page, so a picture pushed past
+// it would be cut off. Instead, the full-sheet frame shrinks to the part that really prints
+// and the picture is fitted to that frame (nothing is cut off in the middle of the picture).
+function fitFull(L) {
+  L.trimmed = 0;
+  if (state.shape !== 'full') return L;
+  L.items.forEach(it => {
+    const x0 = Math.max(it.x, 0), y0 = Math.max(it.y, 0);
+    const x1 = Math.min(it.x + it.w, SHEET_W), y1 = Math.min(it.y + it.h, pageH());
+    if (x0 === it.x && y0 === it.y && x1 === it.x + it.w && y1 === it.y + it.h) return;
+    L.trimmed = Math.max(L.trimmed, (it.w - (x1 - x0)) + (it.h - (y1 - y0)));
+    it.x = x0; it.y = y0; it.w = x1 - x0; it.h = y1 - y0;
+    if (it.rot) { it.lw = it.h; it.lh = it.w; }
+  });
+  return L;
+}
 function computeLayout() {
-  if (isLand()) return computeLayoutLand();
+  if (isLand()) return fitFull(computeLayoutLand());
   const A = area(), g = +state.s.gap || 0;
   const [w, h] = itemSize(A);
   let cols = Math.floor((A.w + g) / (w + g)), rows = Math.floor((A.h + g) / (h + g));
@@ -336,7 +352,7 @@ function computeLayout() {
     const x = x0 + (cu - 1 - c) * (w + g);
     items.push({ x: x + (+state.s.calX || 0) * -1, y: y0 + r * (h + g) + (+state.s.calY || 0), w, h });
   }
-  return { A, LA: A, items, max, fits, w, h, n };
+  return fitFull({ A, LA: A, items, max, fits, w, h, n });
 }
 function computeLayoutLand() {
   const P = area(), g = +state.s.gap || 0;
@@ -431,6 +447,7 @@ function render() {
   let info = `שטח ההדפסה: ${cm(L.LA.w)} × ${cm(L.LA.h)} ס״מ.`;
   if (state.shape === 'cupcake') info += ` נכנסים ${L.fits ? L.max : 0} קאפקייקס בדף.`;
   else if (state.shape !== 'full') info += ` בגודל הזה נכנסים עד ${L.fits ? L.max : 0} בדף.`;
+  if (L.trimmed > 0.05) info += ` בגלל הכיול, התמונה הותאמה לשטח שבאמת מודפס (נמוך ב-${Math.round(L.trimmed * 10) / 10} מ״מ), כדי ששום חלק לא ייחתך.`;
   document.getElementById('info').textContent = info;
   const S = state.s;
   document.getElementById('lockedInfo').textContent =
