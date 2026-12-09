@@ -211,6 +211,11 @@
     <div class="row"><span class="l">להזיז שמאלה</span><input type="number" id="calX" step="0.5"> מ״מ</div>
     <div class="note">מספר שלילי מזיז לכיוון ההפוך. התצוגה מתעדכנת מיד כדי שתראי את השינוי, אבל הוא נשמר רק אחרי "שמירת השינויים".</div>
     <div class="row" style="margin-top:12px"><button id="testBtn">דף בדיקה (על נייר רגיל)</button></div>
+    <h4>חישוב כיול לפי מדידה</h4>
+    <div class="note" style="margin-top:0">מדפיסים תמונה כ"דף מלא" ומודדים בסרגל, בקצה הדף שנכנס <b>אחרון</b> למדפסת, את המרחק מסוף התמונה ועד קצה הדף.
+      בהגדרות הנוכחיות הוא אמור להיות <b id="expectMM"></b> מ״מ.</div>
+    <div class="row"><span class="l">מה שמדדתי</span><input type="number" id="measured" step="0.5" min="0"> מ״מ <button id="measureBtn">חשבי כיול</button></div>
+    <div class="note" id="measureMsg"></div>
     <h4>קוד מנהל</h4>
     <div class="row"><button id="pinChange">החלפת קוד מנהל</button></div>
   </div>
@@ -431,7 +436,9 @@ function render() {
   document.getElementById('lockedInfo').textContent =
     `הגדרות הדף נעולות: שקף ${S.strip} מ״מ (${S.stripFirst ? 'נכנס ראשון' : 'נכנס אחרון'}), שוליים ${S.edge} מ״מ, רווח ${S.gap} מ״מ` +
     ((+S.calX || +S.calY) ? `, כיול ${S.calY}/${S.calX} מ״מ` : '') + '. שינוי רק דרך "הגדרות מנהל".';
-  document.getElementById('warn').textContent = !L.fits ? `הצורה גדולה משטח ההדפסה (מקסימום ${cm(L.LA.w)} × ${cm(L.LA.h)} ס״מ). חלק ממנה ייחתך.` :
+  // the printer page is 297 mm long: anything pushed past it (e.g. by calibration) is not printed
+  const over = Math.max(0, ...L.items.map(it => it.y + it.h - pageH()), ...L.items.map(it => -it.y));
+  document.getElementById('warn').textContent = over > 0.05 ? `שימי לב: בגלל הכיול, ${Math.round(over * 10) / 10} מ״מ מהתמונה יוצאים מחוץ לדף ולא יודפסו.` : !L.fits ? `הצורה גדולה משטח ההדפסה (מקסימום ${cm(L.LA.w)} × ${cm(L.LA.h)} ס״מ). חלק ממנה ייחתך.` :
     (state.shape !== 'full' && state.shape !== 'cupcake' && state.count > L.max ? `ביקשת ${state.count}, אבל נכנסים רק ${L.max}.` : '');
 }
 
@@ -719,6 +726,7 @@ function pinSubmit() {
 
 function sameSettings(a, b) { return Object.keys(a).every(k => a[k] === b[k]); }
 function markChanged() {
+  { const A = area(); document.getElementById('expectMM').textContent = +(SHEET_H - (A.y + A.h)).toFixed(1); }
   ['strip', 'safe', 'edge', 'gap', 'calX', 'calY', 'stripFirst'].forEach(id =>
     document.getElementById(id).classList.toggle('changed', state.s[id] !== committed[id]));
 }
@@ -751,6 +759,16 @@ function wireAdmin() {
     committed = { ...state.s }; save(); closeAdmin();
   });
   $('adminUndo').addEventListener('click', () => { state.s = { ...committed }; syncInputs(); markChanged(); render(); });
+  // measured margin at the trailing end of a full-sheet print -> "move down" calibration
+  $('measureBtn').addEventListener('click', () => {
+    const m = parseFloat($('measured').value), msg = $('measureMsg');
+    if (isNaN(m) || m < 0) { msg.textContent = 'הקלידי כמה מ״מ מדדת.'; return; }
+    const A = area(), expect = SHEET_H - (A.y + A.h), c = +state.s.calY || 0;
+    const next = Math.round((c + m - expect) * 2) / 2;   // to the nearest half mm
+    if (next === c) { msg.textContent = 'ההדפסה במקום, אין צורך לשנות את הכיול.'; return; }
+    state.s.calY = next; syncInputs(); markChanged(); render();
+    msg.innerHTML = `ההדפסה זזה ${Math.abs(next - c)} מ״מ ${next > c ? 'למעלה' : 'למטה'}. "להזיז למטה" עודכן ל-${next} מ״מ.<br><b>לחצי "שמירת השינויים" ובדקי עם הדפסה על נייר רגיל.</b>`;
+  });
   $('pinChange').addEventListener('click', async () => { if (await askPin('new')) alert('קוד המנהל הוחלף.'); });
   $('pinOk').addEventListener('click', pinSubmit);
   $('pinCancel').addEventListener('click', () => pinDone(false));
