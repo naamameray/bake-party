@@ -56,6 +56,11 @@
   button.primary:hover { background:var(--pink-d); }
   button.gbtn { background:linear-gradient(180deg,#f3d68a,#d1a447); border-color:#c99a3a; color:#4a3410; font-weight:700; }
   button.gbtn:hover { background:#e8c36a; }
+  .orient { display:flex; align-items:center; gap:6px; margin-bottom:8px; } .orient .l { font-size:14px; min-width:70px; }
+  .orient button { flex:1; display:flex; align-items:center; justify-content:center; gap:7px; padding:6px; }
+  .orient button.on { background:var(--pink); color:#fff; border-color:var(--gold-l); }
+  .orient i { display:inline-block; border:2px solid currentColor; border-radius:2px; }
+  .orient i.pv { width:11px; height:15px; } .orient i.ls { width:15px; height:11px; }
   .shapes { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; } .shapes button { padding:7px 4px; }
   .shapes button.on { background:var(--pink); color:#fff; border-color:var(--gold-l); }
   .drop { border:2px dashed var(--pink3); border-radius:14px; padding:16px; text-align:center; cursor:pointer; color:var(--muted); font-size:14px; background:#fffafc; }
@@ -151,6 +156,10 @@
 
     <div class="card">
       <h2><span class="n">2</span>צורה וגודל</h2>
+      <div class="orient"><span class="l">כיוון הדף</span>
+        <button data-o="portrait"><i class="pv"></i>לאורך</button>
+        <button data-o="landscape"><i class="ls"></i>לרוחב</button>
+      </div>
       <div class="shapes">
         <button data-shape="full">דף מלא</button>
         <button data-shape="cupcake">קאפקייקס</button>
@@ -258,7 +267,7 @@ const KEY = 'sugar_sheet_studio_v1';
 const state = {
   images: [], pdfIndex: -1, cupD: 6,
   shape: 'full', circleD: 20, square: 5, rectW: 10, rectH: 15, count: 1,
-  fit: 'cover', zoom: 1, panX: 0, panY: 0, cut: false,
+  fit: 'cover', zoom: 1, panX: 0, panY: 0, cut: false, orient: 'portrait',
   s: { strip: 7, stripFirst: true, safe: 2, edge: 3, gap: 3, calX: 0, calY: 0 }
 };
 
@@ -299,7 +308,12 @@ function itemSize(A) {
     default: return [A.w, A.h];
   }
 }
+// Landscape: the sugar sheet itself never changes (same printable area, same margins).
+// The design is laid out on the sheet turned on its side, then mapped back onto the
+// physical sheet, so it comes out of the printer rotated by 90°.
+function isLand() { return state.orient === 'landscape'; }
 function computeLayout() {
+  if (isLand()) return computeLayoutLand();
   const A = area(), g = +state.s.gap || 0;
   const [w, h] = itemSize(A);
   let cols = Math.floor((A.w + g) / (w + g)), rows = Math.floor((A.h + g) / (h + g));
@@ -317,7 +331,29 @@ function computeLayout() {
     const x = x0 + (cu - 1 - c) * (w + g);
     items.push({ x: x + (+state.s.calX || 0) * -1, y: y0 + r * (h + g) + (+state.s.calY || 0), w, h });
   }
-  return { A, items, max, fits, w, h, n };
+  return { A, LA: A, items, max, fits, w, h, n };
+}
+function computeLayoutLand() {
+  const P = area(), g = +state.s.gap || 0;
+  // turned sheet: its left side is the top of the physical sheet (the strip, when it goes in first)
+  const A = { x: P.y, y: SHEET_W - P.x - P.w, w: P.h, h: P.w };
+  const [w, h] = itemSize(A);
+  let cols = Math.floor((A.w + g) / (w + g)), rows = Math.floor((A.h + g) / (h + g));
+  const fits = cols >= 1 && rows >= 1;
+  if (!fits) { cols = 1; rows = 1; }
+  const max = cols * rows;
+  const n = state.shape === 'full' ? 1 : state.shape === 'cupcake' ? max : Math.max(1, Math.min(state.count | 0 || 1, max));
+  const cu = Math.min(n, cols), ru = Math.ceil(n / cols);
+  const tw = cu * w + (cu - 1) * g, th = ru * h + (ru - 1) * g;
+  const x0 = A.x + (A.w - tw) / 2, y0 = A.y + (A.h - th) / 2;
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols), c = i % cols;
+    const u = x0 + (cu - 1 - c) * (w + g), v = y0 + r * (h + g);
+    // back to the physical sheet: x = 210 - v - h, y = u; width/height swap
+    items.push({ x: (SHEET_W - v - h) + (+state.s.calX || 0) * -1, y: u + (+state.s.calY || 0), w: h, h: w, rot: true, lw: w, lh: h });
+  }
+  return { A: P, LA: A, items, max, fits, w, h, n };
 }
 
 // ---------- DOM building ----------
@@ -336,7 +372,16 @@ function buildSheet(mode) {
     const round = state.shape === 'circle' || state.shape === 'cupcake';
     const d = el('div', 'item' + (round ? ' circle' : '') + (state.cut ? ' cut' : ''),
       { left: it.x + 'mm', top: it.y + 'mm', width: it.w + 'mm', height: it.h + 'mm' });
-    if (state.images.length) {
+    if (state.images.length && it.rot) {
+      // landscape: fit the picture in the turned shape, then turn it onto the sheet
+      const I = state.images[idx % state.images.length], w = it.lw, h = it.lh;
+      const sc = (state.fit === 'cover' ? Math.max(w / I.iw, h / I.ih) : Math.min(w / I.iw, h / I.ih)) * state.zoom;
+      const dw = I.iw * sc, dh = I.ih * sc;
+      const inner = el('div', '', { position: 'absolute', left: ((it.w - w) / 2) + 'mm', top: ((it.h - h) / 2) + 'mm', width: w + 'mm', height: h + 'mm', transform: 'rotate(90deg)', transformOrigin: 'center center' });
+      const im = el('img', '', { width: dw + 'mm', height: dh + 'mm', left: ((w - dw) / 2 + state.panX) + 'mm', top: ((h - dh) / 2 + state.panY) + 'mm' });
+      im.src = I.src; im.draggable = false;
+      inner.appendChild(im); d.appendChild(inner);
+    } else if (state.images.length) {
       const I = state.images[idx % state.images.length];
       const sc = (state.fit === 'cover' ? Math.max(it.w / I.iw, it.h / I.ih) : Math.min(it.w / I.iw, it.h / I.ih)) * state.zoom;
       const dw = I.iw * sc, dh = I.ih * sc;
@@ -359,8 +404,14 @@ function render() {
   const old = stage.querySelector('.sheet'); if (old) old.remove();
   const { sheet, L } = buildSheet('preview');
   const sw = stage.clientWidth - 40, sh = stage.clientHeight - 50;
-  k = Math.min(sw / (SHEET_W * MM), sh / (SHEET_H * MM));
-  sheet.style.transform = `translate(-50%,-50%) scale(${k})`;
+  if (isLand()) {   // show the sheet turned on its side, the way the design will be seen
+    k = Math.min(sw / (SHEET_H * MM), sh / (SHEET_W * MM));
+    sheet.style.transform = `translate(-50%,-50%) rotate(-90deg) scale(${k})`;
+  } else {
+    k = Math.min(sw / (SHEET_W * MM), sh / (SHEET_H * MM));
+    sheet.style.transform = `translate(-50%,-50%) scale(${k})`;
+  }
+  document.querySelectorAll('.orient button').forEach(b => b.classList.toggle('on', b.dataset.o === state.orient));
   stage.insertBefore(sheet, stage.firstChild);
 
   // side panel info
@@ -372,7 +423,7 @@ function render() {
   document.getElementById('countRow').style.display = (state.shape === 'full' || state.shape === 'cupcake') ? 'none' : '';
   document.getElementById('zoomVal').textContent = Math.round(state.zoom * 100) + '%';
   const cm = v => (v / 10).toFixed(1).replace(/\.0$/, '');
-  let info = `שטח ההדפסה: ${cm(L.A.w)} × ${cm(L.A.h)} ס״מ.`;
+  let info = `שטח ההדפסה: ${cm(L.LA.w)} × ${cm(L.LA.h)} ס״מ.`;
   if (state.shape === 'cupcake') info += ` נכנסים ${L.fits ? L.max : 0} קאפקייקס בדף.`;
   else if (state.shape !== 'full') info += ` בגודל הזה נכנסים עד ${L.fits ? L.max : 0} בדף.`;
   document.getElementById('info').textContent = info;
@@ -380,7 +431,7 @@ function render() {
   document.getElementById('lockedInfo').textContent =
     `הגדרות הדף נעולות: שקף ${S.strip} מ״מ (${S.stripFirst ? 'נכנס ראשון' : 'נכנס אחרון'}), שוליים ${S.edge} מ״מ, רווח ${S.gap} מ״מ` +
     ((+S.calX || +S.calY) ? `, כיול ${S.calY}/${S.calX} מ״מ` : '') + '. שינוי רק דרך "הגדרות מנהל".';
-  document.getElementById('warn').textContent = !L.fits ? `הצורה גדולה משטח ההדפסה (מקסימום ${cm(L.A.w)} × ${cm(L.A.h)} ס״מ). חלק ממנה ייחתך.` :
+  document.getElementById('warn').textContent = !L.fits ? `הצורה גדולה משטח ההדפסה (מקסימום ${cm(L.LA.w)} × ${cm(L.LA.h)} ס״מ). חלק ממנה ייחתך.` :
     (state.shape !== 'full' && state.shape !== 'cupcake' && state.count > L.max ? `ביקשת ${state.count}, אבל נכנסים רק ${L.max}.` : '');
 }
 
@@ -539,6 +590,8 @@ async function addFiles(files, append) {
     } catch (e) { console.error(e); bad++; }
   }
   state.zoom = 1; state.panX = 0; state.panY = 0;
+  // a wide picture turns the sheet to landscape by itself (it can be switched back)
+  if (!append && state.images.length) { const I = state.images[0]; state.orient = I.iw > I.ih * 1.05 ? 'landscape' : 'portrait'; }
   setBusy(false); syncInputs(); renderThumbs(); render();
   if (bad) unsupported();
 }
@@ -573,6 +626,7 @@ function wire() {
   document.getElementById('fit').addEventListener('change', e => { state.fit = e.target.value; save(); render(); });
   document.getElementById('cut').addEventListener('change', e => { state.cut = e.target.checked; save(); render(); });
   document.getElementById('zoom').addEventListener('input', e => { state.zoom = e.target.value / 100; renderSoon(); });
+  document.querySelectorAll('.orient button').forEach(b => b.addEventListener('click', () => { state.orient = b.dataset.o; state.panX = state.panY = 0; render(); }));
   document.querySelectorAll('.shapes button').forEach(b => b.addEventListener('click', () => { state.shape = b.dataset.shape; state.panX = state.panY = 0; save(); render(); }));
   document.getElementById('fillBtn').addEventListener('click', () => { const L = computeLayout(); state.count = L.fits ? L.max : 1; syncInputs(); save(); render(); });
   document.getElementById('resetBtn').addEventListener('click', () => { state.zoom = 1; state.panX = state.panY = 0; syncInputs(); render(); });
