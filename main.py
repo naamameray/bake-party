@@ -8192,6 +8192,8 @@ def social_generate(origin="manual", note=None, replace_id=None):
                        ORDER BY random() LIMIT 24;""", (list(used) or [0],))
         cands = [{"id": r[0], "name": r[1], "category": r[2], "price": float(r[3]), "image": r[4]} for r in cur.fetchall()
                  if os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(r[4])))]
+        # Photos already cleaned up on white (they have a "-wide" twin) look best in the design: those first
+        cands.sort(key=lambda c: not os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(c["image"]).replace(".jpg", "-wide.jpg"))))
         prev = None
         if replace_id:
             cur.execute("SELECT caption FROM social_posts WHERE id = %s;", (replace_id,))
@@ -8205,7 +8207,7 @@ def social_generate(origin="manual", note=None, replace_id=None):
     post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev)
     by_id = {c["id"]: c for c in cands}
     paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
-    jpg = social.compose_image(paths, os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"))
+    jpg = social.compose_image(paths, os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"), **post["design"])
     name = f"social-{uuid.uuid4().hex}.jpg"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
         f.write(jpg)

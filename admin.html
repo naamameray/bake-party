@@ -2314,7 +2314,7 @@
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
-                    <img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:min(320px,100%); aspect-ratio:1; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                    <img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:min(320px,100%); aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
                         ${p.error ? `<div style="color:#c62828; font-size:0.9em; margin:4px 0;">${escHtml(p.error)}</div>` : ''}
