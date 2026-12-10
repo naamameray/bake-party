@@ -8248,12 +8248,21 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("""UPDATE social_posts SET video_url = COALESCE(%s, video_url), video_status = %s, video_error = %s
                    WHERE id = %s AND video_status = 'rendering' RETURNING status;""", (url, status, err, post_id))
-    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    r = cur.fetchone()
+    if status == "ready":       # count it towards today's limit only once it was really made (and charged)
+        day_key = _social_video_day_key()
+        cur.execute("""INSERT INTO settings (key, value) VALUES (%s, '1')
+                       ON CONFLICT (key) DO UPDATE SET value = (COALESCE(NULLIF(settings.value, ''), '0')::int + 1)::text;""", (day_key,))
+        cur.execute("DELETE FROM settings WHERE (key LIKE 'social\\_vids\\_made\\_%%' AND key < %s) OR key LIKE 'social\\_videos\\_%%';", (day_key,))
+    conn.commit(); cur.close(); conn.close()
     if r and r[0] == "draft":
         if status == "ready":
             push_to_admins("🎬 הסרטון של הפוסט מוכן", "אפשר לצפות ולאשר", "/admin.html#social")
         else:
             push_to_admins("🎬 הסרטון לא הצליח", (err or "")[:120], "/admin.html#social")
+
+def _social_video_day_key():
+    return "social_vids_made_" + datetime.now(ISRAEL_TZ).date().isoformat()
 
 def _social_start_video(post_id, product_ids, design):
     """Starts making the AI video for a draft. Raises social.SocialError if it can't."""
@@ -8266,20 +8275,17 @@ def _social_start_video(post_id, product_ids, design):
     if not r or r[0] == "rendering":
         cur.close(); conn.close()
         return
-    day_key = "social_videos_" + datetime.now(ISRAEL_TZ).date().isoformat()
-    cur.execute("SELECT value FROM settings WHERE key = %s;", (day_key,))
+    # Only videos that were really made count (failed attempts aren't charged by Google), plus ones in progress
+    cur.execute("SELECT value FROM settings WHERE key = %s;", (_social_video_day_key(),))
     r = cur.fetchone()
-    if r and int(r[0] or 0) >= _AI_VIDEO_CAP:
+    cur.execute("SELECT COUNT(*) FROM social_posts WHERE video_status = 'rendering';")
+    if (int(r[0] or 0) if r else 0) + cur.fetchone()[0] >= _AI_VIDEO_CAP:
         cur.close(); conn.close()
         raise social.SocialError(f"הגעתם למגבלה של {_AI_VIDEO_CAP} סרטונים ביום (כל סרטון עולה כסף בגוגל). אפשר שוב מחר.")
     cur.execute("""UPDATE social_posts SET media = 'video', video_status = 'rendering', video_error = NULL, video_url = NULL,
                        video_started_at = NOW()
                    WHERE id = %s AND status IN ('draft', 'failed') AND video_status IS DISTINCT FROM 'rendering' RETURNING id;""", (post_id,))
     ok = cur.fetchone()
-    if ok:
-        cur.execute("""INSERT INTO settings (key, value) VALUES (%s, '1')
-                       ON CONFLICT (key) DO UPDATE SET value = (COALESCE(NULLIF(settings.value, ''), '0')::int + 1)::text;""", (day_key,))
-        cur.execute("DELETE FROM settings WHERE key LIKE 'social\\_videos\\_%%' AND key < %s;", (day_key,))
     conn.commit(); cur.close(); conn.close()
     if ok:
         threading.Thread(target=_social_video_job, args=(post_id, list(product_ids), design, frame_url), daemon=True).start()
