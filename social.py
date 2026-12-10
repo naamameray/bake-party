@@ -491,7 +491,9 @@ def pick_models(tier="lite"):
         _model_cache.update({"t": time.time(),
             "img": names(lambda m: "image" in m["name"] and "gemini" in m["name"]
                          and "generateContent" in (m.get("supportedGenerationMethods") or [])),
-            "vid": names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or []))})
+            "vid": names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or [])),
+            # every model that looks like a video model, whatever methods it lists (names change; shown in errors)
+            "vid_any": names(lambda m: "veo" in m["name"].lower() or "video" in m["name"].lower())})
     img, vid = _model_cache["img"], _model_cache["vid"]
     pool = [n for n in vid if tier in n] or [n for n in vid if "fast" in n or "lite" in n] or vid
     image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
@@ -500,10 +502,12 @@ def pick_models(tier="lite"):
 
 
 # Known Veo names, tried when the model list does not show one (the list does not always include video models)
-VEO_FALLBACK = {"lite": ["veo-3.1-lite-generate-preview", "veo-3.1-fast-generate-preview", "veo-3.0-fast-generate-001",
-                         "veo-3.1-generate-preview", "veo-3.0-generate-001", "veo-2.0-generate-001"],
-                "fast": ["veo-3.1-fast-generate-preview", "veo-3.0-fast-generate-001", "veo-3.1-generate-preview",
-                         "veo-3.0-generate-001", "veo-3.1-lite-generate-preview", "veo-2.0-generate-001"]}
+VEO_FALLBACK = {"lite": ["veo-3.1-lite-generate-001", "veo-3.1-lite-generate-preview", "veo-3.1-fast-generate-001",
+                         "veo-3.1-fast-generate-preview", "veo-3.1-generate-001", "veo-3.1-generate-preview",
+                         "veo-3.0-fast-generate-001", "veo-3.0-generate-001", "veo-2.0-generate-001"],
+                "fast": ["veo-3.1-fast-generate-001", "veo-3.1-fast-generate-preview", "veo-3.1-generate-001",
+                         "veo-3.1-generate-preview", "veo-3.1-lite-generate-001", "veo-3.1-lite-generate-preview",
+                         "veo-3.0-fast-generate-001", "veo-3.0-generate-001", "veo-2.0-generate-001"]}
 
 
 def _b64(data):
@@ -565,8 +569,9 @@ def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
     """A short animated clip with sound (Veo) that starts from our scene image. Returns MP4 bytes."""
     import base64
     _, found = pick_models(tier)
+    any_video = sorted(_model_cache.get("vid_any") or [], key=lambda n: (tier not in n, "veo" not in n))
     candidates = [found] if found else []
-    candidates += [m for m in VEO_FALLBACK.get(tier, VEO_FALLBACK["lite"]) if m not in candidates]
+    candidates += [m for m in any_video + VEO_FALLBACK.get(tier, VEO_FALLBACK["lite"]) if m not in candidates]
     body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
             "parameters": {"aspectRatio": "9:16", "durationSeconds": 8, "resolution": "720p",
                            "negativePrompt": NEGATIVE.get(style) or NEGATIVE["funny"]}}
@@ -588,7 +593,9 @@ def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
                 continue          # this name is not available for the key: try the next one
             raise
     if op is None:
-        raise SocialError("לא מצאתי דגם סרטונים (Veo) שזמין למפתח הזה. " + (str(last)[:120] if last else ""))
+        seen = ", ".join(_model_cache.get("vid_any") or []) or "אין"
+        print(f"[SOCIAL] no usable video model. video-like models on the key: {seen}; last error: {last}")
+        raise SocialError(f"לא מצאתי דגם סרטונים שזמין למפתח הזה. דגמי וידאו שגוגל מציגה למפתח: {seen[:200]}")
     name = op.get("name")
     if not name:
         raise SocialError("גוגל AI לא התחיל ליצור את הסרטון")
