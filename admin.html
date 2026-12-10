@@ -2031,8 +2031,13 @@
                 </div>
                 ${inv.note ? `<div style="font-size:0.85em; color:#c77700; margin-top:2px;">📝 ${escHtml(inv.note)}</div>` : ''}
                 ${ln.check ? `<div style="font-size:0.85em; color:#c62828; margin-top:2px;">⚠️ ${escHtml(ln.check)}</div>` : ''}
-                ${ln.match_method ? `<div style="font-size:0.8em; color:var(--ok); margin-top:2px;">✓ זוהה לפי ${ {barcode:'ברקוד', sku:'מק"ט של הספק', name:'שם'}[ln.match_method] }</div>` : ''}
-                <select class="inv-action" style="width:100%; margin:8px 0;">${opts.join('')}</select>
+                ${ln.match_method ? `<div class="inv-method" style="font-size:0.8em; color:var(--ok); margin-top:2px;">✓ זוהה לפי ${ {barcode:'ברקוד', sku:'מק"ט של הספק', name:'שם'}[ln.match_method] }</div>` : ''}
+                <select class="inv-action" style="width:100%; margin:8px 0 4px;">${opts.join('')}</select>
+                <button type="button" class="inv-find-btn" style="background:none; border:none; color:var(--pink-dark, #c2185b); font:inherit; font-size:0.88em; font-weight:bold; cursor:pointer; padding:2px 0 6px;">🔍 לא המוצר הנכון? חיפוש מוצר באתר</button>
+                <div class="inv-find" style="display:none; margin-bottom:8px;">
+                    <input class="inv-find-q" type="search" placeholder="שם, ברקוד או מק״ט ספק" autocomplete="off" style="width:100%; margin:0;">
+                    <div class="inv-find-res" style="max-height:260px; overflow-y:auto;"></div>
+                </div>
                 <div class="inv-rename" style="display:none; margin-bottom:6px;">
                     <label style="display:flex; gap:6px; align-items:center; font-size:0.85em; margin:0;">
                         <input type="checkbox" class="inv-rename-on" checked style="width:auto; margin:0;"> לעדכן את השם באתר לשם מהחשבונית
@@ -2071,8 +2076,11 @@
                 const a = sel.value, current = a.startsWith('u:') ? all.find(c => c.id === +a.slice(2)) : null;
                 el.querySelector('.inv-new').style.display = a === 'create' ? '' : 'none';
                 // Updating: offer the invoice's name, unless it's already the site name
-                const sameName = current && current.name.trim() === el.querySelector('.inv-rename-name').value.trim();
-                el.querySelector('.inv-rename').style.display = current && !sameName ? '' : 'none';
+                const invName = el.querySelector('.inv-rename-name').value.trim();
+                const sameName = current && current.name.trim() === invName;
+                el.querySelector('.inv-rename').style.display = current && invName && !sameName ? '' : 'none';
+                const method = el.querySelector('.inv-method');   // "identified by..." only for the product it identified
+                if (method) method.style.display = ln.match && a === `u:${ln.match.id}` ? '' : 'none';
                 el.querySelector('.inv-rename-old').textContent = current ? 'השם עכשיו באתר: ' + current.name : '';
                 el.querySelector('.inv-prices').style.display = a === 'skip' ? 'none' : 'flex';
                 el.style.opacity = a === 'skip' ? '.55' : '';
@@ -2089,6 +2097,42 @@
             });
             el.querySelector('.inv-price').addEventListener('input', refresh);
             sel.addEventListener('change', refresh);
+            // Manual search: when the suggestions miss, find the right product by name / barcode / supplier code
+            const findBox = el.querySelector('.inv-find'), findQ = el.querySelector('.inv-find-q'), findRes = el.querySelector('.inv-find-res');
+            el.querySelector('.inv-find-btn').onclick = () => {
+                const open = findBox.style.display === 'none';
+                findBox.style.display = open ? '' : 'none';
+                if (open) findQ.focus();
+            };
+            let findTimer = null, findSeq = 0;
+            const runFind = async () => {
+                const q = findQ.value.trim(), seq = ++findSeq;
+                if (!q) { findRes.innerHTML = ''; return; }
+                findRes.innerHTML = '<div style="font-size:0.85em; color:var(--muted); padding:6px;">מחפש...</div>';
+                try {
+                    const r = await fetch(`${API}/api/admin/products?limit=12&search=${encodeURIComponent(q)}`, { headers: authHeaders() });
+                    if (!r.ok) throw new Error('שגיאה בחיפוש');
+                    const d = await r.json(); if (seq !== findSeq) return;
+                    findRes.innerHTML = d.items.length ? '' : '<div style="font-size:0.85em; color:var(--muted); padding:6px;">לא נמצא. אפשר לנסות מילה אחת מהשם, או לבחור "➕ מוצר חדש באתר".</div>';
+                    d.items.forEach(p => {
+                        const b = document.createElement('button'); b.type = 'button';
+                        b.style.cssText = 'display:flex; gap:8px; align-items:center; width:100%; text-align:right; background:#fff; border:1px solid var(--pink-light); border-radius:10px; padding:6px 8px; margin-top:6px; font:inherit; cursor:pointer;';
+                        b.innerHTML = `<img alt="" src="${escHtml(p.image)}" style="width:36px; height:36px; object-fit:contain; flex:none;"><span style="flex:1;">${escHtml(p.name)}<br><small style="color:var(--muted);">${shekel(p.price)} · מק"ט ${p.id}${p.stock_quantity > 0 ? '' : ' · אזל'}</small></span>`;
+                        b.onclick = () => {
+                            if (!all.some(c => c.id === p.id)) {
+                                all.push({ id: p.id, name: p.name, price: p.price });
+                                const o = document.createElement('option'); o.value = `u:${p.id}`;
+                                o.textContent = `עדכון: ${p.name} (${shekel(p.price)}) · נבחר בחיפוש`;
+                                sel.insertBefore(o, sel.querySelector('option[value="create"]'));
+                            }
+                            sel.value = `u:${p.id}`; findBox.style.display = 'none'; refresh();
+                        };
+                        findRes.appendChild(b);
+                    });
+                } catch (e) { if (seq === findSeq) findRes.innerHTML = `<div style="color:#d9534f; font-size:0.85em; padding:6px;">${escHtml(e.message)}</div>`; }
+            };
+            findQ.addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(runFind, 300); });
+            findQ.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(findTimer); runFind(); } });
             refresh();
             return el;
         }
