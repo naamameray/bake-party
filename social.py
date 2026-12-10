@@ -110,10 +110,12 @@ POST_SCHEMA = {
         "headline": {"type": "string", "description": "big Hebrew title printed ON the image, 2-5 words, catchy"},
         "subline": {"type": "string", "description": "short Hebrew line under the title on the image (3-8 words), or empty"},
         "badge": {"type": "string", "description": "round sticker on the image, 1-2 short words (e.g. 'חדש!', 'לחנוכה'), or empty"},
+        "scene": {"type": "string", "description": "ENGLISH prompt for an AI image model that receives photos of the chosen products: a styled, inviting, high-end commercial photo scene that fits the idea (props, surface, light, occasion), keeping the products exactly as in the photos, no text"},
+        "motion": {"type": "string", "description": "ENGLISH prompt for an AI video model animating that scene for 8 seconds: camera move and gentle magical motion (e.g. slow push-in, sprinkles falling, candles flickering, steam), product unchanged, no text, no people"},
         "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
                   "description": "colours: blue = Hanukkah / winter, gold = birthdays & celebrations, green = Passover / Tu BiShvat / spring, purple = Purim, pink = everyday"},
     },
-    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "theme"],
+    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "motion", "theme"],
 }
 
 POST_SYSTEM = """You write one daily social media post (Instagram + Facebook) for a small family baking & party supply store in Israel.
@@ -158,7 +160,8 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
     out["caption"] = out["caption"].strip()
     out["design"] = {"headline": (out.get("headline") or "").strip()[:60], "subline": (out.get("subline") or "").strip()[:80],
                      "badge": (out.get("badge") or "").strip()[:20],
-                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink"}
+                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
+                     "scene": (out.get("scene") or "").strip()[:1500], "motion": (out.get("motion") or "").strip()[:1000]}
     return out
 
 
@@ -293,7 +296,7 @@ def _paste_rot(canvas, im, cx, cy, angle):
     canvas.alpha_composite(im, (int(cx - im.width / 2), int(cy - im.height / 2)))
 
 
-def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None):
+def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None, **_):
     """A designed 1080x1350 post: occasion colours with confetti, a big Hebrew headline, the products
     on white cards (or the owner's own photo), a sticker, and the store strip with the logo at the bottom."""
     import random
@@ -405,186 +408,245 @@ def compose_image(photo_paths, logo_path, headline="", subline="", badge="", the
     return buf.getvalue()
 
 
-# ---------------------------------------------------------------- video (Reels)
+# ---------------------------------------------------------------- Google AI (Gemini): scenes and video
 
-VW, VH, FPS, SECONDS = 1080, 1920, 30, 8
-
-
-def _ease_out_back(t):
-    c1 = 1.70158; c3 = c1 + 1
-    return 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2
+GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+_model_cache = {}
 
 
-def _clamp(v):
-    return 0.0 if v < 0 else 1.0 if v > 1 else v
+def gemini_key():
+    return (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
 
-def _text_layer(lines, font, fill, line_h, width, outline=None):
-    from PIL import Image, ImageDraw
-    im = Image.new("RGBA", (width, int(line_h * len(lines) + font.size * 0.4)), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im); y = 0
-    for ln in lines:
-        if outline:
-            _draw_rtl(d, (width // 2 + 4, y + 5), ln, font, outline)
-        _draw_rtl(d, (width // 2, y), ln, font, fill); y += line_h
-    return im
-
-
-def render_video(photo_paths, logo_path, out_path, headline="", subline="", badge="", theme="pink", seed=None, **_):
-    """An 8-second 1080x1920 H.264 clip for Reels: confetti falling, the headline drops in, the products
-    pop in one after another and float, the sticker bounces, and the store strip slides up."""
-    import math
-    import random
-    import subprocess
-    import imageio_ffmpeg
-    from PIL import Image, ImageDraw, ImageOps
-    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
-    rnd = random.Random(seed if seed is not None else headline)
-    grad = Image.linear_gradient("L").resize((VW, VH))
-    base = Image.composite(Image.new("RGB", (VW, VH), bottom), Image.new("RGB", (VW, VH), top), grad).convert("RGBA")
-    meas = ImageDraw.Draw(base)
-    # headline / subline layers (same fitting rules as the still image)
-    hl_layer = sub_layer = None
-    if headline:
-        lines, size = None, 104
-        for size in (124, 112, 100, 90):
-            if _text_w(meas, headline, _font(True, size)) <= VW - 120:
-                lines = [headline]; break
-        if not lines:
-            for size in (110, 96, 84, 72, 62):
-                lines = _wrap(meas, headline, _font(True, size), VW - 140, 2)
-                if lines:
-                    break
-            lines = lines or [headline]
-        hl_layer = _text_layer(lines, _font(True, size), dark + (255,), int(size * 1.12), VW, (255, 255, 255, 200))
-    if subline:
-        f = _font(False, 48)
-        sub_layer = _text_layer(_wrap(meas, subline, f, VW - 160, 2) or [subline], f, accent + (255,), 60, VW)
-    head_y = 250
-    sub_y = head_y + (hl_layer.height if hl_layer else 0) + 10
-    area_top = max(sub_y + (sub_layer.height if sub_layer else 0) + 40, 560)
-    area_bot = 1410
-    # product cards and where they land
-    photos = []
-    for p in photo_paths[:3]:
+def _gem(method, path, body=None, timeout=120, raw=False, url=None):
+    key = gemini_key()
+    if not key:
+        raise SocialError("עוד לא הוגדר מפתח של Google AI (GEMINI_API_KEY ב-Railway)")
+    req = urllib.request.Request(url or f"{GEMINI}/{path.lstrip('/')}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+            return data if raw else json.loads(data.decode() or "{}")
+    except urllib.error.HTTPError as e:
         try:
-            photos.append(ImageOps.exif_transpose(Image.open(p)).convert("RGBA"))
+            msg = json.loads(e.read().decode()).get("error", {}).get("message", "")
         except Exception:
-            continue
-    if not photos:
-        raise SocialError("לא נמצאה תמונה למוצרים שנבחרו")
-    ah, cx = area_bot - area_top, VW // 2
-    if len(photos) == 1:
-        sz = min(ah, 860); slots = [(cx, area_top + ah / 2, 0, sz)]
-    elif len(photos) == 2:
-        sz = min(int(ah * 0.6), 540)
-        slots = [(cx + 220, area_top + sz / 2, 4, sz), (cx - 220, area_bot - sz / 2, -5, sz)]
-    else:
-        big, small = min(int(ah * 0.6), 640), min(int(ah * 0.47), 470)
-        slots = [(cx, area_top + big / 2 - 10, 0, big), (cx - 265, area_bot - small / 2 + 20, -6, small), (cx + 265, area_bot - small / 2 + 20, 6, small)]
-    cards = []
-    for ph, (x, y, ang, sz) in zip(photos, slots):
-        c = _card(ph, int(sz), int(sz), fill=False)
-        cards.append((c.rotate(ang, resample=Image.BICUBIC, expand=True) if ang else c, x, y))
-    # sticker
-    sticker = None
-    if badge:
-        r = 120
-        sticker = Image.new("RGBA", (2 * r + 20, 2 * r + 20), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(sticker)
-        sd.ellipse((10, 10, 10 + 2 * r, 10 + 2 * r), fill=accent + (255,), outline=(255, 255, 255, 255), width=8)
-        f = _font(True, 48); bl = _wrap(sd, badge, f, 2 * r - 50, 2) or [badge]
-        if len(bl) == 2:
-            f = _font(True, 42); bl = _wrap(sd, badge, f, 2 * r - 40, 2) or bl
-        lh = int(f.size * 1.08); ty = 10 + r - lh * len(bl) / 2
-        for ln in bl:
-            _draw_rtl(sd, (10 + r, ty), ln, f, (255, 255, 255, 255)); ty += lh
-    # bottom strip with the logo, and a call to action pill
-    strip = Image.new("RGBA", (VW, 170), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(strip)
-    sd.rounded_rectangle((40, 20, VW - 40, 150), radius=65, fill=accent + (255,))
-    ls = 160
+            msg = ""
+        if e.code in (401, 403):
+            raise SocialError("מפתח ה-AI של גוגל לא תקין או שאין לו הרשאה (GEMINI_API_KEY)")
+        if e.code == 429:
+            raise SocialError("הגעתם למכסה של גוגל AI (או שצריך להפעיל חיוב בחשבון). נסו שוב מאוחר יותר.")
+        if e.code == 400 and ("billing" in msg.lower() or "paid" in msg.lower()):
+            raise SocialError("ליצירת סרטונים צריך להפעיל חיוב (Billing) בחשבון של Google AI Studio")
+        raise SocialError(f"שגיאה מגוגל AI ({e.code}): {msg[:200]}")
+    except urllib.error.URLError:
+        raise SocialError("אין חיבור לגוגל AI כרגע. נסו שוב.")
+
+
+def _version_key(name):
+    import re
+    nums = [int(x) for x in re.findall(r"\d+", name)]
+    return (0 if "preview" in name or "exp" in name else 1, nums)
+
+
+def pick_models():
+    """The newest image model and video model this key can use (names change over time, so they are
+    looked up rather than hard-coded). GEMINI_IMAGE_MODEL / VEO_MODEL override."""
+    if _model_cache.get("t", 0) > time.time() - 6 * 3600:
+        return _model_cache["image"], _model_cache["video"]
+    models, token = [], None
+    for _ in range(10):
+        r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
+        models += r.get("models") or []
+        token = r.get("nextPageToken")
+        if not token:
+            break
+    def names(pred):
+        return [m["name"].split("/", 1)[-1] for m in models if pred(m)]
+    img = names(lambda m: "image" in m["name"] and "gemini" in m["name"]
+                and "generateContent" in (m.get("supportedGenerationMethods") or []))
+    vid = names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or []))
+    vid_fast = [n for n in vid if "fast" in n] or vid     # "fast" = much cheaper, still high quality
+    image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
+    video = os.environ.get("VEO_MODEL") or (max(vid_fast, key=_version_key) if vid_fast else None)
+    _model_cache.update({"t": time.time(), "image": image, "video": video})
+    return image, video
+
+
+def _b64(data):
+    import base64
+    return base64.b64encode(data).decode()
+
+
+def _find(obj, keys):
+    """First value found under any of keys, anywhere in a nested JSON."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in keys and v:
+                return v
+        for v in obj.values():
+            r = _find(v, keys)
+            if r:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find(v, keys)
+            if r:
+                return r
+    return None
+
+
+def ai_scene(photo_paths, prompt, aspect="4:5"):
+    """A styled photo of OUR products in a scene (Gemini image model, the products given as reference).
+    Returns JPEG bytes."""
+    import base64
+    image_model, _ = pick_models()
+    if not image_model:
+        raise SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
+    parts = [{"text": prompt}]
+    for p in photo_paths[:3]:
+        with open(p, "rb") as f:
+            data = f.read()
+        mime = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+        parts.append({"inline_data": {"mime_type": mime, "data": _b64(data)}})
+    body = {"contents": [{"parts": parts}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": aspect}}}
+    r = _gem("POST", f"models/{image_model}:generateContent", body, timeout=180)
+    inline = None
+    for c in r.get("candidates") or []:
+        for part in (c.get("content") or {}).get("parts") or []:
+            inline = part.get("inlineData") or part.get("inline_data") or inline
+    if not inline or not inline.get("data"):
+        raise SocialError("גוגל AI לא החזיר תמונה (אולי חסם את הבקשה). נסו \"צור חדש\".")
+    from PIL import Image
+    im = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def ai_video(start_jpeg, prompt, max_wait=600):
+    """A short animated clip (Veo) that starts from our scene image. Returns MP4 bytes."""
+    import base64
+    _, video_model = pick_models()
+    if not video_model:
+        raise SocialError("לחשבון של גוגל AI אין מודל ליצירת סרטונים (Veo). צריך להפעיל חיוב בחשבון.")
+    body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
+            "parameters": {"aspectRatio": "9:16", "durationSeconds": 8,
+                           "negativePrompt": "text, letters, words, watermark, logo, distorted product, extra labels, people, faces, hands"}}
+    try:
+        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
+    except SocialError as e:
+        if "(400)" not in str(e):
+            raise
+        body["parameters"].pop("durationSeconds", None)        # some models take a fixed length
+        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
+    name = op.get("name")
+    if not name:
+        raise SocialError("גוגל AI לא התחיל ליצור את הסרטון")
+    t0 = time.time()
+    while not op.get("done"):
+        if time.time() - t0 > max_wait:
+            raise SocialError("יצירת הסרטון לוקחת יותר מדי זמן. נסו שוב.")
+        time.sleep(10)
+        op = _gem("GET", name)
+    if op.get("error"):
+        raise SocialError("גוגל AI לא הצליח ליצור את הסרטון: " + str(op["error"].get("message", ""))[:160])
+    b64 = _find(op.get("response") or {}, {"bytesBase64Encoded"})
+    if b64:
+        return base64.b64decode(b64)
+    uri = _find(op.get("response") or {}, {"uri", "videoUri"})
+    if not uri:
+        raise SocialError("הסרטון נחסם על ידי מסנני הבטיחות של גוגל. נסו \"צור חדש\".")
+    return _gem("GET", "", raw=True, url=uri, timeout=300)
+
+
+def brand_still(scene_jpeg, logo_path):
+    """The AI scene with our round logo in the corner (no other text: the words go in the caption)."""
+    from PIL import Image, ImageDraw, ImageOps
+    im = Image.open(io.BytesIO(scene_jpeg)).convert("RGB")
+    im = ImageOps.fit(im, (W, H), Image.LANCZOS)
+    try:
+        ls = 150
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
+        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
+        d = ImageDraw.Draw(im); lx, ly = W - ls - 40, H - ls - 40
+        d.ellipse((lx - 7, ly - 7, lx + ls + 7, ly + ls + 7), fill="white")
+        im.paste(logo, (lx, ly), mask)
+    except Exception:
+        pass
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=92, optimize=True)
+    return buf.getvalue()
+
+
+def _end_card(logo_path, theme, headline):
+    """The last 2.5 seconds of the video: logo, name, address, call to action."""
+    from PIL import Image, ImageDraw, ImageOps
+    top, bottom, accent, dark, _c = THEMES.get(theme) or THEMES["pink"]
+    VW, VH = 1080, 1920
+    grad = Image.linear_gradient("L").resize((VW, VH))
+    im = Image.composite(Image.new("RGB", (VW, VH), bottom), Image.new("RGB", (VW, VH), top), grad)
+    d = ImageDraw.Draw(im)
+    ls = 360
     try:
         logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
         mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
-        lx = VW - 40 - ls - 10
-        sd.ellipse((lx - 6, 85 - ls // 2 - 6, lx + ls + 6, 85 + ls // 2 + 6), fill=(255, 255, 255, 255))
-        strip.paste(logo, (lx, 85 - ls // 2), mask)
+        d.ellipse((VW // 2 - ls // 2 - 12, 520 - 12, VW // 2 + ls // 2 + 12, 520 + ls + 12), fill="white", outline=accent, width=8)
+        im.paste(logo, (VW // 2 - ls // 2, 520), mask)
     except Exception:
-        lx = VW - 60
-    tx = (40 + lx) // 2
-    sd.text((tx, 40), "Bake & Party", font=_font(True, 46), fill=(255, 255, 255, 255), anchor="ma")
-    _draw_rtl(sd, (tx, 94), "יוני נתניהו 25, גבעת שמואל", _font(False, 32), (255, 255, 255, 235))
-    cta_f = _font(True, 44)
-    cta_txt = "מזמינים באתר ואוספים מהחנות"
-    cw = _text_w(meas, cta_txt, cta_f) + 80
-    cta = Image.new("RGBA", (cw, 96), (0, 0, 0, 0))
-    cd = ImageDraw.Draw(cta)
-    cd.rounded_rectangle((0, 0, cw - 1, 95), radius=48, fill=(255, 255, 255, 240), outline=accent + (255,), width=4)
-    _draw_rtl(cd, (cw // 2, 22), cta_txt, cta_f, dark + (255,))
-    # confetti that falls and turns
-    parts = [(rnd.uniform(0, VW), rnd.uniform(-VH, VH), rnd.uniform(90, 260), rnd.choice(confetti) + (rnd.randint(140, 230),),
-              rnd.random() < 0.6, rnd.uniform(0, 6.28), rnd.uniform(-3, 3), rnd.randint(14, 30)) for _ in range(90)]
+        pass
+    d.text((VW // 2, 960), "Bake & Party", font=_font(True, 92), fill=dark, anchor="ma")
+    if headline:
+        _draw_rtl(d, (VW // 2, 1090), headline, _font(True, 56), accent)
+    _draw_rtl(d, (VW // 2, 1200), "יוני נתניהו 25, גבעת שמואל", _font(False, 46), dark)
+    d.rounded_rectangle((150, 1300, VW - 150, 1410), radius=55, fill=accent)
+    _draw_rtl(d, (VW // 2, 1325), "מזמינים באתר ואוספים מהחנות", _font(True, 46), (255, 255, 255))
+    buf = io.BytesIO(); im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def finish_video(clip_mp4, out_path, logo_path, theme="pink", headline=""):
+    """AI clip -> 1080x1920 with our logo in the corner, then a short branded end card (H.264 + AAC)."""
+    import subprocess
+    import tempfile
+    import imageio_ffmpeg
     ff = imageio_ffmpeg.get_ffmpeg_exe()
-    proc = subprocess.Popen([ff, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{VW}x{VH}",
-                             "-r", str(FPS), "-i", "-", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest",
-                             "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-profile:v", "high",
-                             "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_path],
-                            stdin=subprocess.PIPE)
-    try:
-        for i in range(FPS * SECONDS):
-            t = i / FPS
-            fr = base.copy(); d = ImageDraw.Draw(fr)
-            for x, y0, sp, col, is_line, a0, spin, L in parts:
-                y = (y0 + sp * t) % (VH + 100) - 50
-                if is_line:
-                    a = a0 + spin * t; dx, dy = math.cos(a) * L / 2, math.sin(a) * L / 2
-                    d.line((x - dx, y - dy, x + dx, y + dy), fill=col, width=8)
-                else:
-                    r = L // 3; d.ellipse((x - r, y - r, x + r, y + r), fill=col)
-            # strip slides up (0.2-0.8s)
-            k = _ease_out_back(_clamp((t - 0.2) / 0.6))
-            fr.alpha_composite(strip, (0, int(1560 + (1 - k) * 260)))
-            # headline drops in (0.3-1.0s), subline fades in (0.9-1.4s)
-            if hl_layer:
-                k = _clamp((t - 0.3) / 0.7)
-                if k > 0:
-                    lay = hl_layer if k >= 1 else Image.blend(Image.new("RGBA", hl_layer.size, (0, 0, 0, 0)), hl_layer, k)
-                    fr.alpha_composite(lay, (0, int(head_y - (1 - _ease_out_back(k)) * 120)))
-            if sub_layer:
-                k = _clamp((t - 0.9) / 0.5)
-                if k > 0:
-                    fr.alpha_composite(Image.blend(Image.new("RGBA", sub_layer.size, (0, 0, 0, 0)), sub_layer, k), (0, int(sub_y)))
-            # cards pop in one after another (from 1.2s), then float gently
-            for n, (c, x, y) in enumerate(cards):
-                k = _clamp((t - 1.2 - n * 0.45) / 0.55)
-                if k <= 0:
-                    continue
-                sc = max(0.05, _ease_out_back(k))
-                bob = math.sin((t - n) * 2.2) * 8 if k >= 1 else 0
-                ci = c if abs(sc - 1) < 0.01 else c.resize((max(1, int(c.width * sc)), max(1, int(c.height * sc))), Image.BILINEAR)
-                fr.alpha_composite(ci, (int(x - ci.width / 2), int(y + bob - ci.height / 2)))
-            # sticker bounces in (from 2.8s) and wiggles
-            if sticker is not None:
-                k = _clamp((t - 2.8) / 0.5)
-                if k > 0:
-                    sc = max(0.05, _ease_out_back(k))
-                    ang = 12 + math.sin(t * 3) * 6
-                    si = sticker.resize((max(1, int(sticker.width * sc)), max(1, int(sticker.height * sc))), Image.BILINEAR).rotate(ang, resample=Image.BICUBIC, expand=True)
-                    fr.alpha_composite(si, (int(170 - si.width / 2), int(area_top + 60 - si.height / 2)))
-            # call to action (from 4.2s), with a soft pulse
-            k = _clamp((t - 4.2) / 0.5)
-            if k > 0:
-                sc = _ease_out_back(k) * (1 + 0.03 * math.sin(t * 5))
-                ci = cta.resize((max(1, int(cta.width * sc)), max(1, int(cta.height * sc))), Image.BILINEAR)
-                fr.alpha_composite(ci, (int(VW / 2 - ci.width / 2), int(1470 - ci.height / 2)))
-            proc.stdin.write(fr.convert("RGB").tobytes())
-        proc.stdin.close()
-        if proc.wait(timeout=180) != 0:
-            raise SocialError("יצירת הסרטון נכשלה")
-    finally:
-        if proc.poll() is None:
-            proc.kill()
+    with tempfile.TemporaryDirectory() as td:
+        clip, card, logo = os.path.join(td, "clip.mp4"), os.path.join(td, "card.png"), os.path.join(td, "logo.png")
+        with open(clip, "wb") as f:
+            f.write(clip_mp4)
+        with open(card, "wb") as f:
+            f.write(_end_card(logo_path, theme, headline))
+        from PIL import Image, ImageDraw, ImageOps
+        ls = 170
+        lg = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls)).convert("RGBA")
+        m = Image.new("L", (ls, ls), 0); ImageDraw.Draw(m).ellipse((0, 0, ls, ls), fill=255); lg.putalpha(m)
+        ring = Image.new("RGBA", (ls + 14, ls + 14), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((0, 0, ls + 13, ls + 13), fill=(255, 255, 255, 255)); ring.alpha_composite(lg, (7, 7))
+        ring.save(logo)
+        probe = subprocess.run([ff, "-i", clip], capture_output=True, text=True).stderr
+        has_audio = "Audio:" in probe
+        import re
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe)
+        dur = (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])) if m else 8.0
+        inputs = ["-i", clip, "-i", logo, "-loop", "1", "-t", "2.5", "-i", card]
+        if not has_audio:
+            inputs += ["-f", "lavfi", "-t", "30", "-i", "anullsrc=r=44100:cl=stereo"]
+        a_main = "[0:a]" if has_audio else "[3:a]"
+        fc = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
+              "[v0][1:v]overlay=W-w-40:H-h-300[v1];"
+              "[2:v]scale=1080:1920,setsar=1,fps=30,format=yuv420p,fade=t=in:st=0:d=0.4[v2];"
+              f"{a_main}aresample=44100,aformat=channel_layouts=stereo,apad,atrim=0:{dur:.3f}[a0];"
+              "anullsrc=r=44100:cl=stereo,atrim=0:2.5[a1];"
+              "[v1][a0][v2][a1]concat=n=2:v=1:a=1[v][a]")
+        cmd = [ff, "-y", "-loglevel", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-profile:v", "high",
+               "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", out_path]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            print(f"[SOCIAL] ffmpeg: {r.stderr[-600:]}")
+            raise SocialError("עיבוד הסרטון נכשל")
     return out_path
 
 

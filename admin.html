@@ -2299,6 +2299,7 @@
             document.getElementById('soc-profile').value = st.profile;
             const warn = [];
             if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
+            if (!socData.gemini_key) warn.push('🎨 לתמונות AI ולסרטונים מונפשים חסר GEMINI_API_KEY ב-Railway (בינתיים התמונה מעוצבת אצלנו, בלי סרטונים)');
             if (!socData.meta_token) warn.push('⚠️ עוד לא הוגדר META_SYSTEM_USER_TOKEN ב-Railway (אפשר ליצור טיוטות, אבל לא לפרסם)');
             if (socData.upcoming.length) warn.push('🗓️ בקרוב: ' + socData.upcoming.map(([n, d]) => `${n} (${d ? 'בעוד ' + d + ' ימים' : 'היום'})`).join(', '));
             document.getElementById('soc-status').innerHTML = warn.map(escHtml).join('<br>');
@@ -2328,11 +2329,16 @@
                     <div style="width:min(320px,100%);">
                     ${p.media === 'video' && p.video_url
                         ? `<video src="${escHtml(p.video_url)}" poster="${escHtml(p.image_url)}" controls autoplay muted loop playsinline style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; background:#000;"></video>`
-                        : `<img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">`}
+                        : `<div style="position:relative;"><img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                           ${p.media === 'video' && p.video_status === 'rendering' ? `<div class="soc-rendering" style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">לוקח 2–5 דקות. אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>` : ''}</div>`}
+                    ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
+                    ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">🎬 ${p.video_url ? 'סרטון אחר' : 'לנסות שוב'}</button>` : ''}
                     ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
+                    ${editable && (p.media !== 'video' || !p.video_url) && socData.gemini_key ? `<div style="color:var(--muted); font-size:0.78em; margin-top:4px;">כל סרטון נוצר בגוגל AI ועולה כמה שקלים, בערך 3–5 ₪ (עד ${socData.video_cap} ביום).</div>` : ''}
                     </div>
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
+                        ${p.media === 'video' && p.video_status === 'rendering' && editable ? `<div style="color:var(--muted); font-size:0.85em;">אפשר לערוך את הטקסט בינתיים. "אשר ופרסם" יעבוד כשהסרטון מוכן.</div>` : ''}
                         ${p.error ? `<div style="color:#c62828; font-size:0.9em; margin:4px 0;">${escHtml(p.error)}</div>` : ''}
                         ${p.fb_link || p.ig_link ? `<div style="font-size:0.9em;">${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">✓ בפייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">✓ באינסטגרם</a>` : ''}</div>` : ''}
                         <label style="font-size:0.85em; margin-top:6px;">טקסט הפוסט (אפשר לערוך)</label>
@@ -2376,11 +2382,23 @@
             const mediaBtn = box.querySelector('#soc-media');
             if (mediaBtn) mediaBtn.onclick = async () => {
                 const to = p.media === 'video' ? 'image' : 'video';
-                busy(true, to === 'video' ? '🎬 מכין סרטון... (עד דקה)' : '');
+                busy(true, '');
                 try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/media`, 'POST', { media: to }); msg.textContent = ''; }
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
+            const vRetry = box.querySelector('#soc-video-retry');
+            if (vRetry) vRetry.onclick = async () => {
+                if (!confirm('ליצור סרטון חדש? (עולה כסף בגוגל)')) return;
+                busy(true);
+                try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/video/retry`); msg.textContent = ''; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            if (p.media === 'video' && p.video_status === 'rendering') {
+                clearTimeout(window._socPoll);
+                window._socPoll = setTimeout(() => { if (document.getElementById('tab-page-social').classList.contains('active')) loadSocialTab(); }, 15000);
+            }
             const skip = box.querySelector('#soc-skip');
             if (skip) skip.onclick = async () => {
                 busy(true);
