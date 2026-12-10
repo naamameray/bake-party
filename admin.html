@@ -626,7 +626,7 @@
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">סגנון הסרטונים
                         <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option></select></label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">איכות
-                        <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">חסכוני (בערך 1.5 ₪ לסרטון)</option><option value="fast">פרימיום (בערך 3 ₪ לסרטון)</option></select></label>
+                        <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">רגיל 720p (בערך 2 ₪ לסרטון)</option><option value="fast">איכות גבוהה 1080p (בערך 3 ₪ לסרטון)</option></select></label>
                     <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
                     <p style="color:var(--muted); font-size:0.85em; margin-top:0;">מה ה-AI יודע על החנות כשהוא כותב. נבנה מהמידע באתר; אפשר לערוך ולהוסיף (למשל מילים שאסור, איך לפנות ללקוחות).</p>
                     <textarea id="soc-profile" rows="12" style="width:100%;"></textarea>
@@ -2331,7 +2331,7 @@
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
-            const vidCost = socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈1.5 ₪';
+            const vidCost = socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈2 ₪';
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
                     <div style="width:min(320px,100%);">
                     ${p.media === 'video' && p.video_url
