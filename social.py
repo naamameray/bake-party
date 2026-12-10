@@ -111,12 +111,13 @@ POST_SCHEMA = {
         "subline": {"type": "string", "description": "short Hebrew line under the title on the image (3-8 words), or empty"},
         "badge": {"type": "string", "description": "round sticker on the image, 1-2 short words (e.g. 'חדש!', 'לחנוכה'), or empty"},
         "scene": {"type": "string", "description": "ENGLISH prompt for an AI image model that receives photos of the chosen products: a styled, inviting, high-end commercial photo scene that fits the idea (props, surface, light, occasion), keeping the products exactly as in the photos, no text"},
+        "story_he": {"type": "string", "description": "In simple Hebrew, 1-2 short sentences for the owner: what happens in the video (so she can approve the idea before it is made)"},
         "video_scene": {"type": "string", "description": "ENGLISH prompt for the FIRST FRAME of the video (vertical 9:16), made by an image model that receives the product photos. Follow the video style given in the user message."},
         "motion": {"type": "string", "description": "ENGLISH prompt for an AI video model (with sound) that animates that first frame for 8 seconds. Follow the video style given in the user message. No spoken words, no on-screen text."},
         "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
                   "description": "colours: blue = Hanukkah / winter, gold = birthdays & celebrations, green = Passover / Tu BiShvat / spring, purple = Purim, pink = everyday"},
     },
-    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "video_scene", "motion", "theme"],
+    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "story_he", "video_scene", "motion", "theme"],
 }
 
 POST_SYSTEM = """You write one daily social media post (Instagram + Facebook) for a small family baking & party supply store in Israel.
@@ -181,7 +182,8 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
                      "badge": (out.get("badge") or "").strip()[:20],
                      "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
                      "scene": (out.get("scene") or "").strip()[:1500], "motion": (out.get("motion") or "").strip()[:1500],
-                     "video_scene": (out.get("video_scene") or "").strip()[:1500], "video_style": video_style}
+                     "video_scene": (out.get("video_scene") or "").strip()[:1500], "video_style": video_style,
+                     "story_he": (out.get("story_he") or "").strip()[:300]}
     return out
 
 

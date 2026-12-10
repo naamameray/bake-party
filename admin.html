@@ -2331,16 +2331,22 @@
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
+            const vidCost = socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈1.5 ₪';
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
                     <div style="width:min(320px,100%);">
                     ${p.media === 'video' && p.video_url
-                        ? `<video src="${escHtml(p.video_url)}" poster="${escHtml(p.image_url)}" controls autoplay muted loop playsinline style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; background:#000;"></video>`
-                        : `<div style="position:relative;"><img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
-                           ${p.media === 'video' && p.video_status === 'rendering' ? `<div class="soc-rendering" style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">לוקח 2–5 דקות. אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>` : ''}</div>`}
+                        ? `<video src="${escHtml(p.video_url)}" poster="${escHtml(p.frame_url || p.image_url)}" controls autoplay muted loop playsinline style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; background:#000;"></video>`
+                        : p.media === 'video' && p.frame_url
+                        ? `<div style="position:relative;"><img src="${escHtml(p.frame_url)}" alt="תחילת הסרטון" style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                           ${p.video_status === 'rendering'
+                             ? `<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">לוקח 2–5 דקות. אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>`
+                             : `<span style="position:absolute; top:10px; right:10px; background:rgba(0,0,0,.6); color:#fff; border-radius:20px; padding:3px 10px; font-size:0.8em;">תצוגה מקדימה · עוד לא סרטון</span>`}</div>`
+                        : `<img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">`}
+                    ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון:</b> ${escHtml(p.story)}</div>` : ''}
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
-                    ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">🎬 ${p.video_url ? 'סרטון אחר' : 'לנסות שוב'}</button>` : ''}
+                    ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
+                    ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
                     ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
-                    ${editable && (p.media !== 'video' || !p.video_url) && socData.gemini_key ? `<div style="color:var(--muted); font-size:0.78em; margin-top:4px;">כל סרטון נוצר בגוגל AI ועולה ${socData.settings.video_tier === 'fast' ? 'בערך 3 ₪' : 'בערך 1.5 ₪'} (עד ${socData.video_cap} ביום).</div>` : ''}
                     </div>
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
@@ -2395,7 +2401,7 @@
             };
             const vRetry = box.querySelector('#soc-video-retry');
             if (vRetry) vRetry.onclick = async () => {
-                if (!confirm('ליצור סרטון חדש? (עולה כסף בגוגל)')) return;
+                if (!confirm(`ליצור את הסרטון? עולה ${vidCost} בגוגל`)) return;
                 busy(true);
                 try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/video/retry`); msg.textContent = ''; }
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
