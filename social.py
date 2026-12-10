@@ -107,8 +107,13 @@ POST_SCHEMA = {
                         "description": "1-3 ids from the candidate list that appear in the picture"},
         "caption": {"type": "string", "description": "Hebrew post text, without hashtags"},
         "hashtags": {"type": "array", "items": {"type": "string"}, "description": "8-15 hashtags, each starting with #"},
+        "headline": {"type": "string", "description": "big Hebrew title printed ON the image, 2-5 words, catchy"},
+        "subline": {"type": "string", "description": "short Hebrew line under the title on the image (3-8 words), or empty"},
+        "badge": {"type": "string", "description": "round sticker on the image, 1-2 short words (e.g. 'חדש!', 'לחנוכה'), or empty"},
+        "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
+                  "description": "colours: blue = Hanukkah / winter, gold = birthdays & celebrations, green = Passover / Tu BiShvat / spring, purple = Purim, pink = everyday"},
     },
-    "required": ["topic", "product_ids", "caption", "hashtags"],
+    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "theme"],
 }
 
 POST_SYSTEM = """You write one daily social media post (Instagram + Facebook) for a small family baking & party supply store in Israel.
@@ -116,7 +121,9 @@ Write in natural, warm, everyday Hebrew, like the owner talking to her customers
 Rules:
 - Use only the facts in the business profile and the candidate products. Never invent prices, discounts, sales, stock or opening hours.
 - Mention a price only if the owner's settings allow it, and then only the exact price given.
-- 3-7 short lines, emojis in moderation, an easy call to action (come to the store / order on the site for pickup).
+- Short and inviting: 2-5 short lines (max ~350 characters), emojis in moderation, one easy call to action (come to the store / order on the site for pickup).
+- The image gets a big headline, an optional short subline and an optional sticker: short, warm, eye-catching Hebrew. No prices on the image.
+- Choose products that look good together and fit the idea (they are shown big in the picture).
 - Pick an idea that is DIFFERENT from the recent posts listed (different products, categories and angles).
 - Seasonal hooks (upcoming holidays) are welcome when relevant.
 - Hashtags: mix Hebrew and a few English, relevant to the products, plus #bakeparty.
@@ -149,60 +156,252 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
             tags.append(t)
     out["hashtags"] = tags[:20]
     out["caption"] = out["caption"].strip()
+    out["design"] = {"headline": (out.get("headline") or "").strip()[:60], "subline": (out.get("subline") or "").strip()[:80],
+                     "badge": (out.get("badge") or "").strip()[:20],
+                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink"}
     return out
 
 
 # ---------------------------------------------------------------- image
 
-BRAND = (224, 82, 118)        # site pink
-BRAND_LIGHT = (253, 232, 238)
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+W, H = 1080, 1350          # 4:5, the tallest a feed post can be (Instagram and Facebook)
+
+THEMES = {   # background top, background bottom, accent, dark text, confetti colours
+    "pink":   ((255, 226, 236), (255, 244, 232), (224, 82, 118), (74, 38, 52), [(224, 82, 118), (255, 183, 77), (129, 212, 250), (255, 255, 255)]),
+    "blue":   ((224, 236, 255), (255, 247, 226), (41, 84, 178), (28, 40, 82), [(41, 84, 178), (230, 172, 40), (255, 255, 255), (129, 190, 255)]),
+    "gold":   ((255, 242, 212), (255, 228, 236), (196, 132, 0), (84, 52, 20), [(214, 154, 20), (224, 82, 118), (255, 255, 255), (255, 214, 120)]),
+    "green":  ((228, 246, 234), (255, 248, 230), (46, 139, 87), (28, 68, 46), [(46, 139, 87), (255, 183, 77), (224, 82, 118), (255, 255, 255)]),
+    "purple": ((240, 228, 255), (255, 232, 243), (138, 63, 209), (60, 30, 90), [(138, 63, 209), (255, 183, 77), (224, 82, 118), (255, 255, 255)]),
+}
 
 
-def compose_image(photo_paths, logo_path, size=1080):
-    """A square post image: product photo(s) on white in a rounded card, pink frame, logo in the corner."""
+def _font(bold, size):
+    from PIL import ImageFont
+    return ImageFont.truetype(os.path.join(FONT_DIR, "Rubik-ExtraBold.ttf" if bold else "Rubik-Regular.ttf"), size)
+
+
+def _has_raqm():
+    from PIL import features
+    try:
+        return features.check("raqm")
+    except Exception:
+        return False
+
+
+def _visual(text):
+    """Right-to-left text for Pillow without libraqm: reverse it, keeping numbers / English as they are."""
+    import re
+    toks = re.findall(r"[A-Za-z0-9₪][A-Za-z0-9&.,:%/'₪-]*[A-Za-z0-9%₪]|[A-Za-z0-9₪]|.", text)
+    mirror = {"(": ")", ")": "(", "[": "]", "]": "["}
+    return "".join(mirror.get(t, t) for t in reversed(toks))
+
+
+def _draw_rtl(d, xy, text, font, fill, anchor="ma"):
+    if _has_raqm():
+        d.text(xy, text, font=font, fill=fill, anchor=anchor, direction="rtl")
+    else:
+        d.text(xy, _visual(text), font=font, fill=fill, anchor=anchor)
+
+
+def _text_w(d, text, font):
+    kw = {"direction": "rtl"} if _has_raqm() else {}
+    b = d.textbbox((0, 0), text if kw else _visual(text), font=font, **kw)
+    return b[2] - b[0]
+
+
+def _wrap(d, text, font, max_w, max_lines):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if _text_w(d, t, font) <= max_w or not cur:
+            cur = t
+        else:
+            lines.append(cur); cur = w
+    if cur:
+        lines.append(cur)
+    return lines if len(lines) <= max_lines else None
+
+
+def _trim_white(im, pad=True):
+    """Crops the white margin around a product photographed on white."""
+    from PIL import ImageChops, Image
+    rgb = im.convert("RGB")
+    bg = Image.new("RGB", rgb.size, (255, 255, 255))
+    diff = ImageChops.difference(rgb, bg).convert("L").point(lambda v: 255 if v > 18 else 0)
+    if im.mode == "RGBA" and im.split()[3].getextrema()[0] < 250:      # really transparent around the product
+        diff = ImageChops.lighter(diff, im.split()[3].point(lambda v: 255 if v > 20 else 0))
+    box = diff.getbbox()
+    if not box:
+        return im
+    pad = int(max(box[2] - box[0], box[3] - box[1]) * 0.04) if pad else 0
+    box = (max(0, box[0] - pad), max(0, box[1] - pad), min(im.width, box[2] + pad), min(im.height, box[3] + pad))
+    return im.crop(box)
+
+
+def _white_border(im):
+    """True when the photo's edges are (almost) white: a product photographed / cut out on white."""
+    rgb = im.convert("RGB"); rgb.thumbnail((200, 200))
+    w, h = rgb.size; px = rgb.load()
+    edge = [px[x, y] for x in range(w) for y in (0, h - 1)] + [px[x, y] for y in range(h) for x in (0, w - 1)]
+    if im.mode == "RGBA" and im.split()[3].getextrema()[0] < 250:
+        a = im.split()[3]; a.thumbnail((200, 200)); ap = a.load()
+        edge = [c for c, (x, y) in zip(edge, [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]) if ap[x, y] > 20]
+        if not edge:
+            return True
+    white = sum(1 for r, g, b in edge if r > 235 and g > 235 and b > 235)
+    return white / len(edge) > 0.85
+
+
+def _card(photo, w, h, radius=44, fill=True):
+    """A white rounded card with the product (or a photo filling it) and a soft shadow. Returns RGBA."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    sh = 28
+    out = Image.new("RGBA", (w + sh * 2, h + sh * 2), (0, 0, 0, 0))
+    shadow = Image.new("L", out.size, 0)
+    ImageDraw.Draw(shadow).rounded_rectangle((sh, sh + 10, sh + w, sh + h + 10), radius, fill=90)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(16))
+    out.paste((60, 30, 40, 255), (0, 0), shadow)
+    card = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    if not fill:
+        tight = _trim_white(photo, pad=False)
+        if not _white_border(tight):
+            photo, fill = tight, True     # a photo with a real background (after cutting white margins) fills the card
+        else:
+            photo = _trim_white(photo)
+    if fill:                      # the owner's own photo: fill the card
+        ph = ImageOps.fit(photo.convert("RGB"), (w, h), Image.LANCZOS)
+        card.paste(ph, (0, 0))
+    else:                         # a product on white: as big as fits, centred
+        ph = photo
+        m = int(min(w, h) * 0.08)
+        ph.thumbnail((w - 2 * m, h - 2 * m), Image.LANCZOS)
+        if ph.width < (w - 2 * m) * 0.8 and ph.height < (h - 2 * m) * 0.8:
+            s = min((w - 2 * m) / ph.width, (h - 2 * m) / ph.height)
+            ph = ph.resize((int(ph.width * s), int(ph.height * s)), Image.LANCZOS)
+        card.paste(ph, ((w - ph.width) // 2, (h - ph.height) // 2), ph if ph.mode == "RGBA" else None)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius, fill=255)
+    out.paste(card, (sh, sh), mask)
+    return out
+
+
+def _paste_rot(canvas, im, cx, cy, angle):
+    from PIL import Image
+    if angle:
+        im = im.rotate(angle, resample=Image.BICUBIC, expand=True)
+    canvas.alpha_composite(im, (int(cx - im.width / 2), int(cy - im.height / 2)))
+
+
+def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None):
+    """A designed 1080x1350 post: occasion colours with confetti, a big Hebrew headline, the products
+    on white cards (or the owner's own photo), a sticker, and the store strip with the logo at the bottom."""
+    import random
     from PIL import Image, ImageDraw, ImageOps
-    canvas = Image.new("RGB", (size, size), BRAND_LIGHT)
+    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
+    rnd = random.Random(seed if seed is not None else headline)
+    # background: vertical gradient + confetti
+    canvas = Image.new("RGBA", (W, H))
+    grad = Image.linear_gradient("L").resize((W, H))
+    canvas.paste(Image.composite(Image.new("RGB", (W, H), bottom), Image.new("RGB", (W, H), top), grad).convert("RGBA"))
     d = ImageDraw.Draw(canvas)
-    # soft diagonal bands for a branded look
-    for i in range(-size, size * 2, 140):
-        d.polygon([(i, 0), (i + 60, 0), (i + 60 - size, size), (i - size, size)], fill=(250, 220, 229))
-    m = 60
-    card = (m, m, size - m, size - m)
-    d.rounded_rectangle(card, radius=48, fill="white", outline=BRAND, width=10)
-    inner = (card[0] + 40, card[1] + 40, card[2] - 40, card[3] - 40)
-    iw, ih = inner[2] - inner[0], inner[3] - inner[1]
+    for _ in range(70):
+        x, y = rnd.randint(0, W), rnd.randint(0, H)
+        c = rnd.choice(confetti) + (rnd.randint(110, 220),)
+        if rnd.random() < 0.55:          # sprinkle
+            L, ang = rnd.randint(14, 30), rnd.random() * 3.14
+            import math
+            dx, dy = math.cos(ang) * L / 2, math.sin(ang) * L / 2
+            d.line((x - dx, y - dy, x + dx, y + dy), fill=c, width=8)
+        else:
+            r = rnd.randint(4, 10); d.ellipse((x - r, y - r, x + r, y + r), fill=c)
+    # headline + subline
+    y = 70
+    if headline:
+        lines = None
+        for size in (104, 94, 84):                     # one line if it fits big enough
+            if _text_w(d, headline, _font(True, size)) <= W - 140:
+                lines = [headline]; break
+        if not lines:                                  # else two balanced lines
+            words = headline.split()
+            for size in (104, 92, 80, 70, 60):
+                f = _font(True, size); best = None
+                for i in range(1, len(words)):
+                    a, b = " ".join(words[:i]), " ".join(words[i:])
+                    wmax = max(_text_w(d, a, f), _text_w(d, b, f))
+                    if wmax <= W - 140 and (not best or wmax < best[0]):
+                        best = (wmax, [a, b])
+                if best:
+                    lines = best[1]; break
+        if not lines:
+            size = 60; lines = _wrap(d, headline, _font(True, size), W - 140, 3) or [headline]
+        f = _font(True, size)
+        for ln in lines:
+            _draw_rtl(d, (W // 2 + 4, y + 5), ln, f, (255, 255, 255, 200))      # soft white outline
+            _draw_rtl(d, (W // 2, y), ln, f, dark + (255,))
+            y += int(size * 1.12)
+    if subline:
+        f = _font(False, 44)
+        lines = _wrap(d, subline, f, W - 160, 2) or [subline]
+        y += 6
+        for ln in lines:
+            _draw_rtl(d, (W // 2, y), ln, f, accent + (255,)); y += 56
+    # products
     photos = []
     for p in photo_paths[:3]:
         try:
-            im = Image.open(p); im = ImageOps.exif_transpose(im).convert("RGBA")
-            photos.append(im)
+            photos.append(ImageOps.exif_transpose(Image.open(p)).convert("RGBA"))
         except Exception:
             continue
     if not photos:
         raise SocialError("לא נמצאה תמונה למוצרים שנבחרו")
-    if len(photos) == 1:
-        slots = [(inner[0], inner[1], iw, ih)]
+    area_top, area_bot = max(y + 30, 330), 1150
+    ah = area_bot - area_top
+    cx = W // 2
+    if own_photo or len(photos) == 1:
+        s = min(ah, 820)
+        _paste_rot(canvas, _card(photos[0], s, s, fill=own_photo), cx, area_top + ah / 2, 0)
     elif len(photos) == 2:
-        slots = [(inner[0], inner[1], iw // 2 - 10, ih), (inner[0] + iw // 2 + 10, inner[1], iw // 2 - 10, ih)]
+        s = min(int(ah * 0.86), 470)
+        _paste_rot(canvas, _card(photos[1], s, s, fill=False), cx - 245, area_top + ah / 2 + 30, -5)
+        _paste_rot(canvas, _card(photos[0], s, s, fill=False), cx + 245, area_top + ah / 2 - 30, 4)
     else:
-        slots = [(inner[0], inner[1], iw, ih // 2 - 10),
-                 (inner[0], inner[1] + ih // 2 + 10, iw // 2 - 10, ih // 2 - 10),
-                 (inner[0] + iw // 2 + 10, inner[1] + ih // 2 + 10, iw // 2 - 10, ih // 2 - 10)]
-    for im, (x, y, w, h) in zip(photos, slots):
-        im.thumbnail((w, h), Image.LANCZOS)
-        canvas.paste(im, (x + (w - im.width) // 2, y + (h - im.height) // 2), im)
+        big, small = min(int(ah * 0.62), 520), min(int(ah * 0.46), 380)
+        _paste_rot(canvas, _card(photos[1], small, small, fill=False), cx - 300, area_bot - small / 2 - 10, -6)
+        _paste_rot(canvas, _card(photos[2], small, small, fill=False), cx + 300, area_bot - small / 2 - 10, 6)
+        _paste_rot(canvas, _card(photos[0], big, big, fill=False), cx, area_top + big / 2 + 10, 0)
+    d = ImageDraw.Draw(canvas)
+    # sticker
+    if badge:
+        r = 112; bx, by = 150, area_top + 40
+        stick = Image.new("RGBA", (2 * r + 20, 2 * r + 20), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(stick)
+        sd.ellipse((10, 10, 10 + 2 * r, 10 + 2 * r), fill=accent + (255,), outline=(255, 255, 255, 255), width=8)
+        f = _font(True, 46)
+        blines = _wrap(sd, badge, f, 2 * r - 50, 2) or [badge]
+        if len(blines) == 2:
+            f = _font(True, 40); blines = _wrap(sd, badge, f, 2 * r - 40, 2) or blines
+        lh = int(f.size * 1.08); ty = 10 + r - lh * len(blines) / 2
+        for ln in blines:
+            _draw_rtl(sd, (10 + r, ty), ln, f, (255, 255, 255, 255)); ty += lh
+        _paste_rot(canvas, stick, bx, by + r, 12)
+        d = ImageDraw.Draw(canvas)
+    # bottom strip
+    d.rounded_rectangle((40, 1190, W - 40, 1310), radius=60, fill=accent + (255,))
     try:
-        logo = Image.open(logo_path).convert("RGB")
-        ls = 170
-        logo = ImageOps.fit(logo, (ls, ls))
+        ls = 150
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
         mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
-        lx, ly = size - m - ls + 30, size - m - ls + 30
-        d.ellipse((lx - 8, ly - 8, lx + ls + 8, ly + ls + 8), fill="white", outline=BRAND, width=6)
+        lx, ly = W - 40 - ls - 10, 1250 - ls // 2
+        d.ellipse((lx - 8, ly - 8, lx + ls + 8, ly + ls + 8), fill=(255, 255, 255, 255))
         canvas.paste(logo, (lx, ly), mask)
     except Exception:
-        pass
+        lx = W - 60
+    tx = (40 + lx) // 2
+    d.text((tx, 1215), "Bake & Party", font=_font(True, 44), fill=(255, 255, 255, 255), anchor="ma")
+    _draw_rtl(d, (tx, 1266), "יוני נתניהו 25, גבעת שמואל · הזמנה באתר לאיסוף", _font(False, 30), (255, 255, 255, 235))
     buf = io.BytesIO()
-    canvas.save(buf, "JPEG", quality=90, optimize=True)
+    canvas.convert("RGB").save(buf, "JPEG", quality=90, optimize=True)
     return buf.getvalue()
 
 
