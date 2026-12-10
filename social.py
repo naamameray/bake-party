@@ -405,6 +405,189 @@ def compose_image(photo_paths, logo_path, headline="", subline="", badge="", the
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------- video (Reels)
+
+VW, VH, FPS, SECONDS = 1080, 1920, 30, 8
+
+
+def _ease_out_back(t):
+    c1 = 1.70158; c3 = c1 + 1
+    return 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2
+
+
+def _clamp(v):
+    return 0.0 if v < 0 else 1.0 if v > 1 else v
+
+
+def _text_layer(lines, font, fill, line_h, width, outline=None):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGBA", (width, int(line_h * len(lines) + font.size * 0.4)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im); y = 0
+    for ln in lines:
+        if outline:
+            _draw_rtl(d, (width // 2 + 4, y + 5), ln, font, outline)
+        _draw_rtl(d, (width // 2, y), ln, font, fill); y += line_h
+    return im
+
+
+def render_video(photo_paths, logo_path, out_path, headline="", subline="", badge="", theme="pink", seed=None, **_):
+    """An 8-second 1080x1920 H.264 clip for Reels: confetti falling, the headline drops in, the products
+    pop in one after another and float, the sticker bounces, and the store strip slides up."""
+    import math
+    import random
+    import subprocess
+    import imageio_ffmpeg
+    from PIL import Image, ImageDraw, ImageOps
+    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
+    rnd = random.Random(seed if seed is not None else headline)
+    grad = Image.linear_gradient("L").resize((VW, VH))
+    base = Image.composite(Image.new("RGB", (VW, VH), bottom), Image.new("RGB", (VW, VH), top), grad).convert("RGBA")
+    meas = ImageDraw.Draw(base)
+    # headline / subline layers (same fitting rules as the still image)
+    hl_layer = sub_layer = None
+    if headline:
+        lines, size = None, 104
+        for size in (124, 112, 100, 90):
+            if _text_w(meas, headline, _font(True, size)) <= VW - 120:
+                lines = [headline]; break
+        if not lines:
+            for size in (110, 96, 84, 72, 62):
+                lines = _wrap(meas, headline, _font(True, size), VW - 140, 2)
+                if lines:
+                    break
+            lines = lines or [headline]
+        hl_layer = _text_layer(lines, _font(True, size), dark + (255,), int(size * 1.12), VW, (255, 255, 255, 200))
+    if subline:
+        f = _font(False, 48)
+        sub_layer = _text_layer(_wrap(meas, subline, f, VW - 160, 2) or [subline], f, accent + (255,), 60, VW)
+    head_y = 250
+    sub_y = head_y + (hl_layer.height if hl_layer else 0) + 10
+    area_top = max(sub_y + (sub_layer.height if sub_layer else 0) + 40, 560)
+    area_bot = 1410
+    # product cards and where they land
+    photos = []
+    for p in photo_paths[:3]:
+        try:
+            photos.append(ImageOps.exif_transpose(Image.open(p)).convert("RGBA"))
+        except Exception:
+            continue
+    if not photos:
+        raise SocialError("לא נמצאה תמונה למוצרים שנבחרו")
+    ah, cx = area_bot - area_top, VW // 2
+    if len(photos) == 1:
+        sz = min(ah, 860); slots = [(cx, area_top + ah / 2, 0, sz)]
+    elif len(photos) == 2:
+        sz = min(int(ah * 0.6), 540)
+        slots = [(cx + 220, area_top + sz / 2, 4, sz), (cx - 220, area_bot - sz / 2, -5, sz)]
+    else:
+        big, small = min(int(ah * 0.6), 640), min(int(ah * 0.47), 470)
+        slots = [(cx, area_top + big / 2 - 10, 0, big), (cx - 265, area_bot - small / 2 + 20, -6, small), (cx + 265, area_bot - small / 2 + 20, 6, small)]
+    cards = []
+    for ph, (x, y, ang, sz) in zip(photos, slots):
+        c = _card(ph, int(sz), int(sz), fill=False)
+        cards.append((c.rotate(ang, resample=Image.BICUBIC, expand=True) if ang else c, x, y))
+    # sticker
+    sticker = None
+    if badge:
+        r = 120
+        sticker = Image.new("RGBA", (2 * r + 20, 2 * r + 20), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sticker)
+        sd.ellipse((10, 10, 10 + 2 * r, 10 + 2 * r), fill=accent + (255,), outline=(255, 255, 255, 255), width=8)
+        f = _font(True, 48); bl = _wrap(sd, badge, f, 2 * r - 50, 2) or [badge]
+        if len(bl) == 2:
+            f = _font(True, 42); bl = _wrap(sd, badge, f, 2 * r - 40, 2) or bl
+        lh = int(f.size * 1.08); ty = 10 + r - lh * len(bl) / 2
+        for ln in bl:
+            _draw_rtl(sd, (10 + r, ty), ln, f, (255, 255, 255, 255)); ty += lh
+    # bottom strip with the logo, and a call to action pill
+    strip = Image.new("RGBA", (VW, 170), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(strip)
+    sd.rounded_rectangle((40, 20, VW - 40, 150), radius=65, fill=accent + (255,))
+    ls = 160
+    try:
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
+        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
+        lx = VW - 40 - ls - 10
+        sd.ellipse((lx - 6, 85 - ls // 2 - 6, lx + ls + 6, 85 + ls // 2 + 6), fill=(255, 255, 255, 255))
+        strip.paste(logo, (lx, 85 - ls // 2), mask)
+    except Exception:
+        lx = VW - 60
+    tx = (40 + lx) // 2
+    sd.text((tx, 40), "Bake & Party", font=_font(True, 46), fill=(255, 255, 255, 255), anchor="ma")
+    _draw_rtl(sd, (tx, 94), "יוני נתניהו 25, גבעת שמואל", _font(False, 32), (255, 255, 255, 235))
+    cta_f = _font(True, 44)
+    cta_txt = "מזמינים באתר ואוספים מהחנות"
+    cw = _text_w(meas, cta_txt, cta_f) + 80
+    cta = Image.new("RGBA", (cw, 96), (0, 0, 0, 0))
+    cd = ImageDraw.Draw(cta)
+    cd.rounded_rectangle((0, 0, cw - 1, 95), radius=48, fill=(255, 255, 255, 240), outline=accent + (255,), width=4)
+    _draw_rtl(cd, (cw // 2, 22), cta_txt, cta_f, dark + (255,))
+    # confetti that falls and turns
+    parts = [(rnd.uniform(0, VW), rnd.uniform(-VH, VH), rnd.uniform(90, 260), rnd.choice(confetti) + (rnd.randint(140, 230),),
+              rnd.random() < 0.6, rnd.uniform(0, 6.28), rnd.uniform(-3, 3), rnd.randint(14, 30)) for _ in range(90)]
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    proc = subprocess.Popen([ff, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{VW}x{VH}",
+                             "-r", str(FPS), "-i", "-", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest",
+                             "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-profile:v", "high",
+                             "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_path],
+                            stdin=subprocess.PIPE)
+    try:
+        for i in range(FPS * SECONDS):
+            t = i / FPS
+            fr = base.copy(); d = ImageDraw.Draw(fr)
+            for x, y0, sp, col, is_line, a0, spin, L in parts:
+                y = (y0 + sp * t) % (VH + 100) - 50
+                if is_line:
+                    a = a0 + spin * t; dx, dy = math.cos(a) * L / 2, math.sin(a) * L / 2
+                    d.line((x - dx, y - dy, x + dx, y + dy), fill=col, width=8)
+                else:
+                    r = L // 3; d.ellipse((x - r, y - r, x + r, y + r), fill=col)
+            # strip slides up (0.2-0.8s)
+            k = _ease_out_back(_clamp((t - 0.2) / 0.6))
+            fr.alpha_composite(strip, (0, int(1560 + (1 - k) * 260)))
+            # headline drops in (0.3-1.0s), subline fades in (0.9-1.4s)
+            if hl_layer:
+                k = _clamp((t - 0.3) / 0.7)
+                if k > 0:
+                    lay = hl_layer if k >= 1 else Image.blend(Image.new("RGBA", hl_layer.size, (0, 0, 0, 0)), hl_layer, k)
+                    fr.alpha_composite(lay, (0, int(head_y - (1 - _ease_out_back(k)) * 120)))
+            if sub_layer:
+                k = _clamp((t - 0.9) / 0.5)
+                if k > 0:
+                    fr.alpha_composite(Image.blend(Image.new("RGBA", sub_layer.size, (0, 0, 0, 0)), sub_layer, k), (0, int(sub_y)))
+            # cards pop in one after another (from 1.2s), then float gently
+            for n, (c, x, y) in enumerate(cards):
+                k = _clamp((t - 1.2 - n * 0.45) / 0.55)
+                if k <= 0:
+                    continue
+                sc = max(0.05, _ease_out_back(k))
+                bob = math.sin((t - n) * 2.2) * 8 if k >= 1 else 0
+                ci = c if abs(sc - 1) < 0.01 else c.resize((max(1, int(c.width * sc)), max(1, int(c.height * sc))), Image.BILINEAR)
+                fr.alpha_composite(ci, (int(x - ci.width / 2), int(y + bob - ci.height / 2)))
+            # sticker bounces in (from 2.8s) and wiggles
+            if sticker is not None:
+                k = _clamp((t - 2.8) / 0.5)
+                if k > 0:
+                    sc = max(0.05, _ease_out_back(k))
+                    ang = 12 + math.sin(t * 3) * 6
+                    si = sticker.resize((max(1, int(sticker.width * sc)), max(1, int(sticker.height * sc))), Image.BILINEAR).rotate(ang, resample=Image.BICUBIC, expand=True)
+                    fr.alpha_composite(si, (int(170 - si.width / 2), int(area_top + 60 - si.height / 2)))
+            # call to action (from 4.2s), with a soft pulse
+            k = _clamp((t - 4.2) / 0.5)
+            if k > 0:
+                sc = _ease_out_back(k) * (1 + 0.03 * math.sin(t * 5))
+                ci = cta.resize((max(1, int(cta.width * sc)), max(1, int(cta.height * sc))), Image.BILINEAR)
+                fr.alpha_composite(ci, (int(VW / 2 - ci.width / 2), int(1470 - ci.height / 2)))
+            proc.stdin.write(fr.convert("RGB").tobytes())
+        proc.stdin.close()
+        if proc.wait(timeout=180) != 0:
+            raise SocialError("יצירת הסרטון נכשלה")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    return out_path
+
+
 # ---------------------------------------------------------------- Meta Graph API
 
 def meta_token():
@@ -464,19 +647,33 @@ def publish_facebook(acc, image_url, text):
     return post_id, (f"https://www.facebook.com/{post_id}" if post_id else None)
 
 
-def publish_instagram(acc, image_url, text):
+def publish_facebook_video(acc, video_url, text):
+    r = _graph("POST", f"{acc['page_id']}/videos", {"file_url": video_url, "description": text,
+                                                    "access_token": acc["page_token"]}, timeout=180)
+    vid = r.get("id")
+    return vid, (f"https://www.facebook.com/{acc['page_id']}/videos/{vid}" if vid else None)
+
+
+def publish_instagram(acc, image_url, text, video=False):
     if not acc.get("ig_id"):
         raise SocialError("לא נמצא חשבון אינסטגרם עסקי שמחובר לדף הפייסבוק")
     tok = acc["page_token"]
-    c = _graph("POST", f"{acc['ig_id']}/media", {"image_url": image_url, "caption": text, "access_token": tok}, timeout=90)
+    params = {"caption": text, "access_token": tok}
+    if video:
+        params.update({"media_type": "REELS", "video_url": image_url, "share_to_feed": "true", "thumb_offset": "6500"})
+    else:
+        params["image_url"] = image_url
+    c = _graph("POST", f"{acc['ig_id']}/media", params, timeout=120)
     cid = c.get("id")
-    for _ in range(20):            # Instagram downloads and processes the image first
+    for _ in range(60 if video else 20):     # Instagram downloads and processes the media first
         st = _graph("GET", cid, {"fields": "status_code", "access_token": tok}).get("status_code")
         if st == "FINISHED":
             break
         if st == "ERROR":
-            raise SocialError("אינסטגרם לא הצליח לעבד את התמונה")
-        time.sleep(3)
+            raise SocialError("אינסטגרם לא הצליח לעבד את " + ("הסרטון" if video else "התמונה"))
+        time.sleep(5 if video else 3)
+    else:
+        raise SocialError("אינסטגרם עוד מעבד את " + ("הסרטון" if video else "התמונה") + ". נסו \"לפרסם שוב\" בעוד כמה דקות.")
     r = _graph("POST", f"{acc['ig_id']}/media_publish", {"creation_id": cid, "access_token": tok}, timeout=90)
     mid = r.get("id")
     link = None

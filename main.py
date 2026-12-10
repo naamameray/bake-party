@@ -338,6 +338,9 @@ try:
             decided_at   TIMESTAMPTZ,
             decided_by   TEXT
         );
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS design TEXT;            -- headline / subline / sticker / colours (JSON)
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS media TEXT NOT NULL DEFAULT 'image';   -- image / video
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_url TEXT;
     """)
     init_cur.execute("""
         INSERT INTO settings (key, value) VALUES ('opening_time','09:00'),('closing_time','18:00'),
@@ -2408,7 +2411,9 @@ def _images_in_use(cur):
     for sql in ("SELECT image_url FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
                 "SELECT avatar_url FROM users", "SELECT image_url FROM order_items",
                 "SELECT url FROM photo_library", "SELECT original_url FROM photo_library",
-                "SELECT value FROM settings", "SELECT image_url FROM social_posts"):
+                "SELECT value FROM settings", # drafts that were replaced or skipped keep their files for two weeks only
+                "SELECT image_url FROM social_posts WHERE status NOT IN ('replaced', 'skipped') OR created_at > NOW() - INTERVAL '14 days'",
+                "SELECT video_url FROM social_posts WHERE status NOT IN ('replaced', 'skipped') OR created_at > NOW() - INTERVAL '14 days'"):
         try:
             cur.execute("SAVEPOINT sp_img;")
             cur.execute(sql + ";")
@@ -8105,7 +8110,7 @@ async def _backup_loop():
 # ============================================================ Social media (daily post drafts)
 import social
 
-SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1"}
+SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1", "social_video_days": "1,3"}
 
 def _social_settings(cur):
     cur.execute("SELECT key, value FROM settings WHERE key LIKE 'social_%%';")
@@ -8113,6 +8118,8 @@ def _social_settings(cur):
     return {"enabled": d.get("social_enabled", SOCIAL_DEFAULTS["social_enabled"]) == "1",
             "hour": int(d.get("social_hour") or SOCIAL_DEFAULTS["social_hour"]),
             "allow_prices": d.get("social_prices", SOCIAL_DEFAULTS["social_prices"]) == "1",
+            # Python weekdays (Mon=0 ... Sun=6) on which the daily draft is a short video (Reel)
+            "video_days": [int(x) for x in (d.get("social_video_days", SOCIAL_DEFAULTS["social_video_days"]) or "").split(",") if x.strip().isdigit()],
             "profile": d.get("social_profile") or ""}
 
 def _social_site_facts(cur):
@@ -8164,12 +8171,28 @@ def _social_post_row(r):
     return {"id": r[0], "created_at": r[1].isoformat() if r[1] else None, "origin": r[2], "status": r[3], "topic": r[4],
             "product_ids": list(r[5] or []), "caption": r[6], "hashtags": r[7], "image_url": r[8], "note": r[9],
             "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
-            "decided_by": r[14]}
+            "decided_by": r[14], "media": r[15], "video_url": r[16]}
 
 _SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
-                           fb_link, ig_link, error, decided_at, decided_by FROM social_posts"""
+                           fb_link, ig_link, error, decided_at, decided_by, media, video_url FROM social_posts"""
 
-def social_generate(origin="manual", note=None, replace_id=None):
+def _social_render_video(product_ids, design):
+    """Renders the Reel for a post. Returns its /images URL."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, image_url FROM Products WHERE id = ANY(%s);", (list(product_ids),))
+    imgs = dict(cur.fetchall()); cur.close(); conn.close()
+    paths = [os.path.join(IMAGES_DIR, os.path.basename(imgs[i])) for i in product_ids if imgs.get(i)]
+    name = f"social-{uuid.uuid4().hex}.mp4"
+    try:
+        social.render_video(paths, os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"), os.path.join(IMAGES_DIR, name), **design)
+    except social.SocialError:
+        raise
+    except Exception as e:
+        print(f"[SOCIAL] video render failed: {e}")
+        raise social.SocialError("יצירת הסרטון נכשלה. אפשר לפרסם כתמונה.")
+    return f"/images/{name}"
+
+def social_generate(origin="manual", note=None, replace_id=None, media=None):
     """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
     marked 'replaced'. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
     conn = get_conn(); cur = conn.cursor()
@@ -8196,8 +8219,10 @@ def social_generate(origin="manual", note=None, replace_id=None):
         cands.sort(key=lambda c: not os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(c["image"]).replace(".jpg", "-wide.jpg"))))
         prev = None
         if replace_id:
-            cur.execute("SELECT caption FROM social_posts WHERE id = %s;", (replace_id,))
+            cur.execute("SELECT caption, media FROM social_posts WHERE id = %s;", (replace_id,))
             pr = cur.fetchone(); prev = pr[0] if pr else None
+            if pr and media is None:
+                media = pr[1]
     finally:
         cur.close(); conn.close()
     if not cands:
@@ -8211,12 +8236,21 @@ def social_generate(origin="manual", note=None, replace_id=None):
     name = f"social-{uuid.uuid4().hex}.jpg"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
         f.write(jpg)
+    if media is None:
+        media = "video" if today.weekday() in st["video_days"] else "image"
+    video_url = None
+    if media == "video":
+        try:
+            video_url = _social_render_video(post["product_ids"], post["design"])
+        except social.SocialError as e:
+            print(f"[SOCIAL] {e}; the draft stays an image")
+            media = "image"
     conn = get_conn(); cur = conn.cursor()
     cur.execute("UPDATE social_posts SET status = 'replaced' WHERE status = 'draft';")
-    cur.execute(f"""INSERT INTO social_posts (origin, topic, product_ids, caption, hashtags, image_url, note)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id;""",
+    cur.execute(f"""INSERT INTO social_posts (origin, topic, product_ids, caption, hashtags, image_url, note, design, media, video_url)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id;""",
                 (origin, post["topic"][:200], post["product_ids"], post["caption"], " ".join(post["hashtags"]),
-                 f"/images/{name}", (note or None)))
+                 f"/images/{name}", (note or None), json.dumps(post["design"], ensure_ascii=False), media, video_url))
     pid = cur.fetchone()[0]
     cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (pid,))
     row = _social_post_row(cur.fetchone())
@@ -8232,12 +8266,13 @@ def social_publish(post_id, who):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("""UPDATE social_posts SET status = 'publishing', error = NULL
                    WHERE id = %s AND status IN ('draft', 'failed', 'partial')
-                   RETURNING caption, hashtags, image_url, fb_post_id, ig_media_id;""", (post_id,))
+                   RETURNING caption, hashtags, image_url, fb_post_id, ig_media_id, media, video_url;""", (post_id,))
     r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
     if not r:
         raise HTTPException(status_code=409, detail="הפוסט כבר פורסם, דולג או שיש גרסה חדשה יותר")
-    caption, tags, img, fb_id, ig_id = r
-    text, url = _social_full_text(caption, tags), SITE_URL + img
+    caption, tags, img, fb_id, ig_id, media, video_url = r
+    is_video = media == "video" and bool(video_url)
+    text, url = _social_full_text(caption, tags), SITE_URL + (video_url if is_video else img)
     errors, fb_link, ig_link = [], None, None
     try:
         acc = social.find_accounts()
@@ -8245,12 +8280,12 @@ def social_publish(post_id, who):
         acc = None; errors.append(str(e))
     if acc and not fb_id:
         try:
-            fb_id, fb_link = social.publish_facebook(acc, url, text)
+            fb_id, fb_link = (social.publish_facebook_video if is_video else social.publish_facebook)(acc, url, text)
         except social.SocialError as e:
             errors.append("פייסבוק: " + str(e))
     if acc and not ig_id:
         try:
-            ig_id, ig_link = social.publish_instagram(acc, url, text)
+            ig_id, ig_link = social.publish_instagram(acc, url, text, video=is_video)
         except social.SocialError as e:
             errors.append("אינסטגרם: " + str(e))
     status = "published" if fb_id and ig_id else ("partial" if fb_id or ig_id else "failed")
@@ -8307,6 +8342,7 @@ async def _social_loop():
         await asyncio.sleep(300)
 
 class SocialSettingsBody(BaseModel):
+    video_days: Optional[List[int]] = None
     enabled: Optional[bool] = None
     hour: Optional[int] = None
     allow_prices: Optional[bool] = None
@@ -8314,6 +8350,7 @@ class SocialSettingsBody(BaseModel):
 
 class SocialNoteBody(BaseModel):
     note: Optional[str] = None
+    media: Optional[str] = None
 
 class SocialEditBody(BaseModel):
     caption: str
@@ -8345,6 +8382,8 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_prices", "1" if body.allow_prices else "0")
     if body.profile is not None:
         _setting_set(cur, "social_profile", body.profile.strip()[:8000])
+    if body.video_days is not None:
+        _setting_set(cur, "social_video_days", ",".join(str(x) for x in sorted(set(body.video_days)) if 0 <= x <= 6))
     conn.commit(); cur.close(); conn.close()
     return {"ok": True}
 
@@ -8366,7 +8405,8 @@ def admin_social_profile_rebuild(sess: dict = Depends(require_admin)):
 @app.post("/api/admin/social/generate")
 def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_admin)):
     try:
-        return social_generate("manual", (body.note or "").strip()[:500] or None)
+        return social_generate("manual", (body.note or "").strip()[:500] or None,
+                               media=body.media if body.media in ("image", "video") else None)
     except social.SocialError as e:
         _social_err(e)
 
@@ -8393,6 +8433,31 @@ def admin_social_edit(post_id: int, body: SocialEditBody, sess: dict = Depends(r
 def admin_social_approve(post_id: int, sess: dict = Depends(require_admin)):
     row = social_publish(post_id, sess.get("name"))
     _audit(sess, "social_publish", "social_post", post_id, {"status": row["status"]})
+    return row
+
+class SocialMediaBody(BaseModel):
+    media: str
+
+@app.post("/api/admin/social/posts/{post_id}/media")
+def admin_social_media(post_id: int, body: SocialMediaBody, sess: dict = Depends(require_admin)):
+    """Switches a draft between a picture and a short video (the video is made the first time)."""
+    if body.media not in ("image", "video"):
+        raise HTTPException(status_code=400, detail="סוג לא מוכר")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT status, product_ids, design, video_url FROM social_posts WHERE id = %s;", (post_id,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if not r or r[0] not in ("draft", "failed"):
+        raise HTTPException(status_code=409, detail="אפשר לשנות רק טיוטה שעוד לא פורסמה")
+    video_url = r[3]
+    if body.media == "video" and not video_url:
+        try:
+            video_url = _social_render_video(list(r[1] or []), json.loads(r[2] or "{}"))
+        except social.SocialError as e:
+            _social_err(e)
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET media = %s, video_url = %s WHERE id = %s;", (body.media, video_url, post_id))
+    cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (post_id,))
+    row = _social_post_row(cur.fetchone()); conn.commit(); cur.close(); conn.close()
     return row
 
 @app.post("/api/admin/social/posts/{post_id}/skip")
