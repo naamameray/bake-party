@@ -8225,7 +8225,7 @@ def _social_set_preview(post_id, product_ids, design):
     conn.commit(); cur.close(); conn.close()
 
 def _social_video_job(post_id, product_ids, design, frame_url=None):
-    """Runs in a background thread (Google takes a few minutes): first frame -> Veo clip -> our logo and end card."""
+    """Runs in a background thread (Google takes a few minutes): first frame -> Gemini Omni Flash clip -> our logo and end card."""
     try:
         conn = get_conn(); cur = conn.cursor()
         st = _social_settings(cur); cur.close(); conn.close()

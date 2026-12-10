@@ -474,11 +474,9 @@ def _version_key(name):
 
 
 def pick_models(tier="lite"):
-    """The newest image model and video model this key can use (names change over time, so they are
-    looked up rather than hard-coded). tier "lite" = cheapest video model, "fast" = better and pricier.
-    GEMINI_IMAGE_MODEL / VEO_MODEL override."""
-    # Refresh every 6 hours, and right away while no video model was seen (e.g. billing was just turned on)
-    if _model_cache.get("t", 0) < time.time() - (6 * 3600 if _model_cache.get("vid") else 300):
+    """The newest Gemini image model this key can use (looked up, since names change). GEMINI_IMAGE_MODEL overrides.
+    Returns (image_model, None); video uses OMNI_MODEL."""
+    if _model_cache.get("t", 0) < time.time() - 6 * 3600:
         models, token = [], None
         for _ in range(10):
             r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
@@ -491,23 +489,10 @@ def pick_models(tier="lite"):
         _model_cache.update({"t": time.time(),
             "img": names(lambda m: "image" in m["name"] and "gemini" in m["name"]
                          and "generateContent" in (m.get("supportedGenerationMethods") or [])),
-            "vid": names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or [])),
-            # every model that looks like a video model, whatever methods it lists (names change; shown in errors)
-            "vid_any": names(lambda m: "veo" in m["name"].lower() or "video" in m["name"].lower())})
-    img, vid = _model_cache["img"], _model_cache["vid"]
-    pool = [n for n in vid if tier in n] or [n for n in vid if "fast" in n or "lite" in n] or vid
+            "vid": []})
+    img = _model_cache["img"]
     image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
-    video = os.environ.get("VEO_MODEL") or (max(pool, key=_version_key) if pool else None)
-    return image, video
-
-
-# Known Veo names, tried when the model list does not show one (the list does not always include video models)
-VEO_FALLBACK = {"lite": ["veo-3.1-lite-generate-001", "veo-3.1-lite-generate-preview", "veo-3.1-fast-generate-001",
-                         "veo-3.1-fast-generate-preview", "veo-3.1-generate-001", "veo-3.1-generate-preview",
-                         "veo-3.0-fast-generate-001", "veo-3.0-generate-001", "veo-2.0-generate-001"],
-                "fast": ["veo-3.1-fast-generate-001", "veo-3.1-fast-generate-preview", "veo-3.1-generate-001",
-                         "veo-3.1-generate-preview", "veo-3.1-lite-generate-001", "veo-3.1-lite-generate-preview",
-                         "veo-3.0-fast-generate-001", "veo-3.0-generate-001", "veo-2.0-generate-001"]}
+    return image, None
 
 
 def _b64(data):
@@ -561,59 +546,61 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
     return buf.getvalue()
 
 
-NEGATIVE = {"funny": "text, letters, words, subtitles, watermark, real people, scary, violence, blood, crying",
-            "elegant": "text, letters, words, subtitles, watermark, distorted product, extra labels, people, faces, hands"}
+# Video: Gemini Omni Flash through the Interactions API (Veo in the Gemini API was shut down in October 2026).
+# Price (Google, Dec 2026): about $0.07 per second at 720p, $0.104 at 1080p, audio included.
+OMNI_MODEL = os.environ.get("OMNI_VIDEO_MODEL") or "gemini-omni-1.2-flash"
+VIDEO_TIERS = {"lite": {"resolution": "720p", "duration": "8s"}, "fast": {"resolution": "1080p", "duration": "8s"}}
+AVOID = {"funny": "Do not show any text, letters, subtitles or watermarks. No real people. Nothing scary or violent.",
+         "elegant": "Do not show any text, letters, subtitles or watermarks. No people, faces or hands. Keep the products undistorted."}
 
 
-def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
-    """A short animated clip with sound (Veo) that starts from our scene image. Returns MP4 bytes."""
+def _video_from(inter):
+    """The generated video in an interaction: (bytes or None, uri or None)."""
     import base64
-    _, found = pick_models(tier)
-    any_video = sorted(_model_cache.get("vid_any") or [], key=lambda n: (tier not in n, "veo" not in n))
-    candidates = [found] if found else []
-    candidates += [m for m in any_video + VEO_FALLBACK.get(tier, VEO_FALLBACK["lite"]) if m not in candidates]
-    body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
-            "parameters": {"aspectRatio": "9:16", "durationSeconds": 8, "resolution": "720p",
-                           "negativePrompt": NEGATIVE.get(style) or NEGATIVE["funny"]}}
-    op, last = None, None
-    for model in candidates:
-        try:
-            try:
-                op = _gem("POST", f"models/{model}:predictLongRunning", body, timeout=120)
-            except SocialError as e:
-                if "(400)" not in str(e):
-                    raise
-                p2 = dict(body["parameters"]); p2.pop("durationSeconds", None); p2.pop("resolution", None)
-                op = _gem("POST", f"models/{model}:predictLongRunning", {**body, "parameters": p2}, timeout=120)
-            print(f"[SOCIAL] video model: {model}")
-            break
-        except SocialError as e:
-            last = e
-            if "(404)" in str(e) or "not found" in str(e).lower() or "not supported" in str(e).lower():
-                continue          # this name is not available for the key: try the next one
+    for step in reversed(inter.get("steps") or []):
+        for c in step.get("content") or []:
+            if c.get("type") == "video" or str(c.get("mime_type", "")).startswith("video/"):
+                if c.get("data"):
+                    return base64.b64decode(c["data"]), None
+                if c.get("uri"):
+                    return None, c["uri"]
+    ov = inter.get("output_video") or {}
+    if ov.get("data"):
+        return base64.b64decode(ov["data"]), None
+    return None, ov.get("uri")
+
+
+def ai_video(start_jpeg, prompt, max_wait=900, tier="lite", style="funny"):
+    """A short animated clip with sound (Gemini Omni Flash) that starts from our first-frame image. Returns MP4 bytes."""
+    fmt = {"type": "video", "aspect_ratio": "9:16", **(VIDEO_TIERS.get(tier) or VIDEO_TIERS["lite"])}
+    body = {"model": OMNI_MODEL,
+            "input": [{"type": "image", "data": _b64(start_jpeg), "mime_type": "image/jpeg"},
+                      {"type": "text", "text": "Animate this image: it is the first frame of the video. " + prompt + " "
+                                               + (AVOID.get(style) or AVOID["funny"])}],
+            "response_format": fmt}
+    try:
+        inter = _gem("POST", "interactions", {**body, "background": True}, timeout=120)
+    except SocialError as e:
+        if "(400)" not in str(e):
             raise
-    if op is None:
-        seen = ", ".join(_model_cache.get("vid_any") or []) or "אין"
-        print(f"[SOCIAL] no usable video model. video-like models on the key: {seen}; last error: {last}")
-        raise SocialError(f"לא מצאתי דגם סרטונים שזמין למפתח הזה. דגמי וידאו שגוגל מציגה למפתח: {seen[:200]}")
-    name = op.get("name")
-    if not name:
-        raise SocialError("גוגל AI לא התחיל ליצור את הסרטון")
+        inter = _gem("POST", "interactions", body, timeout=max_wait)      # no background mode: wait for it
     t0 = time.time()
-    while not op.get("done"):
+    while inter.get("status") in ("in_progress", "queued", "pending", "running") and inter.get("id"):
         if time.time() - t0 > max_wait:
             raise SocialError("יצירת הסרטון לוקחת יותר מדי זמן. נסו שוב.")
         time.sleep(10)
-        op = _gem("GET", name)
-    if op.get("error"):
-        raise SocialError("גוגל AI לא הצליח ליצור את הסרטון: " + str(op["error"].get("message", ""))[:160])
-    b64 = _find(op.get("response") or {}, {"bytesBase64Encoded"})
-    if b64:
-        return base64.b64decode(b64)
-    uri = _find(op.get("response") or {}, {"uri", "videoUri"})
-    if not uri:
-        raise SocialError("הסרטון נחסם על ידי מסנני הבטיחות של גוגל. נסו \"צור חדש\".")
-    return _gem("GET", "", raw=True, url=uri, timeout=300)
+        inter = _gem("GET", f"interactions/{inter['id']}", timeout=180)
+    if inter.get("status") in ("failed", "cancelled") or inter.get("error"):
+        err = inter.get("error") or {}
+        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+        raise SocialError("גוגל לא הצליח ליצור את הסרטון" + (": " + msg[:160] if msg else ". אולי הבקשה נחסמה; נסו \"צור חדש\"."))
+    data, uri = _video_from(inter)
+    if data:
+        return data
+    if uri:
+        return _gem("GET", "", raw=True, url=uri, timeout=300)
+    print(f"[SOCIAL] interaction without video: {json.dumps(inter)[:600]}")
+    raise SocialError("גוגל לא החזיר סרטון (ייתכן שנחסם על ידי מסנני הבטיחות). נסו \"צור חדש\".")
 
 
 def brand_still(scene_jpeg, logo_path):
