@@ -111,11 +111,12 @@ POST_SCHEMA = {
         "subline": {"type": "string", "description": "short Hebrew line under the title on the image (3-8 words), or empty"},
         "badge": {"type": "string", "description": "round sticker on the image, 1-2 short words (e.g. 'חדש!', 'לחנוכה'), or empty"},
         "scene": {"type": "string", "description": "ENGLISH prompt for an AI image model that receives photos of the chosen products: a styled, inviting, high-end commercial photo scene that fits the idea (props, surface, light, occasion), keeping the products exactly as in the photos, no text"},
-        "motion": {"type": "string", "description": "ENGLISH prompt for an AI video model animating that scene for 8 seconds: camera move and gentle magical motion (e.g. slow push-in, sprinkles falling, candles flickering, steam), product unchanged, no text, no people"},
+        "video_scene": {"type": "string", "description": "ENGLISH prompt for the FIRST FRAME of the video (vertical 9:16), made by an image model that receives the product photos. Follow the video style given in the user message."},
+        "motion": {"type": "string", "description": "ENGLISH prompt for an AI video model (with sound) that animates that first frame for 8 seconds. Follow the video style given in the user message. No spoken words, no on-screen text."},
         "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
                   "description": "colours: blue = Hanukkah / winter, gold = birthdays & celebrations, green = Passover / Tu BiShvat / spring, purple = Purim, pink = everyday"},
     },
-    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "motion", "theme"],
+    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "video_scene", "motion", "theme"],
 }
 
 POST_SYSTEM = """You write one daily social media post (Instagram + Facebook) for a small family baking & party supply store in Israel.
@@ -129,10 +130,27 @@ Rules:
 - Pick an idea that is DIFFERENT from the recent posts listed (different products, categories and angles).
 - Seasonal hooks (upcoming holidays) are welcome when relevant.
 - Hashtags: mix Hebrew and a few English, relevant to the products, plus #bakeparty.
-- If the owner gave a note for this version, follow it."""
+- If the owner gave a note for this version, follow it.
+- "scene" is the still picture: an inviting, high-end commercial product photo.
+- "video_scene" + "motion" are an 8-second Reel. Follow the video style below exactly."""
+
+VIDEO_STYLES = {
+    "funny": """Video style: FUNNY and CUTE, so kids AND parents keep watching to the end and want to share it.
+- The products come alive as adorable 3D animated characters (Pixar-like): big googly eyes, tiny arms and legs, expressive faces,
+  while keeping their real shape, colours and packaging so customers recognise them.
+- A tiny story with a beginning, a funny twist and a happy ending in 8 seconds (for example: a cupcake slips on sprinkles and lands
+  perfectly decorated; balloons try to lift a cake box away; a candle keeps blowing itself out; a whisk dances and splashes cream on everyone).
+- The first second must grab attention (something surprising or silly happens right away).
+- Bright, colourful, playful set; lively camera; cheerful bouncy music and cartoon sound effects (boing, pop, giggles, squeaks).
+- Kid-safe and gentle: no scary moments, no violence, no real people, no spoken words, no text.""",
+    "elegant": """Video style: ELEGANT and appetising, like a premium commercial.
+- Realistic, beautifully lit scene; slow cinematic camera move (push-in / orbit); gentle magical motion such as sprinkles falling,
+  candles flickering, confetti, steam, ribbons. Soft pleasant music. Products stay exactly as in the photos.
+- No people, no spoken words, no text.""",
+}
 
 
-def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None):
+def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None, video_style="funny"):
     hol = upcoming_holidays(today)
     lines = [
         "## Business profile", profile or "(none yet)", "",
@@ -141,6 +159,7 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
         f"Prices in the post: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
         "## Candidate products (id | name | category | price)",
         *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" for c in candidates], "",
+        VIDEO_STYLES.get(video_style) or VIDEO_STYLES["funny"], "",
         "## Recent posts (do not repeat)",
         *([f"- {r}" for r in recent] or ["(none)"]),
     ]
@@ -161,7 +180,8 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
     out["design"] = {"headline": (out.get("headline") or "").strip()[:60], "subline": (out.get("subline") or "").strip()[:80],
                      "badge": (out.get("badge") or "").strip()[:20],
                      "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
-                     "scene": (out.get("scene") or "").strip()[:1500], "motion": (out.get("motion") or "").strip()[:1000]}
+                     "scene": (out.get("scene") or "").strip()[:1500], "motion": (out.get("motion") or "").strip()[:1500],
+                     "video_scene": (out.get("video_scene") or "").strip()[:1500], "video_style": video_style}
     return out
 
 
@@ -451,27 +471,28 @@ def _version_key(name):
     return (0 if "preview" in name or "exp" in name else 1, nums)
 
 
-def pick_models():
+def pick_models(tier="lite"):
     """The newest image model and video model this key can use (names change over time, so they are
-    looked up rather than hard-coded). GEMINI_IMAGE_MODEL / VEO_MODEL override."""
-    if _model_cache.get("t", 0) > time.time() - 6 * 3600:
-        return _model_cache["image"], _model_cache["video"]
-    models, token = [], None
-    for _ in range(10):
-        r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
-        models += r.get("models") or []
-        token = r.get("nextPageToken")
-        if not token:
-            break
-    def names(pred):
-        return [m["name"].split("/", 1)[-1] for m in models if pred(m)]
-    img = names(lambda m: "image" in m["name"] and "gemini" in m["name"]
-                and "generateContent" in (m.get("supportedGenerationMethods") or []))
-    vid = names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or []))
-    vid_fast = [n for n in vid if "fast" in n] or vid     # "fast" = much cheaper, still high quality
+    looked up rather than hard-coded). tier "lite" = cheapest video model, "fast" = better and pricier.
+    GEMINI_IMAGE_MODEL / VEO_MODEL override."""
+    if _model_cache.get("t", 0) < time.time() - 6 * 3600:
+        models, token = [], None
+        for _ in range(10):
+            r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
+            models += r.get("models") or []
+            token = r.get("nextPageToken")
+            if not token:
+                break
+        def names(pred):
+            return [m["name"].split("/", 1)[-1] for m in models if pred(m)]
+        _model_cache.update({"t": time.time(),
+            "img": names(lambda m: "image" in m["name"] and "gemini" in m["name"]
+                         and "generateContent" in (m.get("supportedGenerationMethods") or [])),
+            "vid": names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or []))})
+    img, vid = _model_cache["img"], _model_cache["vid"]
+    pool = [n for n in vid if tier in n] or [n for n in vid if "fast" in n or "lite" in n] or vid
     image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
-    video = os.environ.get("VEO_MODEL") or (max(vid_fast, key=_version_key) if vid_fast else None)
-    _model_cache.update({"t": time.time(), "image": image, "video": video})
+    video = os.environ.get("VEO_MODEL") or (max(pool, key=_version_key) if pool else None)
     return image, video
 
 
@@ -526,21 +547,26 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
     return buf.getvalue()
 
 
-def ai_video(start_jpeg, prompt, max_wait=600):
-    """A short animated clip (Veo) that starts from our scene image. Returns MP4 bytes."""
+NEGATIVE = {"funny": "text, letters, words, subtitles, watermark, real people, scary, violence, blood, crying",
+            "elegant": "text, letters, words, subtitles, watermark, distorted product, extra labels, people, faces, hands"}
+
+
+def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
+    """A short animated clip with sound (Veo) that starts from our scene image. Returns MP4 bytes."""
     import base64
-    _, video_model = pick_models()
+    _, video_model = pick_models(tier)
     if not video_model:
         raise SocialError("לחשבון של גוגל AI אין מודל ליצירת סרטונים (Veo). צריך להפעיל חיוב בחשבון.")
     body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
-            "parameters": {"aspectRatio": "9:16", "durationSeconds": 8,
-                           "negativePrompt": "text, letters, words, watermark, logo, distorted product, extra labels, people, faces, hands"}}
+            "parameters": {"aspectRatio": "9:16", "durationSeconds": 8, "resolution": "720p",
+                           "negativePrompt": NEGATIVE.get(style) or NEGATIVE["funny"]}}
     try:
         op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
     except SocialError as e:
         if "(400)" not in str(e):
             raise
-        body["parameters"].pop("durationSeconds", None)        # some models take a fixed length
+        body["parameters"].pop("durationSeconds", None)        # some models take a fixed length / one resolution
+        body["parameters"].pop("resolution", None)
         op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
     name = op.get("name")
     if not name:

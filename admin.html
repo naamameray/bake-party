@@ -623,6 +623,10 @@
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="soc-prices" style="width:auto; margin:0;"> מותר לכתוב מחירים בפוסטים</label>
                     <div style="margin:6px 0;">🎬 בימים האלה הטיוטה תהיה <b>סרטון קצר (רילס)</b> במקום תמונה:
                         <div id="soc-vdays" style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;"></div></div>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">סגנון הסרטונים
+                        <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option></select></label>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">איכות
+                        <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">חסכוני (בערך 1.5 ₪ לסרטון)</option><option value="fast">פרימיום (בערך 3 ₪ לסרטון)</option></select></label>
                     <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
                     <p style="color:var(--muted); font-size:0.85em; margin-top:0;">מה ה-AI יודע על החנות כשהוא כותב. נבנה מהמידע באתר; אפשר לערוך ולהוסיף (למשל מילים שאסור, איך לפנות ללקוחות).</p>
                     <textarea id="soc-profile" rows="12" style="width:100%;"></textarea>
@@ -2297,6 +2301,8 @@
             });
             vd.querySelectorAll('input').forEach(i => i.checked = st.video_days.includes(+i.value));
             document.getElementById('soc-profile').value = st.profile;
+            document.getElementById('soc-vstyle').value = st.video_style;
+            document.getElementById('soc-vtier').value = st.video_tier;
             const warn = [];
             if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
             if (!socData.gemini_key) warn.push('🎨 לתמונות AI ולסרטונים מונפשים חסר GEMINI_API_KEY ב-Railway (בינתיים התמונה מעוצבת אצלנו, בלי סרטונים)');
@@ -2334,7 +2340,7 @@
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
                     ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">🎬 ${p.video_url ? 'סרטון אחר' : 'לנסות שוב'}</button>` : ''}
                     ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
-                    ${editable && (p.media !== 'video' || !p.video_url) && socData.gemini_key ? `<div style="color:var(--muted); font-size:0.78em; margin-top:4px;">כל סרטון נוצר בגוגל AI ועולה כמה שקלים, בערך 3–5 ₪ (עד ${socData.video_cap} ביום).</div>` : ''}
+                    ${editable && (p.media !== 'video' || !p.video_url) && socData.gemini_key ? `<div style="color:var(--muted); font-size:0.78em; margin-top:4px;">כל סרטון נוצר בגוגל AI ועולה ${socData.settings.video_tier === 'fast' ? 'בערך 3 ₪' : 'בערך 1.5 ₪'} (עד ${socData.video_cap} ביום).</div>` : ''}
                     </div>
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
@@ -2421,11 +2427,12 @@
                 await socCall('/api/admin/social/settings', 'PUT', { enabled: document.getElementById('soc-enabled').checked,
                     hour: +document.getElementById('soc-hour').value, allow_prices: document.getElementById('soc-prices').checked,
                     profile: document.getElementById('soc-profile').value,
-                    video_days: [...document.querySelectorAll('#soc-vdays input:checked')].map(i => +i.value) });
+                    video_days: [...document.querySelectorAll('#soc-vdays input:checked')].map(i => +i.value),
+                    video_style: document.getElementById('soc-vstyle').value, video_tier: document.getElementById('soc-vtier').value });
                 socSetMsg('✓ נשמר', true);
             } catch (e) { socSetMsg(e.message, false); }
         };
-        ['soc-enabled', 'soc-hour', 'soc-prices'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
+        ['soc-enabled', 'soc-hour', 'soc-prices', 'soc-vstyle', 'soc-vtier'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
         document.getElementById('soc-rebuild').onclick = async e => {
             if (document.getElementById('soc-profile').value.trim() && !confirm('לבנות את הפרופיל מחדש? מה שערכת בו יוחלף.')) return;
             e.target.disabled = true; socSetMsg('בונה פרופיל מהמידע באתר... (חצי דקה בערך)');

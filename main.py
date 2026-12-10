@@ -8113,7 +8113,8 @@ async def _backup_loop():
 # ============================================================ Social media (daily post drafts)
 import social
 
-SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1", "social_video_days": "1,3"}
+SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1", "social_video_days": "1,3",
+                   "social_video_style": "funny", "social_video_tier": "lite"}
 
 def _social_settings(cur):
     cur.execute("SELECT key, value FROM settings WHERE key LIKE 'social_%%';")
@@ -8123,6 +8124,8 @@ def _social_settings(cur):
             "allow_prices": d.get("social_prices", SOCIAL_DEFAULTS["social_prices"]) == "1",
             # Python weekdays (Mon=0 ... Sun=6) on which the daily draft is a short video (Reel)
             "video_days": [int(x) for x in (d.get("social_video_days", SOCIAL_DEFAULTS["social_video_days"]) or "").split(",") if x.strip().isdigit()],
+            "video_style": d.get("social_video_style") or SOCIAL_DEFAULTS["social_video_style"],   # funny / elegant
+            "video_tier": d.get("social_video_tier") or SOCIAL_DEFAULTS["social_video_tier"],      # lite (cheap) / fast (better)
             "profile": d.get("social_profile") or ""}
 
 def _social_site_facts(cur):
@@ -8196,10 +8199,18 @@ def _social_video_job(post_id, product_ids, design):
     """Runs in a background thread (Google takes a few minutes): AI scene -> Veo clip -> our logo and end card."""
     try:
         paths = _social_product_paths(product_ids)
-        scene = social.ai_scene(paths, (design.get("scene") or "A festive party table with these products.")
-                                + " Vertical 9:16 composition with the products in the centre." + _AI_KEEP, "9:16")
+        conn = get_conn(); cur = conn.cursor()
+        st = _social_settings(cur); cur.close(); conn.close()
+        style = design.get("video_style") or st["video_style"]
+        if style == "funny":
+            first = ((design.get("video_scene") or "The products as cute 3D cartoon characters with big googly eyes on a bright, colourful party set.")
+                     + " Vertical 9:16, products in the centre, keeping their real shape, colours and packaging so they are recognisable."
+                     " Bright, playful, high-quality 3D animation look. No text, no letters, no real people.")
+        else:
+            first = (design.get("video_scene") or design.get("scene") or "A festive party table with these products.") + " Vertical 9:16 composition with the products in the centre." + _AI_KEEP
+        scene = social.ai_scene(paths, first, "9:16")
         clip = social.ai_video(scene, (design.get("motion") or "Slow cinematic push-in, gentle sparkles in the air.")
-                               + " The products stay exactly the same. No text, no people.")
+                               + " No on-screen text, no spoken words.", tier=st["video_tier"], style=style)
         name = f"social-{uuid.uuid4().hex}.mp4"
         social.finish_video(clip, os.path.join(IMAGES_DIR, name), os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"),
                             design.get("theme") or "pink", design.get("headline") or "")
@@ -8298,7 +8309,7 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None):
         raise social.SocialError("אין מוצרים במלאי עם תמונה שעוד לא פורסמו לאחרונה")
     profile = st["profile"] or _social_build_profile()
     today = datetime.now(ISRAEL_TZ).date()
-    post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev)
+    post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, st["video_style"])
     by_id = {c["id"]: c for c in cands}
     paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
     jpg = _social_still(paths, post["design"])
@@ -8422,6 +8433,8 @@ class SocialSettingsBody(BaseModel):
     hour: Optional[int] = None
     allow_prices: Optional[bool] = None
     profile: Optional[str] = None
+    video_style: Optional[str] = None
+    video_tier: Optional[str] = None
 
 class SocialNoteBody(BaseModel):
     note: Optional[str] = None
@@ -8461,6 +8474,10 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_prices", "1" if body.allow_prices else "0")
     if body.profile is not None:
         _setting_set(cur, "social_profile", body.profile.strip()[:8000])
+    if body.video_style in ("funny", "elegant"):
+        _setting_set(cur, "social_video_style", body.video_style)
+    if body.video_tier in ("lite", "fast"):
+        _setting_set(cur, "social_video_tier", body.video_tier)
     if body.video_days is not None:
         _setting_set(cur, "social_video_days", ",".join(str(x) for x in sorted(set(body.video_days)) if 0 <= x <= 6))
     conn.commit(); cur.close(); conn.close()
