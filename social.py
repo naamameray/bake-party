@@ -110,10 +110,14 @@ POST_SCHEMA = {
         "headline": {"type": "string", "description": "big Hebrew title printed ON the image, 2-5 words, catchy"},
         "subline": {"type": "string", "description": "short Hebrew line under the title on the image (3-8 words), or empty"},
         "badge": {"type": "string", "description": "round sticker on the image, 1-2 short words (e.g. 'חדש!', 'לחנוכה'), or empty"},
+        "scene": {"type": "string", "description": "ENGLISH prompt for an AI image model that receives photos of the chosen products: a styled, inviting, high-end commercial photo scene that fits the idea (props, surface, light, occasion), keeping the products exactly as in the photos, no text"},
+        "story_he": {"type": "string", "description": "In simple Hebrew, 1-2 short sentences for the owner: what happens in the video (so she can approve the idea before it is made)"},
+        "video_scene": {"type": "string", "description": "ENGLISH prompt for the FIRST FRAME of the video (vertical 9:16), made by an image model that receives the product photos. Follow the video style given in the user message."},
+        "motion": {"type": "string", "description": "ENGLISH prompt for an AI video model (with sound) that animates that first frame for 8 seconds. Follow the video style given in the user message. No spoken words, no on-screen text."},
         "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
                   "description": "colours: blue = Hanukkah / winter, gold = birthdays & celebrations, green = Passover / Tu BiShvat / spring, purple = Purim, pink = everyday"},
     },
-    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "theme"],
+    "required": ["topic", "product_ids", "caption", "hashtags", "headline", "subline", "badge", "scene", "story_he", "video_scene", "motion", "theme"],
 }
 
 POST_SYSTEM = """You write one daily social media post (Instagram + Facebook) for a small family baking & party supply store in Israel.
@@ -127,10 +131,27 @@ Rules:
 - Pick an idea that is DIFFERENT from the recent posts listed (different products, categories and angles).
 - Seasonal hooks (upcoming holidays) are welcome when relevant.
 - Hashtags: mix Hebrew and a few English, relevant to the products, plus #bakeparty.
-- If the owner gave a note for this version, follow it."""
+- If the owner gave a note for this version, follow it.
+- "scene" is the still picture: an inviting, high-end commercial product photo.
+- "video_scene" + "motion" are an 8-second Reel. Follow the video style below exactly."""
+
+VIDEO_STYLES = {
+    "funny": """Video style: FUNNY and CUTE, so kids AND parents keep watching to the end and want to share it.
+- The products come alive as adorable 3D animated characters (Pixar-like): big googly eyes, tiny arms and legs, expressive faces,
+  while keeping their real shape, colours and packaging so customers recognise them.
+- A tiny story with a beginning, a funny twist and a happy ending in 8 seconds (for example: a cupcake slips on sprinkles and lands
+  perfectly decorated; balloons try to lift a cake box away; a candle keeps blowing itself out; a whisk dances and splashes cream on everyone).
+- The first second must grab attention (something surprising or silly happens right away).
+- Bright, colourful, playful set; lively camera; cheerful bouncy music and cartoon sound effects (boing, pop, giggles, squeaks).
+- Kid-safe and gentle: no scary moments, no violence, no real people, no spoken words, no text.""",
+    "elegant": """Video style: ELEGANT and appetising, like a premium commercial.
+- Realistic, beautifully lit scene; slow cinematic camera move (push-in / orbit); gentle magical motion such as sprinkles falling,
+  candles flickering, confetti, steam, ribbons. Soft pleasant music. Products stay exactly as in the photos.
+- No people, no spoken words, no text.""",
+}
 
 
-def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None):
+def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None, video_style="funny"):
     hol = upcoming_holidays(today)
     lines = [
         "## Business profile", profile or "(none yet)", "",
@@ -139,6 +160,7 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
         f"Prices in the post: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
         "## Candidate products (id | name | category | price)",
         *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" for c in candidates], "",
+        VIDEO_STYLES.get(video_style) or VIDEO_STYLES["funny"], "",
         "## Recent posts (do not repeat)",
         *([f"- {r}" for r in recent] or ["(none)"]),
     ]
@@ -158,7 +180,10 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
     out["caption"] = out["caption"].strip()
     out["design"] = {"headline": (out.get("headline") or "").strip()[:60], "subline": (out.get("subline") or "").strip()[:80],
                      "badge": (out.get("badge") or "").strip()[:20],
-                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink"}
+                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
+                     "scene": (out.get("scene") or "").strip()[:1500], "motion": (out.get("motion") or "").strip()[:1500],
+                     "video_scene": (out.get("video_scene") or "").strip()[:1500], "video_style": video_style,
+                     "story_he": (out.get("story_he") or "").strip()[:300]}
     return out
 
 
@@ -293,7 +318,7 @@ def _paste_rot(canvas, im, cx, cy, angle):
     canvas.alpha_composite(im, (int(cx - im.width / 2), int(cy - im.height / 2)))
 
 
-def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None):
+def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None, **_):
     """A designed 1080x1350 post: occasion colours with confetti, a big Hebrew headline, the products
     on white cards (or the owner's own photo), a sticker, and the store strip with the logo at the bottom."""
     import random
@@ -405,6 +430,254 @@ def compose_image(photo_paths, logo_path, headline="", subline="", badge="", the
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------- Google AI (Gemini): scenes and video
+
+GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+_model_cache = {}
+
+
+def gemini_key():
+    return (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+
+
+def _gem(method, path, body=None, timeout=120, raw=False, url=None):
+    key = gemini_key()
+    if not key:
+        raise SocialError("עוד לא הוגדר מפתח של Google AI (GEMINI_API_KEY ב-Railway)")
+    req = urllib.request.Request(url or f"{GEMINI}/{path.lstrip('/')}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+            return data if raw else json.loads(data.decode() or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode()).get("error", {}).get("message", "")
+        except Exception:
+            msg = ""
+        if e.code in (401, 403):
+            raise SocialError("מפתח ה-AI של גוגל לא תקין או שאין לו הרשאה (GEMINI_API_KEY)")
+        if e.code == 429:
+            raise SocialError("הגעתם למכסה של גוגל AI (או שצריך להפעיל חיוב בחשבון). נסו שוב מאוחר יותר.")
+        if e.code == 400 and ("billing" in msg.lower() or "paid" in msg.lower()):
+            raise SocialError("ליצירת סרטונים צריך להפעיל חיוב (Billing) בחשבון של Google AI Studio")
+        raise SocialError(f"שגיאה מגוגל AI ({e.code}): {msg[:200]}")
+    except urllib.error.URLError:
+        raise SocialError("אין חיבור לגוגל AI כרגע. נסו שוב.")
+
+
+def _version_key(name):
+    import re
+    nums = [int(x) for x in re.findall(r"\d+", name)]
+    return (0 if "preview" in name or "exp" in name else 1, nums)
+
+
+def pick_models(tier="lite"):
+    """The newest image model and video model this key can use (names change over time, so they are
+    looked up rather than hard-coded). tier "lite" = cheapest video model, "fast" = better and pricier.
+    GEMINI_IMAGE_MODEL / VEO_MODEL override."""
+    if _model_cache.get("t", 0) < time.time() - 6 * 3600:
+        models, token = [], None
+        for _ in range(10):
+            r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
+            models += r.get("models") or []
+            token = r.get("nextPageToken")
+            if not token:
+                break
+        def names(pred):
+            return [m["name"].split("/", 1)[-1] for m in models if pred(m)]
+        _model_cache.update({"t": time.time(),
+            "img": names(lambda m: "image" in m["name"] and "gemini" in m["name"]
+                         and "generateContent" in (m.get("supportedGenerationMethods") or [])),
+            "vid": names(lambda m: "veo" in m["name"] and "predictLongRunning" in (m.get("supportedGenerationMethods") or []))})
+    img, vid = _model_cache["img"], _model_cache["vid"]
+    pool = [n for n in vid if tier in n] or [n for n in vid if "fast" in n or "lite" in n] or vid
+    image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
+    video = os.environ.get("VEO_MODEL") or (max(pool, key=_version_key) if pool else None)
+    return image, video
+
+
+def _b64(data):
+    import base64
+    return base64.b64encode(data).decode()
+
+
+def _find(obj, keys):
+    """First value found under any of keys, anywhere in a nested JSON."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in keys and v:
+                return v
+        for v in obj.values():
+            r = _find(v, keys)
+            if r:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find(v, keys)
+            if r:
+                return r
+    return None
+
+
+def ai_scene(photo_paths, prompt, aspect="4:5"):
+    """A styled photo of OUR products in a scene (Gemini image model, the products given as reference).
+    Returns JPEG bytes."""
+    import base64
+    image_model, _ = pick_models()
+    if not image_model:
+        raise SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
+    parts = [{"text": prompt}]
+    for p in photo_paths[:3]:
+        with open(p, "rb") as f:
+            data = f.read()
+        mime = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+        parts.append({"inline_data": {"mime_type": mime, "data": _b64(data)}})
+    body = {"contents": [{"parts": parts}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": aspect}}}
+    r = _gem("POST", f"models/{image_model}:generateContent", body, timeout=180)
+    inline = None
+    for c in r.get("candidates") or []:
+        for part in (c.get("content") or {}).get("parts") or []:
+            inline = part.get("inlineData") or part.get("inline_data") or inline
+    if not inline or not inline.get("data"):
+        raise SocialError("גוגל AI לא החזיר תמונה (אולי חסם את הבקשה). נסו \"צור חדש\".")
+    from PIL import Image
+    im = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+NEGATIVE = {"funny": "text, letters, words, subtitles, watermark, real people, scary, violence, blood, crying",
+            "elegant": "text, letters, words, subtitles, watermark, distorted product, extra labels, people, faces, hands"}
+
+
+def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
+    """A short animated clip with sound (Veo) that starts from our scene image. Returns MP4 bytes."""
+    import base64
+    _, video_model = pick_models(tier)
+    if not video_model:
+        raise SocialError("לחשבון של גוגל AI אין מודל ליצירת סרטונים (Veo). צריך להפעיל חיוב בחשבון.")
+    body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
+            "parameters": {"aspectRatio": "9:16", "durationSeconds": 8, "resolution": "720p",
+                           "negativePrompt": NEGATIVE.get(style) or NEGATIVE["funny"]}}
+    try:
+        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
+    except SocialError as e:
+        if "(400)" not in str(e):
+            raise
+        body["parameters"].pop("durationSeconds", None)        # some models take a fixed length / one resolution
+        body["parameters"].pop("resolution", None)
+        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
+    name = op.get("name")
+    if not name:
+        raise SocialError("גוגל AI לא התחיל ליצור את הסרטון")
+    t0 = time.time()
+    while not op.get("done"):
+        if time.time() - t0 > max_wait:
+            raise SocialError("יצירת הסרטון לוקחת יותר מדי זמן. נסו שוב.")
+        time.sleep(10)
+        op = _gem("GET", name)
+    if op.get("error"):
+        raise SocialError("גוגל AI לא הצליח ליצור את הסרטון: " + str(op["error"].get("message", ""))[:160])
+    b64 = _find(op.get("response") or {}, {"bytesBase64Encoded"})
+    if b64:
+        return base64.b64decode(b64)
+    uri = _find(op.get("response") or {}, {"uri", "videoUri"})
+    if not uri:
+        raise SocialError("הסרטון נחסם על ידי מסנני הבטיחות של גוגל. נסו \"צור חדש\".")
+    return _gem("GET", "", raw=True, url=uri, timeout=300)
+
+
+def brand_still(scene_jpeg, logo_path):
+    """The AI scene with our round logo in the corner (no other text: the words go in the caption)."""
+    from PIL import Image, ImageDraw, ImageOps
+    im = Image.open(io.BytesIO(scene_jpeg)).convert("RGB")
+    im = ImageOps.fit(im, (W, H), Image.LANCZOS)
+    try:
+        ls = 150
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
+        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
+        d = ImageDraw.Draw(im); lx, ly = W - ls - 40, H - ls - 40
+        d.ellipse((lx - 7, ly - 7, lx + ls + 7, ly + ls + 7), fill="white")
+        im.paste(logo, (lx, ly), mask)
+    except Exception:
+        pass
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=92, optimize=True)
+    return buf.getvalue()
+
+
+def _end_card(logo_path, theme, headline):
+    """The last 2.5 seconds of the video: logo, name, address, call to action."""
+    from PIL import Image, ImageDraw, ImageOps
+    top, bottom, accent, dark, _c = THEMES.get(theme) or THEMES["pink"]
+    VW, VH = 1080, 1920
+    grad = Image.linear_gradient("L").resize((VW, VH))
+    im = Image.composite(Image.new("RGB", (VW, VH), bottom), Image.new("RGB", (VW, VH), top), grad)
+    d = ImageDraw.Draw(im)
+    ls = 360
+    try:
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
+        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
+        d.ellipse((VW // 2 - ls // 2 - 12, 520 - 12, VW // 2 + ls // 2 + 12, 520 + ls + 12), fill="white", outline=accent, width=8)
+        im.paste(logo, (VW // 2 - ls // 2, 520), mask)
+    except Exception:
+        pass
+    d.text((VW // 2, 960), "Bake & Party", font=_font(True, 92), fill=dark, anchor="ma")
+    if headline:
+        _draw_rtl(d, (VW // 2, 1090), headline, _font(True, 56), accent)
+    _draw_rtl(d, (VW // 2, 1200), "יוני נתניהו 25, גבעת שמואל", _font(False, 46), dark)
+    d.rounded_rectangle((150, 1300, VW - 150, 1410), radius=55, fill=accent)
+    _draw_rtl(d, (VW // 2, 1325), "מזמינים באתר ואוספים מהחנות", _font(True, 46), (255, 255, 255))
+    buf = io.BytesIO(); im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def finish_video(clip_mp4, out_path, logo_path, theme="pink", headline=""):
+    """AI clip -> 1080x1920 with our logo in the corner, then a short branded end card (H.264 + AAC)."""
+    import subprocess
+    import tempfile
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as td:
+        clip, card, logo = os.path.join(td, "clip.mp4"), os.path.join(td, "card.png"), os.path.join(td, "logo.png")
+        with open(clip, "wb") as f:
+            f.write(clip_mp4)
+        with open(card, "wb") as f:
+            f.write(_end_card(logo_path, theme, headline))
+        from PIL import Image, ImageDraw, ImageOps
+        ls = 170
+        lg = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls)).convert("RGBA")
+        m = Image.new("L", (ls, ls), 0); ImageDraw.Draw(m).ellipse((0, 0, ls, ls), fill=255); lg.putalpha(m)
+        ring = Image.new("RGBA", (ls + 14, ls + 14), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((0, 0, ls + 13, ls + 13), fill=(255, 255, 255, 255)); ring.alpha_composite(lg, (7, 7))
+        ring.save(logo)
+        probe = subprocess.run([ff, "-i", clip], capture_output=True, text=True).stderr
+        has_audio = "Audio:" in probe
+        import re
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe)
+        dur = (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])) if m else 8.0
+        inputs = ["-i", clip, "-i", logo, "-loop", "1", "-t", "2.5", "-i", card]
+        if not has_audio:
+            inputs += ["-f", "lavfi", "-t", "30", "-i", "anullsrc=r=44100:cl=stereo"]
+        a_main = "[0:a]" if has_audio else "[3:a]"
+        fc = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
+              "[v0][1:v]overlay=W-w-40:H-h-300[v1];"
+              "[2:v]scale=1080:1920,setsar=1,fps=30,format=yuv420p,fade=t=in:st=0:d=0.4[v2];"
+              f"{a_main}aresample=44100,aformat=channel_layouts=stereo,apad,atrim=0:{dur:.3f}[a0];"
+              "anullsrc=r=44100:cl=stereo,atrim=0:2.5[a1];"
+              "[v1][a0][v2][a1]concat=n=2:v=1:a=1[v][a]")
+        cmd = [ff, "-y", "-loglevel", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-profile:v", "high",
+               "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", out_path]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            print(f"[SOCIAL] ffmpeg: {r.stderr[-600:]}")
+            raise SocialError("עיבוד הסרטון נכשל")
+    return out_path
+
+
 # ---------------------------------------------------------------- Meta Graph API
 
 def meta_token():
@@ -464,19 +737,33 @@ def publish_facebook(acc, image_url, text):
     return post_id, (f"https://www.facebook.com/{post_id}" if post_id else None)
 
 
-def publish_instagram(acc, image_url, text):
+def publish_facebook_video(acc, video_url, text):
+    r = _graph("POST", f"{acc['page_id']}/videos", {"file_url": video_url, "description": text,
+                                                    "access_token": acc["page_token"]}, timeout=180)
+    vid = r.get("id")
+    return vid, (f"https://www.facebook.com/{acc['page_id']}/videos/{vid}" if vid else None)
+
+
+def publish_instagram(acc, image_url, text, video=False):
     if not acc.get("ig_id"):
         raise SocialError("לא נמצא חשבון אינסטגרם עסקי שמחובר לדף הפייסבוק")
     tok = acc["page_token"]
-    c = _graph("POST", f"{acc['ig_id']}/media", {"image_url": image_url, "caption": text, "access_token": tok}, timeout=90)
+    params = {"caption": text, "access_token": tok}
+    if video:
+        params.update({"media_type": "REELS", "video_url": image_url, "share_to_feed": "true", "thumb_offset": "6500"})
+    else:
+        params["image_url"] = image_url
+    c = _graph("POST", f"{acc['ig_id']}/media", params, timeout=120)
     cid = c.get("id")
-    for _ in range(20):            # Instagram downloads and processes the image first
+    for _ in range(60 if video else 20):     # Instagram downloads and processes the media first
         st = _graph("GET", cid, {"fields": "status_code", "access_token": tok}).get("status_code")
         if st == "FINISHED":
             break
         if st == "ERROR":
-            raise SocialError("אינסטגרם לא הצליח לעבד את התמונה")
-        time.sleep(3)
+            raise SocialError("אינסטגרם לא הצליח לעבד את " + ("הסרטון" if video else "התמונה"))
+        time.sleep(5 if video else 3)
+    else:
+        raise SocialError("אינסטגרם עוד מעבד את " + ("הסרטון" if video else "התמונה") + ". נסו \"לפרסם שוב\" בעוד כמה דקות.")
     r = _graph("POST", f"{acc['ig_id']}/media_publish", {"creation_id": cid, "access_token": tok}, timeout=90)
     mid = r.get("id")
     link = None

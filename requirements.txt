@@ -10,3 +10,4 @@ qrcode>=7.4,<9
 rembg==2.0.67
 onnxruntime>=1.20,<2
 opencv-python-headless>=4.10
+imageio-ffmpeg>=0.5,<1

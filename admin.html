@@ -607,6 +607,7 @@
                     <div id="soc-draft">טוען...</div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:12px;">
                         <input id="soc-new-note" placeholder="רעיון לפוסט (לא חובה), למשל: משהו לחנוכה" style="flex:1; min-width:200px; margin:0;">
+                        <select id="soc-new-media" style="width:auto; margin:0;"><option value="">לפי היום</option><option value="image">🖼️ תמונה</option><option value="video">🎬 סרטון</option></select>
                         <button class="btn" type="button" id="soc-new" style="max-width:220px;">✨ צור טיוטה עכשיו</button>
                     </div>
                     <p id="soc-msg" style="font-weight:bold; margin:6px 0 0;"></p>
@@ -620,6 +621,12 @@
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="soc-enabled" style="width:auto; margin:0;"> ליצור טיוטה אוטומטית כל יום</label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal;">בשעה <select id="soc-hour" style="width:auto; margin:0;"></select></label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="soc-prices" style="width:auto; margin:0;"> מותר לכתוב מחירים בפוסטים</label>
+                    <div style="margin:6px 0;">🎬 בימים האלה הטיוטה תהיה <b>סרטון קצר (רילס)</b> במקום תמונה:
+                        <div id="soc-vdays" style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;"></div></div>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">סגנון הסרטונים
+                        <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option></select></label>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">איכות
+                        <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">חסכוני (בערך 1.5 ₪ לסרטון)</option><option value="fast">פרימיום (בערך 3 ₪ לסרטון)</option></select></label>
                     <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
                     <p style="color:var(--muted); font-size:0.85em; margin-top:0;">מה ה-AI יודע על החנות כשהוא כותב. נבנה מהמידע באתר; אפשר לערוך ולהוסיף (למשל מילים שאסור, איך לפנות ללקוחות).</p>
                     <textarea id="soc-profile" rows="12" style="width:100%;"></textarea>
@@ -2285,9 +2292,20 @@
             if (!hs.options.length) for (let h = 6; h <= 19; h++) hs.add(new Option(String(h).padStart(2, '0') + ':00', h));
             hs.value = st.hour;
             document.getElementById('soc-prices').checked = st.allow_prices;
+            const vd = document.getElementById('soc-vdays');
+            if (!vd.children.length) [[6, "א'"], [0, "ב'"], [1, "ג'"], [2, "ד'"], [3, "ה'"], [4, "ו'"]].forEach(([n, l]) => {
+                const lab = document.createElement('label'); lab.style.cssText = 'display:flex; gap:4px; align-items:center; font-weight:normal; margin:0;';
+                lab.innerHTML = `<input type="checkbox" value="${n}" style="width:auto; margin:0;"> ${l}`;
+                lab.querySelector('input').addEventListener('change', () => document.getElementById('soc-save').click());
+                vd.appendChild(lab);
+            });
+            vd.querySelectorAll('input').forEach(i => i.checked = st.video_days.includes(+i.value));
             document.getElementById('soc-profile').value = st.profile;
+            document.getElementById('soc-vstyle').value = st.video_style;
+            document.getElementById('soc-vtier').value = st.video_tier;
             const warn = [];
             if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
+            if (!socData.gemini_key) warn.push('🎨 לתמונות AI ולסרטונים מונפשים חסר GEMINI_API_KEY ב-Railway (בינתיים התמונה מעוצבת אצלנו, בלי סרטונים)');
             if (!socData.meta_token) warn.push('⚠️ עוד לא הוגדר META_SYSTEM_USER_TOKEN ב-Railway (אפשר ליצור טיוטות, אבל לא לפרסם)');
             if (socData.upcoming.length) warn.push('🗓️ בקרוב: ' + socData.upcoming.map(([n, d]) => `${n} (${d ? 'בעוד ' + d + ' ימים' : 'היום'})`).join(', '));
             document.getElementById('soc-status').innerHTML = warn.map(escHtml).join('<br>');
@@ -2302,7 +2320,7 @@
                 const el = document.createElement('div');
                 el.style.cssText = 'display:flex; gap:10px; align-items:flex-start; border-bottom:1px solid var(--pink-light); padding:8px 0;';
                 el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
-                    <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
+                    <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${p.media === 'video' ? '🎬 ' : ''}${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
                     <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
                     ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a>` : ''}</div>`;
                 hist.appendChild(el);
@@ -2313,10 +2331,26 @@
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
+            const vidCost = socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈1.5 ₪';
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
-                    <img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:min(320px,100%); aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                    <div style="width:min(320px,100%);">
+                    ${p.media === 'video' && p.video_url
+                        ? `<video src="${escHtml(p.video_url)}" poster="${escHtml(p.frame_url || p.image_url)}" controls autoplay muted loop playsinline style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; background:#000;"></video>`
+                        : p.media === 'video' && p.frame_url
+                        ? `<div style="position:relative;"><img src="${escHtml(p.frame_url)}" alt="תחילת הסרטון" style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                           ${p.video_status === 'rendering'
+                             ? `<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">לוקח 2–5 דקות. אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>`
+                             : `<span style="position:absolute; top:10px; right:10px; background:rgba(0,0,0,.6); color:#fff; border-radius:20px; padding:3px 10px; font-size:0.8em;">תצוגה מקדימה · עוד לא סרטון</span>`}</div>`
+                        : `<img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">`}
+                    ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון:</b> ${escHtml(p.story)}</div>` : ''}
+                    ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
+                    ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
+                    ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
+                    ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
+                    </div>
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
+                        ${p.media === 'video' && p.video_status === 'rendering' && editable ? `<div style="color:var(--muted); font-size:0.85em;">אפשר לערוך את הטקסט בינתיים. "אשר ופרסם" יעבוד כשהסרטון מוכן.</div>` : ''}
                         ${p.error ? `<div style="color:#c62828; font-size:0.9em; margin:4px 0;">${escHtml(p.error)}</div>` : ''}
                         ${p.fb_link || p.ig_link ? `<div style="font-size:0.9em;">${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">✓ בפייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">✓ באינסטגרם</a>` : ''}</div>` : ''}
                         <label style="font-size:0.85em; margin-top:6px;">טקסט הפוסט (אפשר לערוך)</label>
@@ -2357,6 +2391,26 @@
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
+            const mediaBtn = box.querySelector('#soc-media');
+            if (mediaBtn) mediaBtn.onclick = async () => {
+                const to = p.media === 'video' ? 'image' : 'video';
+                busy(true, '');
+                try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/media`, 'POST', { media: to }); msg.textContent = ''; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            const vRetry = box.querySelector('#soc-video-retry');
+            if (vRetry) vRetry.onclick = async () => {
+                if (!confirm(`ליצור את הסרטון? עולה ${vidCost} בגוגל`)) return;
+                busy(true);
+                try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/video/retry`); msg.textContent = ''; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            if (p.media === 'video' && p.video_status === 'rendering') {
+                clearTimeout(window._socPoll);
+                window._socPoll = setTimeout(() => { if (document.getElementById('tab-page-social').classList.contains('active')) loadSocialTab(); }, 15000);
+            }
             const skip = box.querySelector('#soc-skip');
             if (skip) skip.onclick = async () => {
                 busy(true);
@@ -2369,7 +2423,7 @@
             const b = e.target, msg = document.getElementById('soc-msg');
             if (socData && socData.posts.some(p => p.status === 'draft') && !confirm('יש כבר טיוטה שמחכה. ליצור במקומה חדשה?')) return;
             b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = '✨ כותב פוסט ומכין תמונה... (חצי דקה בערך)';
-            try { await socCall('/api/admin/social/generate', 'POST', { note: document.getElementById('soc-new-note').value }); msg.textContent = ''; document.getElementById('soc-new-note').value = ''; }
+            try { await socCall('/api/admin/social/generate', 'POST', { note: document.getElementById('soc-new-note').value, media: document.getElementById('soc-new-media').value || null }); msg.textContent = ''; document.getElementById('soc-new-note').value = ''; }
             catch (err) { msg.style.color = '#d9534f'; msg.textContent = err.message; }
             b.disabled = false; loadSocialTab();
         };
@@ -2378,11 +2432,13 @@
             try {
                 await socCall('/api/admin/social/settings', 'PUT', { enabled: document.getElementById('soc-enabled').checked,
                     hour: +document.getElementById('soc-hour').value, allow_prices: document.getElementById('soc-prices').checked,
-                    profile: document.getElementById('soc-profile').value });
+                    profile: document.getElementById('soc-profile').value,
+                    video_days: [...document.querySelectorAll('#soc-vdays input:checked')].map(i => +i.value),
+                    video_style: document.getElementById('soc-vstyle').value, video_tier: document.getElementById('soc-vtier').value });
                 socSetMsg('✓ נשמר', true);
             } catch (e) { socSetMsg(e.message, false); }
         };
-        ['soc-enabled', 'soc-hour', 'soc-prices'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
+        ['soc-enabled', 'soc-hour', 'soc-prices', 'soc-vstyle', 'soc-vtier'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
         document.getElementById('soc-rebuild').onclick = async e => {
             if (document.getElementById('soc-profile').value.trim() && !confirm('לבנות את הפרופיל מחדש? מה שערכת בו יוחלף.')) return;
             e.target.disabled = true; socSetMsg('בונה פרופיל מהמידע באתר... (חצי דקה בערך)');
