@@ -477,7 +477,8 @@ def pick_models(tier="lite"):
     """The newest image model and video model this key can use (names change over time, so they are
     looked up rather than hard-coded). tier "lite" = cheapest video model, "fast" = better and pricier.
     GEMINI_IMAGE_MODEL / VEO_MODEL override."""
-    if _model_cache.get("t", 0) < time.time() - 6 * 3600:
+    # Refresh every 6 hours, and right away while no video model was seen (e.g. billing was just turned on)
+    if _model_cache.get("t", 0) < time.time() - (6 * 3600 if _model_cache.get("vid") else 300):
         models, token = [], None
         for _ in range(10):
             r = _gem("GET", "models?pageSize=200" + (f"&pageToken={token}" if token else ""))
@@ -496,6 +497,13 @@ def pick_models(tier="lite"):
     image = os.environ.get("GEMINI_IMAGE_MODEL") or (max(img, key=_version_key) if img else None)
     video = os.environ.get("VEO_MODEL") or (max(pool, key=_version_key) if pool else None)
     return image, video
+
+
+# Known Veo names, tried when the model list does not show one (the list does not always include video models)
+VEO_FALLBACK = {"lite": ["veo-3.1-lite-generate-preview", "veo-3.1-fast-generate-preview", "veo-3.0-fast-generate-001",
+                         "veo-3.1-generate-preview", "veo-3.0-generate-001", "veo-2.0-generate-001"],
+                "fast": ["veo-3.1-fast-generate-preview", "veo-3.0-fast-generate-001", "veo-3.1-generate-preview",
+                         "veo-3.0-generate-001", "veo-3.1-lite-generate-preview", "veo-2.0-generate-001"]}
 
 
 def _b64(data):
@@ -556,20 +564,31 @@ NEGATIVE = {"funny": "text, letters, words, subtitles, watermark, real people, s
 def ai_video(start_jpeg, prompt, max_wait=600, tier="lite", style="funny"):
     """A short animated clip with sound (Veo) that starts from our scene image. Returns MP4 bytes."""
     import base64
-    _, video_model = pick_models(tier)
-    if not video_model:
-        raise SocialError("לחשבון של גוגל AI אין מודל ליצירת סרטונים (Veo). צריך להפעיל חיוב בחשבון.")
+    _, found = pick_models(tier)
+    candidates = [found] if found else []
+    candidates += [m for m in VEO_FALLBACK.get(tier, VEO_FALLBACK["lite"]) if m not in candidates]
     body = {"instances": [{"prompt": prompt, "image": {"bytesBase64Encoded": _b64(start_jpeg), "mimeType": "image/jpeg"}}],
             "parameters": {"aspectRatio": "9:16", "durationSeconds": 8, "resolution": "720p",
                            "negativePrompt": NEGATIVE.get(style) or NEGATIVE["funny"]}}
-    try:
-        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
-    except SocialError as e:
-        if "(400)" not in str(e):
+    op, last = None, None
+    for model in candidates:
+        try:
+            try:
+                op = _gem("POST", f"models/{model}:predictLongRunning", body, timeout=120)
+            except SocialError as e:
+                if "(400)" not in str(e):
+                    raise
+                p2 = dict(body["parameters"]); p2.pop("durationSeconds", None); p2.pop("resolution", None)
+                op = _gem("POST", f"models/{model}:predictLongRunning", {**body, "parameters": p2}, timeout=120)
+            print(f"[SOCIAL] video model: {model}")
+            break
+        except SocialError as e:
+            last = e
+            if "(404)" in str(e) or "not found" in str(e).lower() or "not supported" in str(e).lower():
+                continue          # this name is not available for the key: try the next one
             raise
-        body["parameters"].pop("durationSeconds", None)        # some models take a fixed length / one resolution
-        body["parameters"].pop("resolution", None)
-        op = _gem("POST", f"models/{video_model}:predictLongRunning", body, timeout=120)
+    if op is None:
+        raise SocialError("לא מצאתי דגם סרטונים (Veo) שזמין למפתח הזה. " + (str(last)[:120] if last else ""))
     name = op.get("name")
     if not name:
         raise SocialError("גוגל AI לא התחיל ליצור את הסרטון")
