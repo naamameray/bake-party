@@ -2630,10 +2630,12 @@ def admin_list_products(search: str = "", only_unsorted: bool = False,
     limit = max(1, min(limit, 100))
     conn = get_conn(); cur = conn.cursor()
     conditions, params = [], []
-    if search:
-        # By name, or by barcode / supplier item code (saved from supplier invoices)
-        conditions.append("(p.name ILIKE %s OR p.barcode LIKE %s OR p.supplier_sku ILIKE %s)")
-        params += [f"%{search}%", f"%{search.strip()}%", f"%{search.strip()}%"]
+    if search.strip():
+        # By name, or by barcode / supplier item code (saved from supplier invoices).
+        # Every word must appear, in any order ("שוקולד מריר" finds "מריר שוקולד 70%").
+        for w in search.split()[:8]:
+            conditions.append("(p.name ILIKE %s OR p.barcode LIKE %s OR p.supplier_sku ILIKE %s)")
+            params += [f"%{w}%", f"%{w}%", f"%{w}%"]
     if only_unsorted:
         conditions.append("p.category_id IS NULL")
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
@@ -5510,7 +5512,7 @@ def _ai_check_guard(user_id):
                 f"אפשר לנסות שוב בעוד כ-{remaining_h} שעות, או לפנות אלינו ישירות בטלפון/וואטסאפ 🙏"
             )
 
-        today = date.today()
+        today = datetime.now(ISRAEL_TZ).date()
         cur.execute("SELECT message_count FROM ai_usage WHERE user_id = %s AND usage_date = %s;", (user_id, today))
         row = cur.fetchone()
         if row and row[0] >= AI_DAILY_LIMIT:
@@ -5529,7 +5531,7 @@ def _ai_record_usage_and_ontopic(user_id, on_topic):
     """
     conn = get_conn(); cur = conn.cursor()
     try:
-        today = date.today()
+        today = datetime.now(ISRAEL_TZ).date()
         cur.execute(
             "INSERT INTO ai_usage (user_id, usage_date, message_count) VALUES (%s, %s, 1) "
             "ON CONFLICT (user_id, usage_date) DO UPDATE SET message_count = ai_usage.message_count + 1;",
