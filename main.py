@@ -16,6 +16,8 @@ import hmac
 import secrets
 import time as time_module
 import os
+import io
+import re
 import uuid
 import psycopg2
 
@@ -319,6 +321,23 @@ try:
 
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS settings (key VARCHAR(50) PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS social_posts (
+            id           SERIAL PRIMARY KEY,
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            origin       TEXT NOT NULL DEFAULT 'manual',      -- auto (daily) / manual
+            status       TEXT NOT NULL DEFAULT 'draft',       -- draft, publishing, published, partial, failed, skipped, replaced
+            topic        TEXT,
+            product_ids  INT[] NOT NULL DEFAULT '{}',
+            caption      TEXT NOT NULL,
+            hashtags     TEXT NOT NULL DEFAULT '',
+            image_url    TEXT,
+            note         TEXT,
+            fb_post_id   TEXT, fb_link TEXT,
+            ig_media_id  TEXT, ig_link TEXT,
+            error        TEXT,
+            decided_at   TIMESTAMPTZ,
+            decided_by   TEXT
+        );
     """)
     init_cur.execute("""
         INSERT INTO settings (key, value) VALUES ('opening_time','09:00'),('closing_time','18:00'),
@@ -1864,6 +1883,7 @@ async def upload_image(file: UploadFile = File(...), studio: bool = False, sess:
             f.write(out["wide"])
         return {"url": f"/images/{base}.jpg", "wide_url": f"/images/{base}-wide.jpg"}
     try:
+        data, ext = _shrink_image_bytes(data, ext)
         filename = f"{uuid.uuid4().hex}.{ext}"
         with open(os.path.join(IMAGES_DIR, filename), "wb") as f:
             f.write(data)
@@ -2227,6 +2247,7 @@ async def library_upload(file: UploadFile = File(...), label: str = "", product_
     ext = _image_kind(data)
     if not ext:
         raise HTTPException(status_code=400, detail="הקובץ לא נראה כמו תמונה")
+    data, ext = _shrink_image_bytes(data, ext)      # phone photos are 3-6MB; 2000px is plenty
     name = f"lib-{uuid.uuid4().hex}.{ext}"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
         f.write(data)
@@ -2355,6 +2376,139 @@ def library_delete(photo_id: int, sess: dict = Depends(require_staff)):
             except OSError:
                 pass
     return {"ok": True}
+
+def _shrink_image_bytes(data, ext, max_side=2000, min_bytes=900_000):
+    """Large photos are scaled down to max_side px (same format). Small files and GIFs stay as they are."""
+    ext = (ext or "jpg").lower().replace("jpeg", "jpg")
+    if len(data) < min_bytes or ext == "gif":
+        return data, ext
+    try:
+        from PIL import Image, ImageOps
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+        buf = io.BytesIO()
+        if ext == "png":
+            img.save(buf, "PNG", optimize=True)
+        elif ext == "webp":
+            img.save(buf, "WEBP", quality=85)
+        else:
+            img.convert("RGB").save(buf, "JPEG", quality=85, optimize=True); ext = "jpg"
+        out = buf.getvalue()
+        return (out, ext) if len(out) < len(data) else (data, ext)
+    except Exception as e:
+        print(f"[IMG] shrink failed, keeping the original: {e}")
+        return data, ext
+
+# ---------------------------------------------------------------- Storage (the images volume)
+_IMG_RE = re.compile(r"/images/([A-Za-z0-9_.-]+)")
+
+def _images_in_use(cur):
+    """Every file name some record points to (plus the "-wide" Wolt copy of each)."""
+    used = set()
+    for sql in ("SELECT image_url FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
+                "SELECT avatar_url FROM users", "SELECT image_url FROM order_items",
+                "SELECT url FROM photo_library", "SELECT original_url FROM photo_library",
+                "SELECT value FROM settings", "SELECT image_url FROM social_posts"):
+        try:
+            cur.execute("SAVEPOINT sp_img;")
+            cur.execute(sql + ";")
+            for (v,) in cur.fetchall():
+                for fn in _IMG_RE.findall(v or ""):
+                    used.add(fn)
+                    if fn.endswith(".jpg"):
+                        used.add(fn[:-4] + "-wide.jpg")
+            cur.execute("RELEASE SAVEPOINT sp_img;")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT sp_img;")
+    return used
+
+def _storage_report(cur, grace_days=3):
+    import shutil
+    used = _images_in_use(cur)
+    now = time_module.time()
+    rep = {"files": 0, "bytes": 0, "unused_files": 0, "unused_bytes": 0, "large_files": 0, "large_bytes": 0}
+    unused, large = [], []
+    for fn in os.listdir(IMAGES_DIR):
+        path = os.path.join(IMAGES_DIR, fn)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        rep["files"] += 1; rep["bytes"] += st.st_size
+        if fn not in used:
+            if now - st.st_mtime > grace_days * 86400:      # fresh files may be an edit in progress
+                rep["unused_files"] += 1; rep["unused_bytes"] += st.st_size; unused.append(path)
+        elif st.st_size >= 900_000 and not fn.endswith(".gif"):
+            rep["large_files"] += 1; rep["large_bytes"] += st.st_size; large.append(path)
+    du = shutil.disk_usage(IMAGES_DIR)
+    rep.update({"disk_total": du.total, "disk_used": du.used, "disk_free": du.free,
+                "percent": round(du.used * 100 / du.total, 1) if du.total else None})
+    return rep, unused, large
+
+@app.get("/api/admin/storage")
+def admin_storage(sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        rep, _, _ = _storage_report(cur)
+    finally:
+        cur.close(); conn.close()
+    return rep
+
+@app.post("/api/admin/storage/cleanup")
+def admin_storage_cleanup(sess: dict = Depends(require_admin)):
+    """Deletes image files no record uses (older than 3 days) and scales down big photos in use
+    (same file name, so nothing that points to them breaks)."""
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        before, unused, large = _storage_report(cur)
+    finally:
+        cur.close(); conn.close()
+    deleted = freed = shrunk = 0
+    for path in unused:
+        try:
+            sz = os.path.getsize(path); os.remove(path); deleted += 1; freed += sz
+        except OSError:
+            pass
+    for path in large:
+        ext = path.rsplit(".", 1)[-1].lower()
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            out, new_ext = _shrink_image_bytes(data, ext)
+            if len(out) < len(data) and (new_ext == ext or (ext == "jpeg" and new_ext == "jpg")):
+                tmp = path + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(out)
+                os.replace(tmp, path); shrunk += 1; freed += len(data) - len(out)
+        except Exception as e:
+            print(f"[STORAGE] shrink {os.path.basename(path)} failed: {e}")
+    _audit(sess, "storage_cleanup", "storage", None, {"deleted": deleted, "shrunk": shrunk, "freed_mb": round(freed / 1e6, 1)})
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        after, _, _ = _storage_report(cur)
+    finally:
+        cur.close(); conn.close()
+    return {"deleted": deleted, "shrunk": shrunk, "freed": freed, "before": before, "after": after}
+
+def run_storage_watch():
+    """Once a day: warn the admins when the images volume is over 85% full."""
+    import shutil
+    du = shutil.disk_usage(IMAGES_DIR)
+    pct = du.used * 100 / du.total if du.total else 0
+    if pct < 85:
+        return
+    today = datetime.now(ISRAEL_TZ).date().isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if _setting_get(cur, "storage_warned") == today:
+            return
+        _setting_set(cur, "storage_warned", today); conn.commit()
+    finally:
+        cur.close(); conn.close()
+    push_to_admins("💾 האחסון של התמונות כמעט מלא", f"{pct:.0f}% בשימוש. בפאנל ← צוות ומשתמשים ← \"ניקוי אחסון\".",
+                   "/admin.html#staff")
 
 def _image_in_use(url):
     conn = get_conn(); cur = conn.cursor()
@@ -3419,6 +3573,7 @@ async def _start_background_jobs():
     asyncio.create_task(_backup_loop())
     asyncio.create_task(_wolt_maintenance_loop())
     asyncio.create_task(_wolt_items_loop())
+    asyncio.create_task(_social_loop())
 
 class PushSubBody(BaseModel):
     endpoint: str
@@ -7946,6 +8101,309 @@ async def _backup_loop():
             print(f"[BACKUP] error: {e}")
         await asyncio.sleep(3600)
 
+
+# ============================================================ Social media (daily post drafts)
+import social
+
+SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1"}
+
+def _social_settings(cur):
+    cur.execute("SELECT key, value FROM settings WHERE key LIKE 'social_%%';")
+    d = dict(cur.fetchall())
+    return {"enabled": d.get("social_enabled", SOCIAL_DEFAULTS["social_enabled"]) == "1",
+            "hour": int(d.get("social_hour") or SOCIAL_DEFAULTS["social_hour"]),
+            "allow_prices": d.get("social_prices", SOCIAL_DEFAULTS["social_prices"]) == "1",
+            "profile": d.get("social_profile") or ""}
+
+def _social_site_facts(cur):
+    """What the site knows about the store, as text for building the business profile."""
+    c = _get_contact()
+    lines = ["Store: Bake & Party (באתר: \"כל מה שצריך לאפייה ולמסיבה, במקום אחד\"). Family store.",
+             f"Address: {c['address']}. Phone/WhatsApp: {c['phone']}.",
+             f"Hours: {_setting_get(cur, 'opening_time') or '09:00'}-{_setting_get(cur, 'closing_time') or '18:00'}, closed on Saturday.",
+             "How to buy: order on the website for pickup from the store; deliveries by arrangement over 200 ILS; also on Wolt.", ""]
+    cur.execute("""SELECT m.id, m.name, COUNT(p.id) FROM Categories m
+                   LEFT JOIN Categories s ON s.parent_id = m.id
+                   LEFT JOIN Products p ON (p.category_id = m.id OR p.category_id = s.id) AND NOT p.hidden
+                   WHERE m.parent_id IS NULL GROUP BY m.id, m.name, m.sort_order ORDER BY m.sort_order, m.id;""")
+    mains = cur.fetchall()
+    lines.append("Main categories (products):")
+    for mid, name, n in mains:
+        cur.execute("""SELECT p.name, p.price FROM Products p LEFT JOIN Categories s ON s.id = p.category_id
+                       WHERE (p.category_id = %s OR s.parent_id = %s) AND NOT p.hidden AND p.stock_quantity > 0
+                       ORDER BY random() LIMIT 6;""", (mid, mid))
+        ex = "; ".join(f"{a} (₪{float(b):.2f})" for a, b in cur.fetchall())
+        lines.append(f"- {name} ({n}): {ex}")
+    cur.execute("SELECT COUNT(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY price), MIN(price), MAX(price) FROM Products WHERE NOT hidden;")
+    n, med, lo, hi = cur.fetchone()
+    if n:
+        lines.append(f"\n{n} products, prices ₪{float(lo):.2f}-₪{float(hi):.2f}, median ₪{float(med):.2f}.")
+    try:
+        cur.execute("SAVEPOINT sp_faq;")
+        cur.execute("SELECT question, answer FROM faq_items WHERE published ORDER BY hit_count DESC LIMIT 8;")
+        faq = cur.fetchall()
+        if faq:
+            lines.append("\nFAQ from the site:")
+            lines += [f"Q: {q}\nA: {a}" for q, a in faq]
+    except Exception:
+        cur.execute("ROLLBACK TO SAVEPOINT sp_faq;")
+    return "\n".join(lines)
+
+def _social_build_profile():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        facts = _social_site_facts(cur)
+    finally:
+        cur.close(); conn.close()
+    prof = social.build_profile(facts)
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, "social_profile", prof); conn.commit(); cur.close(); conn.close()
+    return prof
+
+def _social_post_row(r):
+    return {"id": r[0], "created_at": r[1].isoformat() if r[1] else None, "origin": r[2], "status": r[3], "topic": r[4],
+            "product_ids": list(r[5] or []), "caption": r[6], "hashtags": r[7], "image_url": r[8], "note": r[9],
+            "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
+            "decided_by": r[14]}
+
+_SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
+                           fb_link, ig_link, error, decided_at, decided_by FROM social_posts"""
+
+def social_generate(origin="manual", note=None, replace_id=None):
+    """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
+    marked 'replaced'. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        st = _social_settings(cur)
+        cur.execute("""SELECT topic, caption, product_ids FROM social_posts
+                       WHERE status IN ('published', 'partial', 'draft', 'skipped', 'replaced')
+                       ORDER BY created_at DESC LIMIT 25;""")
+        hist = cur.fetchall()
+        recent_topics = [h[0] or h[1][:60] for h in hist[:15]]
+        cur.execute("""SELECT unnest(product_ids) FROM social_posts
+                       WHERE status IN ('published', 'partial', 'draft') AND created_at > NOW() - INTERVAL '60 days';""")
+        used = {r[0] for r in cur.fetchall()}
+        cur.execute("""SELECT * FROM (
+                           SELECT DISTINCT ON (p.category_id) p.id, p.name, COALESCE(c.name, ''), p.price, p.image_url
+                           FROM Products p LEFT JOIN Categories c ON c.id = p.category_id
+                           WHERE NOT p.hidden AND p.stock_quantity > 0 AND p.category_id IS NOT NULL
+                             AND p.image_url LIKE '/images/%%' AND NOT (p.id = ANY(%s))
+                           ORDER BY p.category_id, random()) t
+                       ORDER BY random() LIMIT 24;""", (list(used) or [0],))
+        cands = [{"id": r[0], "name": r[1], "category": r[2], "price": float(r[3]), "image": r[4]} for r in cur.fetchall()
+                 if os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(r[4])))]
+        prev = None
+        if replace_id:
+            cur.execute("SELECT caption FROM social_posts WHERE id = %s;", (replace_id,))
+            pr = cur.fetchone(); prev = pr[0] if pr else None
+    finally:
+        cur.close(); conn.close()
+    if not cands:
+        raise social.SocialError("אין מוצרים במלאי עם תמונה שעוד לא פורסמו לאחרונה")
+    profile = st["profile"] or _social_build_profile()
+    today = datetime.now(ISRAEL_TZ).date()
+    post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev)
+    by_id = {c["id"]: c for c in cands}
+    paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
+    jpg = social.compose_image(paths, os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"))
+    name = f"social-{uuid.uuid4().hex}.jpg"
+    with open(os.path.join(IMAGES_DIR, name), "wb") as f:
+        f.write(jpg)
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET status = 'replaced' WHERE status = 'draft';")
+    cur.execute(f"""INSERT INTO social_posts (origin, topic, product_ids, caption, hashtags, image_url, note)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id;""",
+                (origin, post["topic"][:200], post["product_ids"], post["caption"], " ".join(post["hashtags"]),
+                 f"/images/{name}", (note or None)))
+    pid = cur.fetchone()[0]
+    cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (pid,))
+    row = _social_post_row(cur.fetchone())
+    conn.commit(); cur.close(); conn.close()
+    return row
+
+def _social_full_text(caption, hashtags):
+    return caption.strip() + ("\n\n" + hashtags.strip() if hashtags and hashtags.strip() else "")
+
+def social_publish(post_id, who):
+    """Publishes an approved draft to Facebook and Instagram. Retrying a failed/partial post only redoes
+    the platform that failed. The status change is atomic, so a double tap can't post twice."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""UPDATE social_posts SET status = 'publishing', error = NULL
+                   WHERE id = %s AND status IN ('draft', 'failed', 'partial')
+                   RETURNING caption, hashtags, image_url, fb_post_id, ig_media_id;""", (post_id,))
+    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=409, detail="הפוסט כבר פורסם, דולג או שיש גרסה חדשה יותר")
+    caption, tags, img, fb_id, ig_id = r
+    text, url = _social_full_text(caption, tags), SITE_URL + img
+    errors, fb_link, ig_link = [], None, None
+    try:
+        acc = social.find_accounts()
+    except social.SocialError as e:
+        acc = None; errors.append(str(e))
+    if acc and not fb_id:
+        try:
+            fb_id, fb_link = social.publish_facebook(acc, url, text)
+        except social.SocialError as e:
+            errors.append("פייסבוק: " + str(e))
+    if acc and not ig_id:
+        try:
+            ig_id, ig_link = social.publish_instagram(acc, url, text)
+        except social.SocialError as e:
+            errors.append("אינסטגרם: " + str(e))
+    status = "published" if fb_id and ig_id else ("partial" if fb_id or ig_id else "failed")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""UPDATE social_posts SET status = %s, error = %s, decided_at = COALESCE(decided_at, NOW()), decided_by = %s,
+                       fb_post_id = %s, fb_link = COALESCE(%s, fb_link), ig_media_id = %s, ig_link = COALESCE(%s, ig_link)
+                   WHERE id = %s;""", (status, " · ".join(errors) or None, who, fb_id, fb_link, ig_id, ig_link, post_id))
+    cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (post_id,))
+    row = _social_post_row(cur.fetchone())
+    conn.commit(); cur.close(); conn.close()
+    return row
+
+def run_social_daily(now=None):
+    """Called every few minutes: at the set hour (Sun-Fri, not on holidays / closed days) makes the day's
+    draft once and notifies the admins. Never publishes by itself."""
+    now = now or datetime.now(ISRAEL_TZ)
+    today = now.date()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        st = _social_settings(cur)
+        if not st["enabled"] or not (st["hour"] <= now.hour < 20) or social.is_rest_day(today):
+            return {"skipped": "not_now"}
+        cur.execute("SELECT 1 FROM special_days WHERE holiday_date = %s AND is_closed;", (today,))
+        if cur.fetchone():
+            return {"skipped": "closed_day"}
+        # Claim today's run atomically (safe with several workers)
+        cur.execute("""INSERT INTO settings (key, value) VALUES ('social_last_auto', %s)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                       WHERE settings.value IS DISTINCT FROM EXCLUDED.value RETURNING key;""", (today.isoformat(),))
+        if not cur.fetchone():
+            return {"skipped": "done_today"}
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+    try:
+        post = social_generate("auto")
+    except Exception as e:
+        msg = str(e) if isinstance(e, social.SocialError) else "שגיאה לא צפויה"
+        print(f"[SOCIAL] daily draft failed: {e}")
+        push_to_admins("📣 לא הצלחתי להכין את הפוסט של היום", msg[:150], "/admin.html#social")
+        return {"error": msg}
+    push_to_admins("📣 הפוסט של היום מחכה לאישור", post["caption"][:120], "/admin.html#social")
+    return {"created": post["id"]}
+
+async def _social_loop():
+    import asyncio
+    await asyncio.sleep(90)
+    while True:
+        for job in (run_social_daily, run_storage_watch):
+            try:
+                await asyncio.get_event_loop().run_in_executor(None, job)
+            except Exception as e:
+                print(f"[SOCIAL] {job.__name__} error: {e}")
+        await asyncio.sleep(300)
+
+class SocialSettingsBody(BaseModel):
+    enabled: Optional[bool] = None
+    hour: Optional[int] = None
+    allow_prices: Optional[bool] = None
+    profile: Optional[str] = None
+
+class SocialNoteBody(BaseModel):
+    note: Optional[str] = None
+
+class SocialEditBody(BaseModel):
+    caption: str
+    hashtags: str = ""
+
+def _social_err(e):
+    raise HTTPException(status_code=502, detail=str(e))
+
+@app.get("/api/admin/social")
+def admin_social(sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    st = _social_settings(cur)
+    cur.execute(_SOCIAL_SELECT + " WHERE status <> 'replaced' ORDER BY created_at DESC LIMIT 40;")
+    posts = [_social_post_row(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    now = datetime.now(ISRAEL_TZ)
+    return {"settings": st, "posts": posts, "meta_token": bool(social.meta_token()),
+            "ai_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "today_rest": social.is_rest_day(now.date()), "upcoming": social.upcoming_holidays(now.date(), 30)}
+
+@app.put("/api/admin/social/settings")
+def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    if body.enabled is not None:
+        _setting_set(cur, "social_enabled", "1" if body.enabled else "0")
+    if body.hour is not None:
+        _setting_set(cur, "social_hour", str(max(6, min(19, body.hour))))
+    if body.allow_prices is not None:
+        _setting_set(cur, "social_prices", "1" if body.allow_prices else "0")
+    if body.profile is not None:
+        _setting_set(cur, "social_profile", body.profile.strip()[:8000])
+    conn.commit(); cur.close(); conn.close()
+    return {"ok": True}
+
+@app.get("/api/admin/social/meta-check")
+def admin_social_meta_check(sess: dict = Depends(require_admin)):
+    try:
+        a = social.find_accounts()
+    except social.SocialError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "page_name": a["page_name"], "ig_username": a["ig_username"], "has_instagram": bool(a["ig_id"])}
+
+@app.post("/api/admin/social/profile/rebuild")
+def admin_social_profile_rebuild(sess: dict = Depends(require_admin)):
+    try:
+        return {"profile": _social_build_profile()}
+    except social.SocialError as e:
+        _social_err(e)
+
+@app.post("/api/admin/social/generate")
+def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_admin)):
+    try:
+        return social_generate("manual", (body.note or "").strip()[:500] or None)
+    except social.SocialError as e:
+        _social_err(e)
+
+@app.post("/api/admin/social/posts/{post_id}/regenerate")
+def admin_social_regenerate(post_id: int, body: SocialNoteBody, sess: dict = Depends(require_admin)):
+    try:
+        return social_generate("manual", (body.note or "").strip()[:500] or None, replace_id=post_id)
+    except social.SocialError as e:
+        _social_err(e)
+
+@app.patch("/api/admin/social/posts/{post_id}")
+def admin_social_edit(post_id: int, body: SocialEditBody, sess: dict = Depends(require_admin)):
+    if not body.caption.strip():
+        raise HTTPException(status_code=400, detail="הטקסט ריק")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET caption = %s, hashtags = %s WHERE id = %s AND status IN ('draft', 'failed') RETURNING id;",
+                (body.caption.strip()[:2100], body.hashtags.strip()[:600], post_id))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not ok:
+        raise HTTPException(status_code=409, detail="אפשר לערוך רק טיוטה שעוד לא פורסמה")
+    return {"ok": True}
+
+@app.post("/api/admin/social/posts/{post_id}/approve")
+def admin_social_approve(post_id: int, sess: dict = Depends(require_admin)):
+    row = social_publish(post_id, sess.get("name"))
+    _audit(sess, "social_publish", "social_post", post_id, {"status": row["status"]})
+    return row
+
+@app.post("/api/admin/social/posts/{post_id}/skip")
+def admin_social_skip(post_id: int, sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""UPDATE social_posts SET status = 'skipped', decided_at = NOW(), decided_by = %s
+                   WHERE id = %s AND status IN ('draft', 'failed') RETURNING id;""", (sess.get("name"), post_id))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not ok:
+        raise HTTPException(status_code=409, detail="הפוסט כבר טופל")
+    return {"ok": True}
+
+STATIC_DIR_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # --- Static files (HTML, logo, robots.txt) ---
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))

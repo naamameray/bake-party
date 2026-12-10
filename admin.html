@@ -262,6 +262,7 @@
             <button class="tab-btn" type="button" id="tab-btn-notify" onclick="switchTab('notify')">📣 הודעות</button>
             <button class="tab-btn" type="button" id="tab-btn-pay" onclick="switchTab('pay')">⏱️ שעות ושכר</button>
             <button class="tab-btn" type="button" id="tab-btn-ailog" onclick="switchTab('ailog')">🤖 שיחות עם ה-AI</button>
+            <button class="tab-btn" type="button" id="tab-btn-social" onclick="switchTab('social')">📸 רשתות חברתיות <span id="soc-badge"></span></button>
         </div>
 
         <div class="container">
@@ -504,6 +505,13 @@
                     <button class="btn" type="button" onclick="downloadBackup(this)">הורדת גיבוי מלא</button>
                     <p id="backup-msg" style="font-weight:bold; margin:6px 0 0;"></p>
                 </div>
+                <div class="card" id="storage-card">
+                    <h2>🗄️ אחסון תמונות</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">כל התמונות של האתר נשמרות בכונן ב-Railway. כשהוא מתמלא, אי אפשר להעלות תמונות חדשות. הניקוי מוחק רק קבצים שאף מוצר, קטגוריה, ביקורת או תמונה במאגר לא משתמשים בהם (וגם לא מ-3 הימים האחרונים), ומקטין צילומים גדולים במיוחד בלי לשנות איך הם נראים באתר.</p>
+                    <div id="storage-state">טוען...</div>
+                    <button class="btn" type="button" id="storage-clean" style="margin-top:8px;">🧹 ניקוי אחסון</button>
+                    <p id="storage-msg" style="font-weight:bold; margin:6px 0 0;"></p>
+                </div>
                 <div class="card">
                     <h2>פעולות אחרונות (יומן)</h2>
                     <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">כל הוספה, שינוי תפקיד, השבתה ואיפוס סיסמה נרשמים כאן עם שם מי שביצע. אי אפשר לערוך או למחוק את היומן.</p>
@@ -588,6 +596,39 @@
                         <span id="ailog-summary" style="color:var(--muted); font-size:0.9em;"></span>
                     </div>
                     <div id="ailog-list">טוען...</div>
+                </div>
+            </div>
+
+            <div class="tab-page" id="tab-page-social">
+                <div class="card">
+                    <h2>📸 הפוסט של היום</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">כל יום בשעה שנבחרה (א'–ו', לא בשבת ובחגים) נוצרת טיוטה לאינסטגרם ולפייסבוק, ומגיעה אלייך התראה. <b>שום דבר לא מתפרסם בלי לחיצה על "אשר ופרסם".</b></p>
+                    <div id="soc-status" style="font-size:0.9em; margin-bottom:10px;"></div>
+                    <div id="soc-draft">טוען...</div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:12px;">
+                        <input id="soc-new-note" placeholder="רעיון לפוסט (לא חובה), למשל: משהו לחנוכה" style="flex:1; min-width:200px; margin:0;">
+                        <button class="btn" type="button" id="soc-new" style="max-width:220px;">✨ צור טיוטה עכשיו</button>
+                    </div>
+                    <p id="soc-msg" style="font-weight:bold; margin:6px 0 0;"></p>
+                </div>
+                <div class="card">
+                    <h2>📜 היסטוריה</h2>
+                    <div id="soc-history">טוען...</div>
+                </div>
+                <div class="card">
+                    <h2>⚙️ הגדרות</h2>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="soc-enabled" style="width:auto; margin:0;"> ליצור טיוטה אוטומטית כל יום</label>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal;">בשעה <select id="soc-hour" style="width:auto; margin:0;"></select></label>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="soc-prices" style="width:auto; margin:0;"> מותר לכתוב מחירים בפוסטים</label>
+                    <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
+                    <p style="color:var(--muted); font-size:0.85em; margin-top:0;">מה ה-AI יודע על החנות כשהוא כותב. נבנה מהמידע באתר; אפשר לערוך ולהוסיף (למשל מילים שאסור, איך לפנות ללקוחות).</p>
+                    <textarea id="soc-profile" rows="12" style="width:100%;"></textarea>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                        <button class="btn" type="button" id="soc-save" style="max-width:160px;">💾 שמירה</button>
+                        <button class="btn" type="button" id="soc-rebuild" style="max-width:260px; background:#fff; color:var(--pink-dark,#c2185b); border:1.5px solid var(--pink-dark,#c2185b);">🔄 לבנות מחדש מהאתר</button>
+                        <button class="btn" type="button" id="soc-check" style="max-width:260px; background:#fff; color:#333; border:1.5px solid #999;">🔌 בדיקת חיבור לפייסבוק ואינסטגרם</button>
+                    </div>
+                    <p id="soc-set-msg" style="font-weight:bold; margin:6px 0 0;"></p>
                 </div>
             </div>
 
@@ -858,6 +899,10 @@
             if (name === 'faq') loadFaqTab();
             if (name === 'staff') { loadStaffTab(); loadAuditLog(); loadTwoFactor(); }
             if (name === 'ailog') loadAiLogTab();
+            document.getElementById('tab-btn-social').classList.toggle('active', name === 'social');
+            document.getElementById('tab-page-social').classList.toggle('active', name === 'social');
+            if (name === 'social') loadSocialTab();
+            if (name === 'staff') loadStorage();
         };
 
         // --- Reviews tab ---
@@ -1789,7 +1834,7 @@
 
         // ===================== Staff and users =====================
         const ROLE_LABELS = { admin: 'מנהל', employee: 'עובד', customer: 'לקוח' };
-        const AUDIT_LABELS = { user_create: 'יצירת משתמש', user_update: 'עדכון משתמש', password_reset: 'איפוס סיסמה', password_change: 'החלפת סיסמה', rate_change: 'שינוי תעריף', shift_create: 'הוספת משמרת', shift_update: 'תיקון משמרת', shift_delete: 'מחיקת משמרת', push_send: 'שליחת הודעה', wolt_import: 'ייבוא מוולט', '2fa_enabled': 'הפעלת אימות דו-שלבי', '2fa_disabled': 'כיבוי אימות דו-שלבי', '2fa_backup_code_used': 'כניסה עם קוד גיבוי', password_reset_by_email: 'איפוס סיסמה במייל', backup_download: 'הורדת גיבוי', invoice_apply: 'קליטת חשבונית', invoice_delete: 'מחיקת טיוטת חשבונית', product_delete: 'מחיקת מוצר', auto_images: 'חיפוש תמונות אוטומטי', wolt_copy_images: 'העתקת תמונות מוולט', wolt_content_done: 'עדכון שמות/תמונות בוולט', wolt_sync_paused: 'עצירת עדכונים לוולט', wolt_sync_resumed: 'המשך עדכונים לוולט' };
+        const AUDIT_LABELS = { user_create: 'יצירת משתמש', user_update: 'עדכון משתמש', password_reset: 'איפוס סיסמה', password_change: 'החלפת סיסמה', rate_change: 'שינוי תעריף', shift_create: 'הוספת משמרת', shift_update: 'תיקון משמרת', shift_delete: 'מחיקת משמרת', push_send: 'שליחת הודעה', wolt_import: 'ייבוא מוולט', '2fa_enabled': 'הפעלת אימות דו-שלבי', '2fa_disabled': 'כיבוי אימות דו-שלבי', '2fa_backup_code_used': 'כניסה עם קוד גיבוי', password_reset_by_email: 'איפוס סיסמה במייל', backup_download: 'הורדת גיבוי', invoice_apply: 'קליטת חשבונית', invoice_delete: 'מחיקת טיוטת חשבונית', product_delete: 'מחיקת מוצר', auto_images: 'חיפוש תמונות אוטומטי', wolt_copy_images: 'העתקת תמונות מוולט', wolt_content_done: 'עדכון שמות/תמונות בוולט', wolt_sync_paused: 'עצירת עדכונים לוולט', wolt_sync_resumed: 'המשך עדכונים לוולט', social_publish: 'פרסום ברשתות', storage_cleanup: 'ניקוי אחסון' };
 
         async function loadStaffTab() {
             const list = document.getElementById('st-list');
@@ -2198,6 +2243,163 @@
                 loadInvoiceHistory(); loadAuditLog();
             } catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; btn.disabled = false; }
         }
+        // ----- Storage (images volume) -----
+        const mb = b => (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + 'MB';
+        async function loadStorage() {
+            const box = document.getElementById('storage-state'); if (!box) return;
+            try {
+                const r = await fetch(`${API}/api/admin/storage`, { headers: authHeaders() }); if (!r.ok) throw new Error();
+                const d = await r.json();
+                const pct = d.percent ?? 0, col = pct >= 90 ? '#c62828' : pct >= 75 ? '#c77700' : 'var(--ok)';
+                box.innerHTML = `<div style="background:#eee; border-radius:8px; height:14px; overflow:hidden;"><div style="width:${Math.min(100, pct)}%; height:100%; background:${col};"></div></div>
+                    <div style="margin-top:6px;"><b style="color:${col};">${pct}% בשימוש</b> · פנוי ${mb(d.disk_free)} מתוך ${mb(d.disk_total)}</div>
+                    <div style="font-size:0.9em; color:var(--muted);">${d.files} קבצים (${mb(d.bytes)}) · לא בשימוש: ${d.unused_files} (${mb(d.unused_bytes)}) · צילומים גדולים להקטנה: ${d.large_files} (${mb(d.large_bytes)})</div>`;
+            } catch (e) { box.textContent = 'לא הצלחתי לטעון את מצב האחסון'; }
+        }
+        document.getElementById('storage-clean').onclick = async e => {
+            const b = e.target, msg = document.getElementById('storage-msg');
+            if (!confirm('למחוק תמונות שאף דבר באתר לא משתמש בהן, ולהקטין צילומים גדולים? תמונות של מוצרים לא נמחקות.')) return;
+            b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = 'מנקה... (יכול לקחת דקה)';
+            try {
+                const r = await fetch(`${API}/api/admin/storage/cleanup`, { method: 'POST', headers: authHeaders() });
+                const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                msg.style.color = 'var(--ok)'; msg.textContent = `✓ נמחקו ${d.deleted} קבצים, הוקטנו ${d.shrunk} צילומים. התפנו ${mb(d.freed)}.`;
+                loadStorage();
+            } catch (err) { msg.style.color = '#d9534f'; msg.textContent = err.message; }
+            b.disabled = false;
+        };
+
+        // ----- Social media: daily post drafts -----
+        const SOC_ST = { draft: ['📝 מחכה לאישור', '#c77700'], publishing: ['⏳ מפרסם...', '#c77700'], published: ['✓ פורסם', 'var(--ok)'],
+            partial: ['⚠️ פורסם חלקית', '#c62828'], failed: ['✗ הפרסום נכשל', '#c62828'], skipped: ['דולג', '#888'] };
+        let socData = null;
+        async function socCall(url, method = 'POST', body) {
+            const r = await fetch(API + url, { method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined });
+            const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה'); return d;
+        }
+        async function loadSocialTab() {
+            try { socData = await socCall('/api/admin/social', 'GET'); } catch (e) { document.getElementById('soc-draft').textContent = e.message; return; }
+            const st = socData.settings;
+            document.getElementById('soc-enabled').checked = st.enabled;
+            const hs = document.getElementById('soc-hour');
+            if (!hs.options.length) for (let h = 6; h <= 19; h++) hs.add(new Option(String(h).padStart(2, '0') + ':00', h));
+            hs.value = st.hour;
+            document.getElementById('soc-prices').checked = st.allow_prices;
+            document.getElementById('soc-profile').value = st.profile;
+            const warn = [];
+            if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
+            if (!socData.meta_token) warn.push('⚠️ עוד לא הוגדר META_SYSTEM_USER_TOKEN ב-Railway (אפשר ליצור טיוטות, אבל לא לפרסם)');
+            if (socData.upcoming.length) warn.push('🗓️ בקרוב: ' + socData.upcoming.map(([n, d]) => `${n} (${d ? 'בעוד ' + d + ' ימים' : 'היום'})`).join(', '));
+            document.getElementById('soc-status').innerHTML = warn.map(escHtml).join('<br>');
+            const draft = socData.posts.find(p => ['draft', 'failed', 'partial', 'publishing'].includes(p.status));
+            renderSocDraft(draft);
+            document.getElementById('soc-badge').textContent = draft && draft.status === 'draft' ? '🔴' : '';
+            const hist = document.getElementById('soc-history');
+            const done = socData.posts.filter(p => p !== draft);
+            hist.innerHTML = done.length ? '' : '<p style="color:var(--muted);">עוד אין פוסטים.</p>';
+            done.forEach(p => {
+                const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
+                const el = document.createElement('div');
+                el.style.cssText = 'display:flex; gap:10px; align-items:flex-start; border-bottom:1px solid var(--pink-light); padding:8px 0;';
+                el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
+                    <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
+                    <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
+                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a>` : ''}</div>`;
+                hist.appendChild(el);
+            });
+        }
+        function renderSocDraft(p) {
+            const box = document.getElementById('soc-draft');
+            if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
+            const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
+            const editable = p.status === 'draft' || p.status === 'failed';
+            box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
+                    <img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:min(320px,100%); aspect-ratio:1; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
+                    <div style="flex:1; min-width:240px;">
+                        <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
+                        ${p.error ? `<div style="color:#c62828; font-size:0.9em; margin:4px 0;">${escHtml(p.error)}</div>` : ''}
+                        ${p.fb_link || p.ig_link ? `<div style="font-size:0.9em;">${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">✓ בפייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">✓ באינסטגרם</a>` : ''}</div>` : ''}
+                        <label style="font-size:0.85em; margin-top:6px;">טקסט הפוסט (אפשר לערוך)</label>
+                        <textarea id="soc-caption" rows="8" style="width:100%;" ${editable ? '' : 'disabled'}></textarea>
+                        <label style="font-size:0.85em;">האשטגים</label>
+                        <textarea id="soc-tags" rows="2" dir="auto" style="width:100%;" ${editable ? '' : 'disabled'}></textarea>
+                    </div></div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                    <button class="btn" type="button" id="soc-approve" style="max-width:220px; background:var(--ok,#2e7d32);">${p.status === 'draft' ? '✓ אשר ופרסם' : '🔁 לנסות לפרסם שוב'}</button>
+                    ${editable ? `<button class="btn" type="button" id="soc-regen" style="max-width:180px;">🔄 צור חדש</button>
+                    <button class="btn" type="button" id="soc-skip" style="max-width:140px; background:#999;">דלג</button>` : ''}
+                </div>
+                ${editable ? `<input id="soc-regen-note" placeholder="הערה לגרסה החדשה (לא חובה): למשל &quot;יותר קצר&quot;, &quot;בלי מחיר&quot;" style="width:100%; margin-top:8px;">` : ''}`;
+            box.querySelector('#soc-caption').value = p.caption;
+            box.querySelector('#soc-tags').value = p.hashtags;
+            const msg = document.getElementById('soc-msg');
+            const busy = (on, text) => { box.querySelectorAll('button').forEach(b => b.disabled = on); msg.style.color = 'var(--muted)'; msg.textContent = text || ''; };
+            const saveEdits = async () => {
+                if (!editable) return;
+                const c = box.querySelector('#soc-caption').value, t = box.querySelector('#soc-tags').value;
+                if (c !== p.caption || t !== p.hashtags) await socCall(`/api/admin/social/posts/${p.id}`, 'PATCH', { caption: c, hashtags: t });
+            };
+            box.querySelector('#soc-approve').onclick = async () => {
+                if (!confirm('לפרסם עכשיו באינסטגרם ובפייסבוק?')) return;
+                busy(true, '⏳ מפרסם... (עד דקה)');
+                try {
+                    await saveEdits();
+                    const r = await socCall(`/api/admin/social/posts/${p.id}/approve`);
+                    msg.style.color = r.status === 'published' ? 'var(--ok)' : '#c62828';
+                    msg.textContent = r.status === 'published' ? '✓ פורסם באינסטגרם ובפייסבוק!' : (r.error || 'הפרסום לא הושלם');
+                } catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            const regen = box.querySelector('#soc-regen');
+            if (regen) regen.onclick = async () => {
+                busy(true, '✨ כותב גרסה חדשה... (חצי דקה בערך)');
+                try { await socCall(`/api/admin/social/posts/${p.id}/regenerate`, 'POST', { note: box.querySelector('#soc-regen-note').value }); msg.textContent = ''; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            const skip = box.querySelector('#soc-skip');
+            if (skip) skip.onclick = async () => {
+                busy(true);
+                try { await socCall(`/api/admin/social/posts/${p.id}/skip`); msg.textContent = 'דולג. מחר תגיע טיוטה חדשה.'; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+        }
+        document.getElementById('soc-new').onclick = async e => {
+            const b = e.target, msg = document.getElementById('soc-msg');
+            if (socData && socData.posts.some(p => p.status === 'draft') && !confirm('יש כבר טיוטה שמחכה. ליצור במקומה חדשה?')) return;
+            b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = '✨ כותב פוסט ומכין תמונה... (חצי דקה בערך)';
+            try { await socCall('/api/admin/social/generate', 'POST', { note: document.getElementById('soc-new-note').value }); msg.textContent = ''; document.getElementById('soc-new-note').value = ''; }
+            catch (err) { msg.style.color = '#d9534f'; msg.textContent = err.message; }
+            b.disabled = false; loadSocialTab();
+        };
+        const socSetMsg = (t, ok) => { const m = document.getElementById('soc-set-msg'); m.style.color = ok ? 'var(--ok)' : ok === false ? '#d9534f' : 'var(--muted)'; m.textContent = t; };
+        document.getElementById('soc-save').onclick = async () => {
+            try {
+                await socCall('/api/admin/social/settings', 'PUT', { enabled: document.getElementById('soc-enabled').checked,
+                    hour: +document.getElementById('soc-hour').value, allow_prices: document.getElementById('soc-prices').checked,
+                    profile: document.getElementById('soc-profile').value });
+                socSetMsg('✓ נשמר', true);
+            } catch (e) { socSetMsg(e.message, false); }
+        };
+        ['soc-enabled', 'soc-hour', 'soc-prices'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
+        document.getElementById('soc-rebuild').onclick = async e => {
+            if (document.getElementById('soc-profile').value.trim() && !confirm('לבנות את הפרופיל מחדש? מה שערכת בו יוחלף.')) return;
+            e.target.disabled = true; socSetMsg('בונה פרופיל מהמידע באתר... (חצי דקה בערך)');
+            try { const d = await socCall('/api/admin/social/profile/rebuild'); document.getElementById('soc-profile').value = d.profile; socSetMsg('✓ הפרופיל נבנה ונשמר', true); }
+            catch (err) { socSetMsg(err.message, false); }
+            e.target.disabled = false;
+        };
+        document.getElementById('soc-check').onclick = async e => {
+            e.target.disabled = true; socSetMsg('בודק...');
+            try {
+                const d = await socCall('/api/admin/social/meta-check', 'GET');
+                if (d.ok) socSetMsg(`✓ מחובר: דף "${d.page_name}"` + (d.has_instagram ? ` ואינסטגרם @${d.ig_username || ''}` : ' · ⚠️ לא נמצא אינסטגרם מחובר לדף'), d.has_instagram);
+                else socSetMsg(d.error, false);
+            } catch (err) { socSetMsg(err.message, false); }
+            e.target.disabled = false;
+        };
+
         let autoImgTimer = null;
         async function loadAutoImages() {
             const box = document.getElementById('auto-img-status'); if (!box) return;
