@@ -72,7 +72,17 @@ def _claude(system, user, schema, max_tokens=4000):
     except anthropic.RateLimitError:
         raise SocialError("יותר מדי בקשות ל-AI כרגע. נסו שוב בעוד דקה.")
     except anthropic.APIStatusError as e:
-        raise SocialError(f"שגיאה בשירות ה-AI ({e.status_code}). נסו שוב.")
+        detail = ""
+        try:
+            detail = (e.body or {}).get("error", {}).get("message", "") if isinstance(e.body, dict) else str(e.message)
+        except Exception:
+            detail = str(e)
+        print(f"[SOCIAL] Claude API {e.status_code}: {detail}")
+        if "credit balance" in detail.lower() or "billing" in detail.lower():
+            raise SocialError("נגמר הקרדיט בחשבון של Claude. צריך להוסיף קרדיט ב-console.anthropic.com ← Billing.")
+        if e.status_code in (529, 500, 503):
+            raise SocialError("שירות ה-AI עמוס כרגע. נסו שוב בעוד כמה דקות.")
+        raise SocialError(f"שגיאה בשירות ה-AI ({e.status_code}): {detail[:160]}")
     except anthropic.APIConnectionError:
         raise SocialError("אין חיבור לשירות ה-AI. נסו שוב.")
     if msg.stop_reason == "refusal":
