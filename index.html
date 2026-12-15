@@ -1106,7 +1106,7 @@
                     <input type="checkbox" id="add-p-studio" checked style="width:auto; margin:0;"> ✨ סידור אוטומטי של התמונה (רקע לבן, מרכוז ויישור)
                 </label>
                 <div style="display:flex; gap:10px; margin-top:5px;">
-                    <div style="flex:1;"><label>משקל (גרם)</label><input type="number" id="add-p-weight"></div>
+                    <div style="flex:1;"><label>משקל / נפח</label><div style="display:flex; gap:4px;"><input type="number" id="add-p-weight" style="flex:1; min-width:0;"><select id="add-p-unit" aria-label="יחידת מידה" style="flex:0 0 auto; width:68px; padding-inline:6px;"><option value="g">גרם</option><option value="ml">מ"ל</option></select></div></div>
                     <div style="flex:1;"><label>יחידות</label><input type="number" id="add-p-units"></div>
                 </div>
                 <label>הערות למוצר (אופציונלי)</label>
@@ -1136,6 +1136,9 @@
     </div>
 
     <script>
+        // Products are sized in grams, or in ml for liquids (syrups, colours, essences)
+        function unitLabel(p) { return p && p.size_unit === 'ml' ? 'מ"ל' : 'גרם'; }
+
         const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';  // Same server as the page (our domain, Railway or local dev); anywhere else, the live API
         const TOKEN_KEY = 'bp_token';
         const WOLT_URL = 'https://wolt.com/he/isr/petah-tikva/venue/pinookim-givat-shmuel';
@@ -1826,7 +1829,7 @@
                 const res = await fetch(`${API}/api/admin/products`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({
                     name: document.getElementById('add-p-name').value.trim(), price: parseFloat(document.getElementById('add-p-price').value),
                     category_ids, image_url: imageUrl, image_credit: imageUrl === addPendingImage ? addPendingCredit : null,
-                    barcode: document.getElementById('add-p-barcode').value.trim() || null, weight_grams: weight ? parseInt(weight) : null, units_per_package: units ? parseInt(units) : null,
+                    barcode: document.getElementById('add-p-barcode').value.trim() || null, weight_grams: weight ? parseInt(weight) : null, size_unit: document.getElementById('add-p-unit').value, units_per_package: units ? parseInt(units) : null,
                     notes: notes || null, is_on_sale: document.getElementById('add-p-sale').checked, sale_label: saleLabel || null }) });
                 if (!res.ok) throw new Error('שגיאה בהוספת המוצר');
                 const created = await res.json().catch(() => ({}));
@@ -2074,7 +2077,7 @@
             const a = document.createElement('a');
             a.className = 'product-card' + (p.in_stock ? '' : ' out');
             a.href = `/product/${p.id}`; a.dataset.pid = p.id; if (!isNew) a.classList.add('arr-item');
-            const meta = p.weight_grams ? `${p.weight_grams} גרם` : (p.units_per_package ? `${p.units_per_package} יח'` : '');
+            const meta = p.weight_grams ? `${p.weight_grams} ${unitLabel(p)}` : (p.units_per_package ? `${p.units_per_package} יח'` : '');
             a.innerHTML = `
                 <div class="p-img-wrap">
                     ${p.is_on_sale && p.sale_label ? `<span class="sale-badge">${esc(p.sale_label)}</span>` : ''}
@@ -2309,7 +2312,7 @@
                         <label class="ef-field"><span>שם המוצר</span><input type="text" id="edit-detail-name" value="${esc(p.name)}" required></label>
                         <div class="ef-row3">
                             <label class="ef-field"><span>מחיר ₪</span><input type="number" step="0.1" min="0" id="edit-detail-price" value="${esc(p.price)}" required></label>
-                            <label class="ef-field"><span>משקל (גרם)</span><input type="number" min="0" id="edit-detail-weight" value="${esc(p.weight_grams || '')}"></label>
+                            <label class="ef-field"><span>משקל / נפח</span><span style="display:flex; gap:4px;"><input type="number" min="0" id="edit-detail-weight" value="${esc(p.weight_grams || '')}" style="flex:1; min-width:56px;"><select id="edit-detail-unit" aria-label="יחידת מידה" style="flex:0 0 auto; width:68px; padding-inline:6px;"><option value="g"${p.size_unit === 'ml' ? '' : ' selected'}>גרם</option><option value="ml"${p.size_unit === 'ml' ? ' selected' : ''}>מ"ל</option></select></span></label>
                             <label class="ef-field"><span>יחידות</span><input type="number" min="0" id="edit-detail-units" value="${esc(p.units_per_package || '')}"></label>
                         </div>
                         <label class="ef-field"><span>ברקוד</span><input type="text" inputmode="numeric" dir="ltr" autocomplete="off" id="edit-detail-barcode" value="${esc(p.barcode || '')}" placeholder="המספר שמתחת לפסים"></label>
@@ -2405,7 +2408,7 @@
                 document.getElementById('detail-badge').innerHTML = (p.in_stock ? '<span class="detail-badge badge-ok">✔ במלאי בחנות</span>' : '<span class="detail-badge badge-out">אזל מהמלאי</span>')
                     + (p.is_on_sale && p.sale_label ? `<span class="detail-badge badge-sale">מבצע: ${esc(p.sale_label)}</span>` : '');
                 let meta = '';
-                if (p.weight_grams) meta += `<li><span>משקל</span><span>${esc(p.weight_grams)} גרם</span></li>`;
+                if (p.weight_grams) meta += `<li><span>${p.size_unit === 'ml' ? 'נפח' : 'משקל'}</span><span>${esc(p.weight_grams)} ${unitLabel(p)}</span></li>`;
                 if (p.units_per_package) meta += `<li><span>יחידות באריזה</span><span>${esc(p.units_per_package)}</span></li>`;
                 if (p.notes) meta += `<li style="flex-direction:column; align-items:start; gap:4px;"><span>פרטים</span><span style="color:var(--ink); white-space:pre-line;">${esc(p.notes)}</span></li>`;
                 if (p.image_credit) meta += `<li style="font-size:.75em; color:var(--muted);"><span>${esc(p.image_credit)}</span></li>`;
@@ -2581,6 +2584,7 @@
             try {
                 const body = { name: v('edit-detail-name').trim(), price: parseFloat(v('edit-detail-price')),
                     weight_grams: v('edit-detail-weight') ? parseInt(v('edit-detail-weight')) : null,
+                    size_unit: v('edit-detail-unit') || 'g',
                     units_per_package: v('edit-detail-units') ? parseInt(v('edit-detail-units')) : null,
                     barcode: v('edit-detail-barcode').trim() || null,
                     category_ids, notes: v('edit-detail-notes').trim() || null,

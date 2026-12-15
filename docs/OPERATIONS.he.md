@@ -240,3 +240,7 @@ python tools/import_data.py data/wolt-export-2026-08-24.xlsx   # נתוני דו
 ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=changeme123 uvicorn main:app --reload
 ```
 האתר עולה ב-`http://localhost:8000`, הפאנל ב-`/admin.html` ומסך הצוות ב-`/staff.html`.
+
+## יחידת מידה למוצרים (גרם / מ"ל)
+לכל מוצר יש עכשיו בחירה **גרם** או **מ"ל** ליד שדה "משקל / נפח" (בעריכת מוצר, בהוספת מוצר ובסריקת חשבונית).
+מוצרים שבשם שלהם כתוב מ"ל / ליטר הועברו אוטומטית ל־מ"ל פעם אחת בעדכון. אפשר לשנות ידנית בכל רגע.

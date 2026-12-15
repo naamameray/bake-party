@@ -727,6 +727,9 @@ def _graph(method, path, params=None, timeout=40):
         code, msg = err.get("code"), err.get("error_user_msg") or err.get("message") or str(e)
         if code == 190:
             raise SocialError("הטוקן של Meta לא תקין או שפג. צריך ליצור טוקן חדש למשתמש המערכת ולעדכן ב-Railway.")
+        if "api access blocked" in str(msg).lower() or code == 368:
+            raise SocialError("Meta חסמה זמנית את האפליקציה (בדיקת אבטחה). צריך להיכנס ל-developers.facebook.com "
+                              "מהפרופיל האישי וללחוץ Confirm Account. אחרי זה: 'לנסות לפרסם שוב'.")
         if code in (10, 200) or (isinstance(code, int) and 200 <= code < 300):
             raise SocialError(f"חסרה הרשאה באפליקציה של Meta: {msg[:200]}")
         raise SocialError(f"שגיאה מ-Meta: {msg[:240]}")

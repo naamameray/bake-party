@@ -115,6 +115,8 @@ try:
         );
     """)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS notes TEXT;")
+    # The weight_grams number is in grams, or in ml when size_unit = 'ml' (syrups, colours, essences...)
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS size_unit TEXT NOT NULL DEFAULT 'g';")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS is_on_sale BOOLEAN DEFAULT FALSE;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_price NUMERIC(10,2);")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_label TEXT;")
@@ -349,6 +351,15 @@ try:
     init_cur.execute("""
         INSERT INTO settings (key, value) VALUES ('opening_time','09:00'),('closing_time','18:00'),
         ('delivery_override','auto') ON CONFLICT (key) DO NOTHING;
+    """)
+    # Once: products whose name gives a volume (מ"ל / ליטר / ml) and no weight get the ml unit. Runs a single time,
+    # so a unit changed by hand later is never overwritten.
+    init_cur.execute("""
+        WITH flag AS (INSERT INTO settings (key, value) VALUES ('size_unit_guessed', '1') ON CONFLICT (key) DO NOTHING RETURNING 1)
+        UPDATE Products SET size_unit = 'ml'
+        WHERE EXISTS (SELECT 1 FROM flag) AND size_unit = 'g'
+          AND name ~* '[0-9.,]+\\s*(מ"ל|מ״ל|מל(?![א-ת])|ml\\M|ליטר|ל'')'
+          AND name !~* '[0-9.,]+\\s*(גרם|גר''|ק"ג|ק״ג|קילו|kg\\M|g\\M)';
     """)
     # Store address fix: Yoni Netanyahu 25 (also when an old address, 21 or 23, was saved before)
     init_cur.execute("UPDATE settings SET value = regexp_replace(value, 'יוני נתניהו (21|23)\\M', 'יוני נתניהו 25') "
@@ -2668,6 +2679,7 @@ def _serialize_products(rows):
             "sale_label": sale_label,
             "image_credit": p[14] if len(p) > 14 else None,
             "barcode": p[15] if len(p) > 15 else None,
+            "size_unit": (p[16] if len(p) > 16 else None) or "g",
         })
     return data
 
@@ -2713,7 +2725,7 @@ def get_products():
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2731,7 +2743,7 @@ def get_new_products(limit: int = 8):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
         FROM Products p
         LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2756,7 +2768,7 @@ def get_category_products(category_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IN (SELECT id FROM subtree) 
@@ -2777,6 +2789,7 @@ class ProductUpdateBody(BaseModel):
     category_ids: Optional[List[int]] = None
     stock_quantity: Optional[int] = None
     weight_grams: Optional[int] = None
+    size_unit: Optional[str] = None          # 'g' (grams) or 'ml'
     units_per_package: Optional[int] = None
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
@@ -2839,6 +2852,8 @@ def admin_update_product(product_id: int, body: ProductUpdateBody, sess: dict = 
 
     if cat_ids is not None:
         fields["category_id"] = cat_ids[0] if cat_ids else None
+    if "size_unit" in fields:
+        fields["size_unit"] = "ml" if fields["size_unit"] == "ml" else "g"
     if "barcode" in fields:
         # Digits only (spaces or dashes typed by hand would stop the barcode search from finding it)
         fields["barcode"] = "".join(ch for ch in str(fields["barcode"] or "") if ch.isdigit())[:40] or None
@@ -2861,6 +2876,7 @@ class ProductCreateBody(BaseModel):
     category_ids: List[int] = [] 
     stock_quantity: Optional[int] = 100
     weight_grams: Optional[int] = None
+    size_unit: Optional[str] = None          # 'g' or 'ml'; guessed from the name when not given
     units_per_package: Optional[int] = None
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
@@ -2876,12 +2892,13 @@ def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_a
     
     cur.execute(
         """
-        INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, image_credit, barcode)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, image_credit, barcode, size_unit)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """,
         (body.name.strip(), primary_cat, body.price, body.stock_quantity, body.weight_grams, body.units_per_package, body.image_url, body.notes,
-         body.is_on_sale, body.sale_label, body.image_credit, "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None)
+         body.is_on_sale, body.sale_label, body.image_credit, "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None,
+         body.size_unit if body.size_unit in ("g", "ml") else _unit_from_name(body.name))
     )
     product_id = cur.fetchone()[0]
 
@@ -2916,7 +2933,7 @@ def admin_duplicate_product(product_id: int, sess: dict = Depends(require_admin)
     cur.execute(
         """
         SELECT name, category_id, price, stock_quantity, weight_grams,
-               units_per_package, image_url, notes, is_on_sale, sale_label
+               units_per_package, image_url, notes, is_on_sale, sale_label, size_unit
         FROM Products WHERE id = %s;
         """,
         (product_id,),
@@ -2927,17 +2944,17 @@ def admin_duplicate_product(product_id: int, sess: dict = Depends(require_admin)
         raise HTTPException(status_code=404, detail="המוצר לא נמצא")
 
     (name, category_id, price, stock_quantity, weight_grams,
-     units_per_package, image_url, notes, is_on_sale, sale_label) = row
+     units_per_package, image_url, notes, is_on_sale, sale_label, size_unit) = row
 
     cur.execute(
         """
         INSERT INTO Products
-            (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, size_unit)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """,
         (f"{name} (עותק)", category_id, price, stock_quantity, weight_grams,
-         units_per_package, image_url, notes, is_on_sale, sale_label),
+         units_per_package, image_url, notes, is_on_sale, sale_label, size_unit),
     )
     new_id = cur.fetchone()[0]
 
@@ -2959,7 +2976,7 @@ def get_products_on_sale():
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.is_on_sale = TRUE AND p.category_id IS NOT NULL AND NOT p.hidden
@@ -2976,7 +2993,7 @@ def get_product_detail(product_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -3001,7 +3018,7 @@ def get_product_detail(product_id: int):
         "category_ids": cats,
         "is_on_sale": bool(r[11]),
         "sale_label": r[13],
-        "image_credit": r[14], "barcode": r[15],
+        "image_credit": r[14], "barcode": r[15], "size_unit": r[17] or "g",
     }
 
 @app.get("/api/categories/tree")
@@ -5142,12 +5159,13 @@ def product_seo_page(product_id: int):
     """Crawlable product page: title, description, price, stock and structured data (schema.org)."""
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT p.id, p.name, p.price, p.stock_quantity, p.category_id, p.image_url, p.notes, "
-                "p.weight_grams, p.units_per_package, p.image_credit FROM Products p WHERE p.id = %s;", (product_id,))
+                "p.weight_grams, p.units_per_package, p.image_credit, p.size_unit FROM Products p WHERE p.id = %s;", (product_id,))
     p = cur.fetchone()
     if not p:
         cur.close(); conn.close()
         raise HTTPException(status_code=404, detail="מוצר לא נמצא")
-    pid, name, price, stock, cat_id, image, notes, weight, units, image_credit = p
+    pid, name, price, stock, cat_id, image, notes, weight, units, image_credit, size_unit = p
+    is_ml = size_unit == "ml"
     price = float(price); in_stock = (stock or 0) > 0
     chain = _category_chain(cur, cat_id)
     related = []
@@ -5166,7 +5184,7 @@ def product_seo_page(product_id: int):
                 (f" | {cat_name}" if cat_name else "") + " | Bake & Party, חנות אפייה ומסיבות בגבעת שמואל"
     # Google wants a real description. Most products have no written one, so build a useful sentence
     # from what we know (category, weight, pack size, pickup) instead of repeating the name.
-    facts = [f"משקל {weight} גרם" if weight else "", f"{units} יחידות באריזה" if units else ""]
+    facts = [(f"נפח {weight} מ\"ל" if is_ml else f"משקל {weight} גרם") if weight else "", f"{units} יחידות באריזה" if units else ""]
     auto_desc = (f"{name}" + (f" ({', '.join(f for f in facts if f)})" if any(facts) else "") +
                  (f", מקטגוריית {cat_name}" if cat_name else "") +
                  f". נמכר ב-{SITE_NAME}, חנות אפייה ומסיבות בגבעת שמואל. הזמנה באתר ואיסוף עצמי מהחנות.")
@@ -5184,7 +5202,7 @@ def product_seo_page(product_id: int):
     crumbs = [("דף הבית", SITE_URL + "/")] + [(n, f"{SITE_URL}/category/{cid}") for cid, n in chain] + [(name, canonical)]
     crumb_html = " › ".join([f'<a href="/">דף הבית</a>'] + [f'<a href="/category/{cid}">{_e(n)}</a>' for cid, n in chain] + [_e(name)])
     meta = []
-    if weight: meta.append(f"משקל: {weight} גרם")
+    if weight: meta.append(f"נפח: {weight} מ\"ל" if is_ml else f"משקל: {weight} גרם")
     if units: meta.append(f"יחידות באריזה: {units}")
     wa = _get_contact()["whatsapp"]
     wa_text = f"שלום, אשמח להזמין: {name}"
@@ -6142,6 +6160,7 @@ class InvoiceLineDecision(BaseModel):
     description: Optional[str] = None
     rename: bool = False             # update: also replace the site name with `name` (the invoice's name)
     weight_grams: Optional[int] = None
+    size_unit: Optional[str] = None  # 'g' or 'ml'
     units_per_package: Optional[int] = None
 
 class InvoiceApplyBody(BaseModel):
@@ -6192,6 +6211,7 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                 return None
             grams = _pos_int(d.weight_grams, inv.get("weight_grams"), top=100000)
             pieces = _pos_int(d.units_per_package, inv.get("pieces_per_item"), top=10000)
+            unit = d.size_unit if d.size_unit in ("g", "ml") else _unit_from_name(d.name or inv.get("suggested_name") or inv.get("name"))
             if d.action == "update":
                 if not d.product_id:
                     raise HTTPException(status_code=400, detail=f"שורה {d.index + 1}: לא נבחר מוצר לעדכון")
@@ -6204,8 +6224,9 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                                    cost_updated_at = CASE WHEN %s IS NULL THEN cost_updated_at ELSE NOW() END,
                                    price = COALESCE(%s, price),
                                    barcode = COALESCE(barcode, %s), supplier_sku = COALESCE(supplier_sku, %s),
-                                   weight_grams = COALESCE(weight_grams, %s), units_per_package = COALESCE(units_per_package, %s)
-                               WHERE id = %s;""", (d.cost, d.cost, d.price, barcode, sku, grams, pieces, d.product_id))
+                                   weight_grams = COALESCE(weight_grams, %s), units_per_package = COALESCE(units_per_package, %s),
+                                   size_unit = CASE WHEN weight_grams IS NULL AND %s IS NOT NULL THEN %s ELSE size_unit END
+                               WHERE id = %s;""", (d.cost, d.cost, d.price, barcode, sku, grams, pieces, grams, unit, d.product_id))
                 updated += 1
                 new_name = (d.name or "").strip()[:500]
                 if d.rename and new_name and new_name != p[0]:
@@ -6221,9 +6242,9 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                 if not d.category_id:
                     raise HTTPException(status_code=400, detail=f"שורה {d.index + 1} ({name}): צריך לבחור קטגוריה, אחרת המוצר לא יוצג באתר")
                 cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, notes, cost_price, cost_updated_at, barcode, supplier_sku,
-                                                    weight_grams, units_per_package)
-                               VALUES (%s,%s,%s,100,%s,%s,NOW(),%s,%s,%s,%s) RETURNING id;""",
-                            (name, d.category_id, d.price, (d.description or "").strip()[:2000] or None, d.cost, barcode, sku, grams, pieces))
+                                                    weight_grams, units_per_package, size_unit)
+                               VALUES (%s,%s,%s,100,%s,%s,NOW(),%s,%s,%s,%s,%s) RETURNING id;""",
+                            (name, d.category_id, d.price, (d.description or "").strip()[:2000] or None, d.cost, barcode, sku, grams, pieces, unit))
                 pid = cur.fetchone()[0]
                 cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s,%s) ON CONFLICT DO NOTHING;", (pid, d.category_id))
                 created += 1; created_ids.append({"id": pid, "name": name})
@@ -7364,6 +7385,11 @@ def wolt_menu_check_file(sess: dict = Depends(require_admin)):
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-wolt-menu-check.xlsx"', "Cache-Control": "no-store"})
 
+def _unit_from_name(name):
+    """'ml' when the product name gives a volume (מ"ל, ליטר, ml), else 'g'."""
+    grams, ml = _size_from_name(name)
+    return "ml" if ml and not grams else "g"
+
 def _size_from_name(name):
     """Weight in grams and volume in ml written in a product name ("500 גרם", "1 ק\"ג", "250 מ\"ל", "1.5 ליטר")."""
     import re
@@ -7432,6 +7458,8 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
             sent_before += 1; continue
         products.append(r[:11])
     site_cat_all = {r[0]: r[9] for r in all_products}
+    cur.execute("SELECT id FROM Products WHERE size_unit = 'ml';")
+    ml_ids = {x[0] for x in cur.fetchall()}
     # Beyond the same SKU or the exact same name: the same barcode, or a very similar name, also means
     # the product is probably on Wolt already (renamed, or created a second time on the site, e.g. from
     # an invoice). Those go to a separate sheet to check, not to the list Wolt adds.
@@ -7507,7 +7535,8 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
             chain = [n for _, n in _category_chain(cur, cat_id)] if cat_id else []
             chains[cat_id] = (wolt_category_for(cat_id) or (chain[-1] if chain else ""), " > ".join(chain))
         rows.append({"sku": wolt_sku(pid), "name": name, "price": float(price), "in_stock": (stock or 0) > 0, "notes": notes,
-                     "barcode": barcode, "weight": weight, "units": units, "image": image,
+                     "barcode": barcode, "weight": None if pid in ml_ids else weight, "ml": weight if pid in ml_ids else None,
+                     "units": units, "image": image,
                      "category": chains[cat_id][0], "category_path": chains[cat_id][1],
                      "created": created})
     cur.close(); conn.close()
@@ -7548,7 +7577,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
             grams, ml = _size_from_name(r["name"])
             ws.append([r["sku"], r["category"], r["name"], r["notes"] or None,
                        invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
-                       r["weight"] or grams, ml, None, " · ".join(notes) or None])
+                       r["weight"] or (None if r.get("ml") else grams), r.get("ml") or ml, None, " · ".join(notes) or None])
         for c in ws[1]:
             c.font = Font(bold=True)
         for col in ws.columns:
