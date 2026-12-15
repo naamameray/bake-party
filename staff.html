@@ -230,7 +230,7 @@ async function openProductPreview(pid) {
   rows.push(`<div class="pv-row">מחיר: <b>₪${Number(p.price).toFixed(2)}</b> · ${p.in_stock ? '<b style="color:var(--ok)">במלאי</b>' : '<b style="color:var(--bad)">אזל</b>'}</div>`);
   if (p.category) rows.push(`<div class="pv-row">קטגוריה: <b>${esc(p.category)}</b></div>`);
   if (p.barcode) rows.push(`<div class="pv-row">ברקוד: <b dir="ltr">${esc(p.barcode)}</b></div>`);
-  const size = [p.weight_grams ? p.weight_grams + ' גרם' : '', p.units_per_package ? p.units_per_package + ' יחידות' : ''].filter(Boolean).join(' · ');
+  const size = [p.weight_grams ? p.weight_grams + (p.size_unit === 'ml' ? ' מ"ל' : ' גרם') : '', p.units_per_package ? p.units_per_package + ' יחידות' : ''].filter(Boolean).join(' · ');
   if (size) rows.push(`<div class="pv-row">גודל: <b>${esc(size)}</b></div>`);
   if (p.notes) rows.push(`<div class="pv-row" style="white-space:pre-line">${esc(p.notes)}</div>`);
   rows.push(`<div class="pv-row" style="margin-top:8px">מק"ט באתר: ${p.id} · <a href="/#p=${p.id}" target="_blank" rel="noopener">פתיחה באתר</a></div>`);

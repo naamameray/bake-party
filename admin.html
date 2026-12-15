@@ -2102,7 +2102,7 @@
                     <label style="font-size:0.85em;">קטגוריה</label><select class="inv-cat" style="width:100%;">${catOpts}</select>
                     <label style="font-size:0.85em;">תיאור</label><textarea class="inv-desc" rows="2" style="width:100%;"></textarea>
                     <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:0.85em;">
-                        <label>משקל (גרם)<br><input class="inv-grams" type="number" min="0" style="width:95px;"></label>
+                        <label>משקל / נפח<br><input class="inv-grams" type="number" min="0" style="width:80px;"><select class="inv-unit" aria-label="יחידת מידה" style="width:auto; margin:0 4px 0 0;"><option value="g">גרם</option><option value="ml">מ"ל</option></select></label>
                         <label>יחידות בחבילה<br><input class="inv-pieces" type="number" min="0" style="width:95px;"></label>
                     </div>
                 </div>
@@ -2119,6 +2119,8 @@
             el.querySelector('.inv-rename-on').addEventListener('change', e => { el.querySelector('.inv-rename-name').disabled = !e.target.checked; });
             el.querySelector('.inv-desc').value = inv.suggested_description || '';
             el.querySelector('.inv-grams').value = inv.weight_grams || '';
+            // liquids (syrups, colours...) are in ml: guess from the invoice name, she can change it
+            if (/\d\s*(מ["״]ל|מל(?![א-ת])|ml\b|ליטר)/i.test((inv.suggested_name || '') + ' ' + (inv.name || ''))) el.querySelector('.inv-unit').value = 'ml';
             el.querySelector('.inv-pieces').value = inv.pieces_per_item || '';
             if (inv.suggested_category_id && invoiceCats.some(c => c.id === inv.suggested_category_id)) el.querySelector('.inv-cat').value = inv.suggested_category_id;
             el.querySelector('.inv-cost').value = ln.cost != null ? Number(ln.cost).toFixed(2) : '';
@@ -2217,7 +2219,7 @@
                 if (a === 'skip') return { index: base.index, action: 'skip' };
                 if (a === 'create') return { ...base, action: 'create', name: el.querySelector('.inv-name').value.trim(),
                     category_id: +el.querySelector('.inv-cat').value || null, description: el.querySelector('.inv-desc').value.trim(),
-                    weight_grams: parseInt(el.querySelector('.inv-grams').value) || null, units_per_package: parseInt(el.querySelector('.inv-pieces').value) || null };
+                    weight_grams: parseInt(el.querySelector('.inv-grams').value) || null, size_unit: el.querySelector('.inv-unit').value, units_per_package: parseInt(el.querySelector('.inv-pieces').value) || null };
                 const rn = el.querySelector('.inv-rename');
                 const rename = rn.style.display !== 'none' && el.querySelector('.inv-rename-on').checked;
                 return { ...base, action: 'update', product_id: +a.slice(2), rename, name: rename ? el.querySelector('.inv-rename-name').value.trim() : null };
