@@ -142,6 +142,7 @@ body.folded .filters{top:calc(var(--hh,108px) - var(--fold,0px))}
 .badge-st.inactive{background:var(--bad);color:#fff}
 .badge-st.out{background:#F6A623;color:#fff}
 .badge-st.in{background:transparent;color:var(--ok);padding:2px 0}
+.badge-st.pending{background:#EDE7FF;color:#5B3CC4}
 .row .info{cursor:pointer}
 .chev{width:34px;height:40px;border:none;background:none;font-size:1.5em;color:var(--muted);cursor:pointer;flex-shrink:0}
 .pick{width:30px;height:30px;border-radius:50%;border:2px solid #E3B8C5;background:#fff;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;cursor:pointer}
@@ -194,6 +195,7 @@ body.selecting main{padding-bottom:170px}
       <h1><img src="/logo-web.jpg" alt=""><span>📦 מוצרים<small>Bake & Party · צוות</small></span></h1>
       <nav>
         <a href="/orders" title="הזמנות" aria-label="הזמנות">🛒<span class="lbl"> הזמנות</span><span class="badge" id="orders-badge" hidden></span></a>
+        <a href="/?add=1" title="מוצר חדש" aria-label="מוצר חדש">➕<span class="lbl"> מוצר חדש</span></a>
         <a href="/photos" title="תמונות" aria-label="תמונות">📚<span class="lbl"> תמונות</span></a>
         <a href="#" id="inv-btn" title="העלאת חשבונית" aria-label="העלאת חשבונית">🧾<span class="lbl"> חשבונית</span></a>
         <a href="/staff.html#shift" title="משמרת" aria-label="משמרת">⏱️<span class="lbl"> משמרת</span></a>
@@ -209,6 +211,7 @@ body.selecting main{padding-bottom:170px}
       <button class="chip" data-st="in" type="button">במלאי<span class="n" id="n-in"></span></button>
       <button class="chip" data-st="out" type="button">אזל<span class="n" id="n-out"></span></button>
       <button class="chip" data-st="inactive" type="button">לא פעילים<span class="n" id="n-inactive"></span></button>
+      <button class="chip" data-st="pending" type="button" id="chip-pending" hidden>🆕 מחכים לאישור<span class="n" id="n-pending"></span></button>
       <button class="chip sel-chip" id="sel-btn" type="button">☑️ בחירה מרובה</button>
     </div>
   </div>
@@ -273,9 +276,11 @@ function render() {
   const f = search($('q').value);
   const inCat = products.filter(p => (catSel === 'all' || String(p.main_id) === String(catSel)) && (!f || f(p)));
   const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
-                out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length };
+                out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length,
+                pending: inCat.filter(p => p.pending_by).length };
+  $('chip-pending').hidden = !products.some(p => p.pending_by);
   Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
-  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active));
+  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by));
   visible = list; updateSelBar();
   const wrap = $('list'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
@@ -299,6 +304,7 @@ function more() {
   const y = window.scrollY; shown += 120; render(); window.scrollTo(0, y);
 }
 function badgesHtml(p) {
+  if (p.pending_by) return `<div class="badges"><span class="badge-st pending">🆕 מחכה לאישור · הוסיף/ה ${esc(p.pending_by)}</span></div>`;
   return `<div class="badges">${!p.active ? '<span class="badge-st inactive">לא פעיל</span>' : ''}${!p.in_stock ? '<span class="badge-st out">אזל</span>' : ''}${p.active && p.in_stock ? '<span class="badge-st in">במלאי</span>' : ''}</div>`;
 }
 function row(p) {
@@ -338,7 +344,8 @@ function actions(p) {
   sheet(`${p.image ? `<img class="pcard-img" src="${esc(img(p.image))}" alt="">` : ''}
     <h3></h3>${badgesHtml(p)}
     <div class="pcard-meta">₪${p.price.toFixed(2)} · מק״ט ${sku(p.id)}${p.category ? ' · ' + esc(p.category) : ''}</div>
-    ${p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
+    ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
+      : p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
     ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
     ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
     <button type="button" data-a="close">סגירה</button>`);
@@ -360,9 +367,9 @@ function confirmStep(p, title, text, yes, cls, fn) {
   $('sheet').querySelector('[data-no]').onclick = closeSheet;
 }
 async function setActive(p, active) {
-  const was = p.active; p.active = active; render(); actions(p);
+  const was = p.active, wasPending = p.pending_by; p.active = active; if (active && me.role === 'admin') p.pending_by = null; render(); actions(p);
   try { await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) }); toast(active ? `✓ ${p.name}: פעיל` : `✓ ${p.name}: לא פעיל`); }
-  catch (e) { p.active = was; render(); actions(p); toast('לא נשמר: ' + e.message); }
+  catch (e) { p.active = was; p.pending_by = wasPending; render(); actions(p); toast('לא נשמר: ' + e.message); }
 }
 async function remove(p) {
   try { await api(`/api/admin/products/${p.id}`, { method: 'DELETE' }); products = products.filter(x => x.id !== p.id); render(); toast('✓ המוצר נמחק'); }
@@ -545,6 +552,7 @@ async function badge() {
   if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
   $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; $('bulk-del').hidden = me.role !== 'admin'; $('bulk-move').hidden = me.role !== 'admin'; document.body.classList.toggle('is-admin', me.role === 'admin'); fitHeader();
   await firstLoad();
+  if (location.hash === '#pending') { const c = $('chip-pending'); if (c && !c.hidden) c.click(); }   // from the "new product waiting" push
   badge(); setInterval(badge, 20000);
   setInterval(() => { if (loaded && !document.hidden && !$('veil').classList.contains('open')) load().catch(() => {}); }, 60000);   // others' changes
   const s = document.createElement('script'); s.src = '/staff-alerts.js'; document.body.appendChild(s);
