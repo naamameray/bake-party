@@ -1098,6 +1098,7 @@
                     <button type="button" class="btn btn-ghost" id="add-p-camera-btn" style="padding:6px 12px;">📸 צילום</button>
                     <button type="button" class="btn btn-ghost" id="add-p-gallery-btn" style="padding:6px 12px;">🖼️ מהגלריה</button>
                     <button type="button" class="btn btn-ghost" id="add-p-suggest" style="padding:6px 12px;">🔍 הצעות תמונה</button>
+                    <button type="button" class="btn btn-ghost" id="add-p-ai" style="padding:6px 12px; display:none;">🪄 שיפור AI (מוריד מדבקת מחיר)</button>
                     <button type="button" class="btn btn-ghost" id="add-p-orig" style="padding:6px 12px; display:none;">להשתמש בתמונה המקורית</button>
                 </div>
                 <input type="file" id="add-p-file" accept="image/*" hidden>
@@ -1633,6 +1634,7 @@
         function addShowPhoto(src, status) {
             const pv = document.getElementById('add-p-preview');
             pv.src = src || ''; pv.style.display = src ? 'block' : 'none';
+            document.getElementById('add-p-ai').style.display = src ? '' : 'none';
             document.getElementById('add-p-img-status').textContent = status || '';
         }
         async function addOnPhoto(e) {
@@ -1659,6 +1661,17 @@
             document.getElementById('add-p-gallery-btn').onclick = () => document.getElementById('add-p-file').click();
             document.getElementById('add-p-file').onchange = addOnPhoto;
             document.getElementById('add-p-camera').onchange = addOnPhoto;
+            document.getElementById('add-p-ai').onclick = async () => {
+                const b = document.getElementById('add-p-ai');
+                if (!addPendingFile && !(addPendingImage || '').startsWith('/images/')) return alert('אפשר לשפר תמונה שצולמה, נבחרה מהגלריה או נשמרה באתר');
+                b.disabled = true; addShowPhoto(document.getElementById('add-p-preview').src, '🪄 משפר עם AI (עד חצי דקה)...');
+                try {
+                    addPendingImage = await aiImproveImage(addPendingFile, addPendingImage);
+                    addShowPhoto(addPendingImage, '✓ שופרה עם AI. בדקי שהמוצר נראה נכון');
+                    if (addPendingFile) document.getElementById('add-p-orig').style.display = '';
+                } catch (err) { addShowPhoto(document.getElementById('add-p-preview').src, ''); alert(err.message); }
+                b.disabled = false;
+            };
             document.getElementById('add-p-orig').onclick = () => {
                 addPendingImage = null; document.getElementById('add-p-orig').style.display = 'none';
                 addShowPhoto(URL.createObjectURL(addPendingFile), 'תמונה מקורית נבחרה');
@@ -1804,11 +1817,21 @@
         });
 
         // studio = true: the server cleans the photo up (white background, centred, straightened)
+        // studio = 'ai': AI studio (also removes price stickers; a few seconds, about 15 agorot)
         async function uploadImage(file, studio) {
             const fd = new FormData(); fd.append('file', file);
-            const res = await fetch(`${API}/api/admin/upload-image${studio ? '?studio=1' : ''}`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
+            const qs = studio === 'ai' ? '?ai=1' : studio ? '?studio=1' : '';
+            const res = await fetch(`${API}/api/admin/upload-image${qs}`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(d.detail || 'שגיאה בהעלאת התמונה');
+            return d.url;
+        }
+        // AI studio for a new photo (file) or for a photo already on the site (url). Returns the new url.
+        async function aiImproveImage(file, url) {
+            if (file) return uploadImage(file, 'ai');
+            const res = await fetch(`${API}/api/admin/image-ai`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ url }) });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || 'שיפור ה-AI לא הצליח');
             return d.url;
         }
         async function refreshProducts() {
@@ -2373,6 +2396,21 @@
                         wrap.querySelectorAll('.ef-img-orig').forEach(x => x.remove());
                         setStatus('✓ נבחרה, תישמר בשמירה'); } });
                 wrap.appendChild(sugBtn);
+                const aiBtn = document.createElement('button');
+                aiBtn.type = 'button'; aiBtn.className = 'ef-img-btn'; aiBtn.textContent = '🪄 שיפור AI';
+                aiBtn.title = 'רקע לבן, מוצר ממורכז, בלי מדבקת מחיר';
+                aiBtn.onclick = async () => {
+                    const src = editPendingFile ? null : (editPendingImage || p.image || '');
+                    if (!editPendingFile && !src.startsWith('/images/')) return alert('אין תמונה של המוצר באתר לשפר. אפשר לצלם או לבחור מהגלריה.');
+                    aiBtn.disabled = true; setStatus('🪄 משפר עם AI (עד חצי דקה)...');
+                    try {
+                        editPendingImage = await aiImproveImage(editPendingFile, src);
+                        editPendingCredit = null; img.src = editPendingImage;
+                        setStatus('✓ שופרה עם AI, תישמר בשמירה. בדקי שהמוצר נראה נכון');
+                    } catch (err) { setStatus(''); alert(err.message); }
+                    aiBtn.disabled = false;
+                };
+                wrap.appendChild(aiBtn);
                 // A new photo (camera or gallery) is cleaned up right away so the result can be checked before saving
                 editPendingImage = null; editPendingCredit = null; editPendingFile = null;
                 const onPhoto = async e => {
@@ -2425,7 +2463,7 @@
         let editPendingFile = null;    // the photo as taken, used if the automatic clean-up is declined or fails
         // opts: { suggestUrl, mount (element the panel goes into), onChosen(url, credit) }
         // Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it
-        // as is or to make a cleaned copy (white background, centred). Resolves 'keep' | 'clean' | null (cancelled).
+        // as is or to make a cleaned copy (white background, centred). Resolves 'keep' | 'clean' | 'ai' | null (cancelled).
         function askPhotoClean(src) {
           return new Promise(res => {
             const v = document.createElement('div');
@@ -2437,6 +2475,7 @@
               <p style="margin:0 0 12px;color:#8A7A7F;font-size:.92em">התמונה במאגר נשארת כמו שצולמה בכל מקרה.</p>
               <button type="button" data-v="keep" style="${btn}background:#2B1E22;color:#fff">📷 כמו שהיא</button>
               <button type="button" data-v="clean" style="${btn}background:#FDE8EE;color:#B8264E">✨ לשפר: רקע לבן וממורכז</button>
+              <button type="button" data-v="ai" style="${btn}background:#EDE7FF;color:#5B3CC4">🪄 שיפור AI: גם מוריד מדבקת מחיר</button>
               <button type="button" data-v="" style="${btn}background:#F4F2F3;color:#2B1E22;font-weight:500">ביטול</button></div>`;
             v.querySelectorAll('button').forEach(b => b.onclick = () => { v.remove(); res(b.dataset.v || null); });
             v.onclick = e => { if (e.target === v) { v.remove(); res(null); } };
@@ -2503,10 +2542,10 @@
                         b.onclick = async () => {
                             const mode = await askPhotoClean(esc(imgUrl(ph.url)));
                             if (!mode) return;
-                            msg.style.color = 'var(--muted)'; msg.textContent = mode === 'clean' ? 'משפר את התמונה (כמה שניות)...' : 'בוחר מהמאגר...';
+                            msg.style.color = 'var(--muted)'; msg.textContent = mode === 'ai' ? '🪄 משפר עם AI (עד חצי דקה)...' : mode === 'clean' ? 'משפר את התמונה (כמה שניות)...' : 'בוחר מהמאגר...';
                             try {
                                 const r = await fetch(`${API}/api/library/photos/${ph.id}/use`, { method: 'POST', headers: authHeaders(),
-                                    body: JSON.stringify({ product_id: opts.productId || null, clean: mode === 'clean' }) });
+                                    body: JSON.stringify({ product_id: opts.productId || null, clean: mode === 'clean', ai: mode === 'ai' }) });
                                 const d2 = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d2.detail || 'שגיאה');
                                 opts.onChosen(d2.url, null, ph.id);
                                 panel.remove();
