@@ -2690,7 +2690,9 @@
                     <p style="color:var(--muted); margin:6px 0;">האתר קורא את התפריט מוולט, בודק שכל SKU שהוגדר שם מצביע על המוצר הנכון באתר (שם ומחיר), ומכין קובץ השלמה למוצרים שעוד אין להם SKU. וולט מאפשרים קריאה כזו בערך פעם ברבע שעה.</p>
                     <button class="btn w-menu-btn" type="button" style="padding:6px 12px;">בדיקת התפריט</button>
                     <div class="w-menu-res" style="margin-top:6px;"></div></details>`;
-                html += `<div style="background:#E6F6FD; border-radius:12px; padding:10px 12px; margin:8px 0; font-size:0.9em;"><b>⚡ כל המוצרים החדשים לוולט בבת אחת (ייבוא מ-Google Sheets)</b>
+                html += `<div style="background:#E6F6FD; border-radius:12px; padding:10px 12px; margin:8px 0; font-size:0.9em;"><b>⚡ כל המוצרים החדשים לוולט (דרך הגיליון של וולט)</b>
+                    <div class="w-gs" style="margin-top:6px;">טוען...</div></div>`;
+                html += `<details style="font-size:0.9em; margin:8px 0;"><summary style="cursor:pointer; font-weight:bold;">📥 אותו דבר בקובץ להורדה (בלי החיבור לגוגל)</summary><div style="background:#E6F6FD; border-radius:12px; padding:10px 12px; margin:8px 0;">
                     <p class="w-imp-state" style="margin:6px 0; color:var(--muted);">טוען...</p>
                     <button class="btn w-imp-btn" type="button" style="padding:8px 14px;">⬇️ קובץ המוצרים החדשים לוולט</button>
                     <label style="display:flex; gap:6px; align-items:center; margin:6px 0 0; font-weight:400;"><input type="checkbox" class="w-imp-again" style="width:auto; margin:0;"> לכלול גם מוצרים שכבר יצאו בקובץ קודם (אם הקובץ הקודם לא יובא בסוף)</label>
@@ -2703,7 +2705,7 @@
                     <details style="margin-top:6px;"><summary style="cursor:pointer;">הקובץ מוולט (פעם אחת, או לעדכון הקטגוריות)</summary>
                     <p style="margin:6px 0; color:var(--muted);">בוולט: "+ יצירה" ← "ייבוא רישום מ-Google Sheets" ← "ייצוא אל Google Sheet". בגיליון שנפתח: קובץ ← הורדה ← Excel (.xlsx). מעלים כאן פעם אחת, והאתר זוכר את הפורמט והקטגוריות של וולט. מעלים שוב רק אם הוספת בוולט קטגוריות חדשות.</p>
                     <input type="file" class="w-imp-file" accept=".xlsx" style="max-width:100%;">
-                    <label style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-weight:400; margin:4px 0;">רק מוצרים שנוספו לאתר מתאריך (לא חובה): <input type="date" class="w-imp-since" style="width:auto; margin:0;"></label></details></div>`;
+                    <label style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-weight:400; margin:4px 0;">רק מוצרים שנוספו לאתר מתאריך (לא חובה): <input type="date" class="w-imp-since" style="width:auto; margin:0;"></label></details></div></details>`;
                 html += `<div style="background:#E6F6FD; border-radius:12px; padding:8px 12px; margin:8px 0; font-size:0.9em;"><b>🛵 הוספת מוצרים חדשים לוולט</b><br>
                     <span style="color:var(--muted);">כל מוצר חדש מהאתר שעוד אין בוולט, עם כל השדות מוכנים להעתקה לטופס "יצירה" בוולט, והתמונה בהורדה.</span><br>
                     <a class="btn" href="/wolt-helper" target="_blank" rel="noopener" style="display:inline-block; padding:6px 12px; margin-top:6px; text-decoration:none;">פתיחת העוזר</a></div>`;
@@ -2830,6 +2832,66 @@
                         poll();
                     };
                 }
+                // Wolt's own Google Sheet, written by the site
+                const gsLoad = async () => {
+                    const box = wrap.querySelector('.w-gs');
+                    let d;
+                    try { d = await (await fetch(`${API}/api/admin/wolt/gsheet`, { headers: authHeaders() })).json(); } catch (e) { box.textContent = ''; return; }
+                    if (!d.configured) {
+                        box.innerHTML = '<span style="color:var(--muted);">ממתין להגדרת החיבור לגוגל ב-Railway (משתנה GOOGLE_SERVICE_ACCOUNT_JSON). אחרי זה יופיע כאן הכל.</span>';
+                        return;
+                    }
+                    const urlRow = `<div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:6px 0;">
+                        <input type="url" class="w-gs-url" placeholder="הקישור לגיליון של וולט" value="${escHtml(d.url || '')}" style="flex:1; min-width:200px; margin:0;" dir="ltr">
+                        <button class="btn ghost w-gs-save" type="button" style="padding:6px 12px;">שמירה</button></div>`;
+                    const share = `<div style="margin:4px 0;">משתפים את הגיליון של וולט (בגוגל: "שיתוף") עם הכתובת הזו, בהרשאת <b>עריכה</b>:
+                        <code dir="ltr" style="user-select:all; background:#fff; padding:2px 6px; border-radius:6px;">${escHtml(d.email)}</code>
+                        <button class="btn ghost w-gs-copy" type="button" style="padding:2px 8px; font-size:.85em;">📋</button></div>`;
+                    if (!d.url) {
+                        box.innerHTML = `<p style="margin:0 0 4px;"><b>הגדרה חד-פעמית:</b> בוולט: "+ יצירה" ← "ייבוא רישום מ-Google Sheets" ← "ייצוא אל Google Sheet". פותחים את הגיליון שנוצר ומעתיקים את הקישור שלו מהדפדפן.</p>${share}${urlRow}<p class="w-gs-msg" style="font-weight:bold; margin:4px 0 0;"></p>`;
+                    } else {
+                        const last = d.last ? `<span style="color:var(--muted); font-size:.9em;">בפעם האחרונה (${new Date(d.last.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}): ${d.last.added} מוצרים חדשים, ${d.last.categorized} שויכו לקטגוריה</span>` : '';
+                        box.innerHTML = `<ol style="margin:4px 0; padding-inline-start:20px; line-height:1.7;">
+                            <li>בוולט: "+ יצירה" ← "ייבוא רישום מ-Google Sheets" ← <b>"ייצוא אל Google Sheet"</b> (מעדכן את הגיליון במה שיש עכשיו בוולט).</li>
+                            <li>כאן: <button class="btn w-gs-go" type="button" style="padding:6px 14px;">📤 הכנת הגיליון לייבוא</button></li>
+                            <li>בוולט: <b>"בחירה ב-Google Sheet"</b> ← הגיליון. בתצוגה המקדימה בודקים ומאשרים.</li></ol>
+                            <label style="display:flex; gap:6px; align-items:center; font-weight:400;"><input type="checkbox" class="w-gs-force" style="width:auto; margin:0;"> להכין שוב גם את מה שהוכן בפעם הקודמת (אם הייבוא הקודם לא אושר)</label>
+                            <p class="w-gs-msg" style="font-weight:bold; margin:6px 0;"></p>${last}
+                            <p style="margin:6px 0 0; font-size:.9em;">מוצרים חדשים נכנסים לוולט בלי קטגוריה (וולט לא מאפשרים אחרת), ובסבב הבא האתר משייך אותם לקטגוריה לבד.
+                            <a href="${escHtml(d.url)}" target="_blank" rel="noopener">פתיחת הגיליון</a></p>
+                            <details style="margin-top:4px;"><summary style="cursor:pointer; color:var(--muted);">החלפת הגיליון</summary>${share}${urlRow}</details>`;
+                    }
+                    const msg = box.querySelector('.w-gs-msg');
+                    const show = (t, ok) => { msg.style.color = ok ? 'var(--ok)' : '#c62828'; msg.textContent = t; };
+                    box.querySelectorAll('.w-gs-copy').forEach(b => b.onclick = () => { navigator.clipboard.writeText(d.email).then(() => { b.textContent = '✓'; setTimeout(() => b.textContent = '📋', 1500); }); });
+                    box.querySelectorAll('.w-gs-save').forEach(b => b.onclick = async () => {
+                        const v = b.parentElement.querySelector('.w-gs-url').value.trim();
+                        b.disabled = true;
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/gsheet/url`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ url: v }) });
+                            const j = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(j.detail || 'שגיאה');
+                            await gsLoad(); const m = wrap.querySelector('.w-gs-msg'); if (m) { m.style.color = 'var(--ok)'; m.textContent = `✓ מחובר לגיליון "${j.title}"`; }
+                        } catch (e) { show(e.message); b.disabled = false; }
+                    });
+                    const go = box.querySelector('.w-gs-go');
+                    if (go) go.onclick = async () => {
+                        go.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = 'קורא את הגיליון וכותב את המוצרים החדשים...';
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/gsheet/prepare`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ force: box.querySelector('.w-gs-force').checked }) });
+                            const j = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(j.detail || 'שגיאה');
+                            if (j.nothing) show('✓ אין מה להוסיף: כל המוצרים כבר בוולט ובקטגוריה' + (j.maybe.length ? `. לבדיקה (שם דומה למוצר בוולט): ${j.maybe.map(m => m.name).join(' · ')}` : ''), true);
+                            else show(`✓ הגיליון מוכן: ${j.added} מוצרים חדשים` + (j.categorized ? `, ${j.categorized} מוצרים שיקבלו קטגוריה` : '')
+                                + '. עכשיו בוולט: "בחירה ב-Google Sheet", בודקים בתצוגה המקדימה ומאשרים.'
+                                + (j.maybe_on_wolt ? ` (${j.maybe_on_wolt} לא נוספו כי יש בוולט מוצר בשם דומה מאוד: ${j.maybe.map(m => `${m.name} ← ${m.wolt_name}`).join(' · ')})` : '')
+                                + (j.no_category_left.length ? ` (לא מצאתי קטגוריה בוולט ל: ${j.no_category_left.join(' · ')})` : ''), true);
+                            box.querySelector('.w-gs-force').checked = false;
+                        } catch (e) { show(e.message); }
+                        go.disabled = false;
+                    };
+                };
+                gsLoad();
                 const impState = async () => {
                     const el = wrap.querySelector('.w-imp-state');
                     try {
