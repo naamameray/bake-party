@@ -1671,13 +1671,14 @@
             document.getElementById('add-p-ai').onclick = async () => {
                 const b = document.getElementById('add-p-ai');
                 if (!addPendingFile && !(addPendingImage || '').startsWith('/images/')) return alert('אפשר לשפר תמונה שצולמה, נבחרה מהגלריה או נשמרה באתר');
-                b.disabled = true; addShowPhoto(document.getElementById('add-p-preview').src, '🪄 משפר עם AI (עד חצי דקה)...');
+                b.disabled = true;
+                const stop = aiTicker(t => document.getElementById('add-p-img-status').textContent = t);
                 try {
-                    addPendingImage = await aiImproveImage(addPendingFile, addPendingImage);
+                    addPendingImage = await aiImproveImage(addPendingFile, addPendingImage); stop();
                     addShowPhoto(addPendingImage, '✓ שופרה עם AI. בדקי שהמוצר נראה נכון');
                     if (addPendingFile) document.getElementById('add-p-orig').style.display = '';
-                } catch (err) { addShowPhoto(document.getElementById('add-p-preview').src, ''); alert(err.message); }
-                b.disabled = false;
+                } catch (err) { stop(); addShowPhoto(document.getElementById('add-p-preview').src, ''); alert(err.message); }
+                stop(); b.disabled = false;
             };
             document.getElementById('add-p-orig').onclick = () => {
                 addPendingImage = null; document.getElementById('add-p-orig').style.display = 'none';
@@ -1828,7 +1829,28 @@
 
         // studio = true: the server cleans the photo up (white background, centred, straightened)
         // studio = 'ai': AI studio (also removes price stickers; a few seconds, about 15 agorot)
+        // Phone photos are 3-10MB; the server only needs ~2000px. Shrinking on the phone first makes the
+        // upload many times faster on mobile data (the photo itself looks the same).
+        async function shrinkPhoto(file) {
+            try {
+                if (!file || file.size < 1200000 || !/^image\/(jpeg|png|webp|heic|heif)/i.test(file.type || 'image/jpeg')) return file;
+                const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+                const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+                const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+                c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+                const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+                return blob && blob.size < file.size ? new File([blob], (file.name || 'photo').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+            } catch (e) { return file; }
+        }
+        // "🪄 משפר עם AI... 12 שנ׳": a running clock, so a long wait doesn't look stuck
+        function aiTicker(show) {
+            const t0 = Date.now();
+            const tick = () => show(`🪄 משפר עם AI... ${Math.round((Date.now() - t0) / 1000)} שנ׳ (בדרך כלל 10-30)`);
+            tick(); const h = setInterval(tick, 1000);
+            return () => clearInterval(h);
+        }
         async function uploadImage(file, studio) {
+            file = await shrinkPhoto(file);
             const fd = new FormData(); fd.append('file', file);
             const qs = studio === 'ai' ? '?ai=1' : studio ? '?studio=1' : '';
             const res = await fetch(`${API}/api/admin/upload-image${qs}`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd });
@@ -2412,12 +2434,13 @@
                 aiBtn.onclick = async () => {
                     const src = editPendingFile ? null : (editPendingImage || p.image || '');
                     if (!editPendingFile && !src.startsWith('/images/')) return alert('אין תמונה של המוצר באתר לשפר. אפשר לצלם או לבחור מהגלריה.');
-                    aiBtn.disabled = true; setStatus('🪄 משפר עם AI (עד חצי דקה)...');
+                    aiBtn.disabled = true;
+                    const stop = aiTicker(setStatus);
                     try {
-                        editPendingImage = await aiImproveImage(editPendingFile, src);
+                        editPendingImage = await aiImproveImage(editPendingFile, src); stop();
                         editPendingCredit = null; img.src = editPendingImage;
                         setStatus('✓ שופרה עם AI, תישמר בשמירה. בדקי שהמוצר נראה נכון');
-                    } catch (err) { setStatus(''); alert(err.message); }
+                    } catch (err) { stop(); setStatus(''); alert(err.message); }
                     aiBtn.disabled = false;
                 };
                 wrap.appendChild(aiBtn);
@@ -2552,7 +2575,7 @@
                         b.onclick = async () => {
                             const mode = await askPhotoClean(esc(imgUrl(ph.url)));
                             if (!mode) return;
-                            msg.style.color = 'var(--muted)'; msg.textContent = mode === 'ai' ? '🪄 משפר עם AI (עד חצי דקה)...' : mode === 'clean' ? 'משפר את התמונה (כמה שניות)...' : 'בוחר מהמאגר...';
+                            msg.style.color = 'var(--muted)'; msg.textContent = mode === 'ai' ? '🪄 משפר עם AI (בדרך כלל 10-30 שניות)...' : mode === 'clean' ? 'משפר את התמונה (כמה שניות)...' : 'בוחר מהמאגר...';
                             try {
                                 const r = await fetch(`${API}/api/library/photos/${ph.id}/use`, { method: 'POST', headers: authHeaders(),
                                     body: JSON.stringify({ product_id: opts.productId || null, clean: mode === 'clean', ai: mode === 'ai' }) });

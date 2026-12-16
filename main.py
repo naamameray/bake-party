@@ -2032,8 +2032,10 @@ async def _ai_photo(data, sess):
     """AI studio photo (removes price stickers, white background). Saves the square + Wolt copies."""
     import asyncio, photo_studio, social
     _simple_rate_limit(_ai_photo_hits, str(sess["user_id"]), 40, 3600, "הרבה שיפורי AI בשעה האחרונה. נסו שוב מאוחר יותר.")
+    t0 = time_module.time()
     try:
         out = await asyncio.to_thread(photo_studio.ai_process, data)
+        print(f"[PHOTO] AI studio: {time_module.time() - t0:.1f}s, input {len(data) // 1024}KB")
     except social.SocialError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
