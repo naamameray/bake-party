@@ -7863,6 +7863,138 @@ def _wolt_image_urls(path):
     wide = os.path.join(IMAGES_DIR, f"{stem}-wide.jpg")
     return path, (f"/images/{stem}-wide.jpg" if os.path.exists(wide) else None)
 
+@app.post("/api/admin/wolt/import-sheet")
+async def wolt_import_sheet(file: UploadFile = File(...), since: Optional[str] = Form(None), sess: dict = Depends(require_admin)):
+    """Wolt's own listing file (Merchant Admin: "ייצוא אל Google Sheet", downloaded as xlsx) comes back with
+    every new site product added as a row in its "offers" sheet, in Wolt's exact format, ready for
+    "ייבוא רישום מ-Google Sheets". Existing rows stay exactly as exported; new rows have no id (= new item)."""
+    import io, openpyxl
+    from collections import Counter
+    from fastapi.responses import Response
+    from openpyxl.styles import PatternFill
+    data = await file.read(25 * 1024 * 1024 + 1)
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="הקובץ גדול מדי")
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data))
+    except Exception:
+        raise HTTPException(status_code=400, detail="לא הצלחתי לפתוח את הקובץ. צריך את הקובץ שוולט יצרו ב\"ייצוא אל Google Sheet\", שהורד כ-xlsx")
+    if "offers" not in wb.sheetnames:
+        raise HTTPException(status_code=400, detail="בקובץ אין לשונית offers. צריך את הקובץ מ\"ייצוא אל Google Sheet\" בוולט")
+    ws = wb["offers"]
+    header = [str(c.value or "").strip() for c in ws[1]]
+    col = {h: i for i, h in enumerate(header) if h}
+    for need in ("id", "merchant_sku", "name", "price", "category_id"):
+        if need not in col:
+            raise HTTPException(status_code=400, detail=f"בלשונית offers חסרה העמודה {need}")
+    existing = [r for r in ws.iter_rows(min_row=2, values_only=True) if any(v not in (None, "") for v in r)]
+    def val(r, k):
+        i = col.get(k)
+        return r[i] if i is not None and i < len(r) else None
+    # What's on Wolt, from the file itself
+    wolt_items, wolt_skus, wolt_names = [], set(), set()
+    for r in existing:
+        pid = _pid_from_sku(val(r, "merchant_sku"))
+        if pid is not None:
+            wolt_skus.add(pid)
+        wolt_names.add(_name_key(val(r, "name")))
+        wolt_items.append({"pid": pid, "name": val(r, "name"), "price": val(r, "price"),
+                           "gtin": "".join(ch for ch in str(val(r, "gtin") or "") if ch.isdigit()) or None, "categories": []})
+    since_date = None
+    if since:
+        try:
+            since_date = date.fromisoformat(since.strip()[:10])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="תאריך לא תקין")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        rows, maybe, counts = _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date,
+                                                  include_exported=True, only_listed=True)
+        # Wolt category (and product family) for each site category: where the site's products of that
+        # category already sit on Wolt
+        cur.execute("SELECT id, category_id FROM Products;")
+        site_cat = dict(cur.fetchall())
+        votes, families = defaultdict(Counter), defaultdict(Counter)
+        for r in existing:
+            wc, pid = val(r, "category_id"), _pid_from_sku(val(r, "merchant_sku"))
+            if wc and pid is not None and site_cat.get(pid):
+                votes[site_cat[pid]][wc] += 1
+            if wc and val(r, "product_family_id"):
+                families[wc][str(val(r, "product_family_id"))] += 1
+        wolt_cat_by_name = {}
+        if "categories" in wb.sheetnames:
+            for cid, cname, *_ in wb["categories"].iter_rows(min_row=2, values_only=True):
+                if cid and cname:
+                    wolt_cat_by_name.setdefault(_name_key(cname), f"{str(cname).strip().replace(' ', '_')}::{cid}")
+        def wolt_cat(cat_id):
+            chain = _category_chain(cur, cat_id) if cat_id else []
+            for anc_id, _ in reversed(chain):
+                if votes.get(anc_id):
+                    return votes[anc_id].most_common(1)[0][0]
+            for _, name in reversed(chain):
+                if _name_key(name) in wolt_cat_by_name:
+                    return wolt_cat_by_name[_name_key(name)]
+            return None
+        ids = [_pid_from_sku(r["sku"]) for r in rows]
+        info = {}
+        if ids:
+            cur.execute("SELECT id, category_id, size_unit FROM Products WHERE id = ANY(%s);", (ids,))
+            info = {pid: (cat, unit) for pid, cat, unit in cur.fetchall()}
+        cats = {pid: wolt_cat(cat) for pid, (cat, _) in info.items()}
+    finally:
+        cur.close(); conn.close()
+
+    fill = PatternFill("solid", fgColor="FFF2B3")
+    added, no_cat, no_img = [], 0, 0
+    for r in rows:
+        pid = _pid_from_sku(r["sku"])
+        unit = info.get(pid, (None, None))[1]
+        grams, ml = _size_from_name(r["name"])
+        if r.get("weight"):
+            grams = r["weight"]
+        if r.get("ml"):
+            ml = r["ml"]
+        if unit == "ml" and r.get("weight"):
+            grams, ml = None, r["weight"]
+        image, wide = _wolt_image_urls(r.get("image"))
+        img_url = (SITE_URL + (wide or image)) if (wide or image or "").startswith("/") else (image or None)
+        if not img_url:
+            no_img += 1
+        wc = cats.get(pid)
+        if not wc:
+            no_cat += 1
+        barcode = "".join(ch for ch in str(r.get("barcode") or "") if ch.isdigit())
+        out = {"id": None, "gtin": barcode if 8 <= len(barcode) <= 14 else None, "merchant_sku": r["sku"],
+               "name": str(r["name"])[:300], "description": " ".join(str(r.get("notes") or "").split()) or None,
+               "price": invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
+               "images": img_url, "weight_in_grams": float(grams) if grams else None,
+               "volume_in_ml": float(ml) if ml else None,
+               "number_of_units": float(r["units"]) if r.get("units") else None,
+               "alcohol_percentage": "0", "enabled": True,
+               "product_family_id": families[wc].most_common(1)[0][0] if wc and families.get(wc) else None,
+               "is_age_restricted_item": "NO", "is_over_the_counter": "NO", "delivery_handshake": "NO",
+               "inventory_mode": None if r["in_stock"] else "forced_out_of_stock",
+               "category_id": wc, "delivery_methods": "eatin,\ntakeaway,\nhomedelivery"}
+        line = [None] * len(header)
+        for k, v in out.items():
+            if k in col:
+                line[col[k]] = v
+        ws.append(line)
+        for c in ws[ws.max_row]:
+            c.fill = fill
+        added.append(r["sku"])
+    if not added:
+        raise HTTPException(status_code=400, detail="✓ כל המוצרים באתר כבר בוולט" + (f" ({len(maybe)} דומים בשם לבדיקה)" if maybe else ""))
+    buf = io.BytesIO(); wb.save(buf)
+    summary = {"added": len(added), "no_category": no_cat, "no_image": no_img, "maybe_on_wolt": len(maybe),
+               "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
+               "on_wolt": len(existing), "same_barcode": counts["same_barcode"]}
+    _audit(sess, "wolt_import_sheet", "wolt", None, {k: v for k, v in summary.items() if k != "maybe"})
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="wolt-import-new-products.xlsx"',
+                             "X-Summary": json.dumps(summary, ensure_ascii=True), "Access-Control-Expose-Headers": "X-Summary",
+                             "Cache-Control": "no-store"})
+
 @app.get("/api/admin/wolt/helper")
 def wolt_helper_list(since: Optional[str] = None, sess: dict = Depends(require_admin)):
     """The Wolt helper page: new site products that aren't on Wolt yet, with every field ready to copy into
