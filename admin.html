@@ -2690,6 +2690,17 @@
                     <p style="color:var(--muted); margin:6px 0;">האתר קורא את התפריט מוולט, בודק שכל SKU שהוגדר שם מצביע על המוצר הנכון באתר (שם ומחיר), ומכין קובץ השלמה למוצרים שעוד אין להם SKU. וולט מאפשרים קריאה כזו בערך פעם ברבע שעה.</p>
                     <button class="btn w-menu-btn" type="button" style="padding:6px 12px;">בדיקת התפריט</button>
                     <div class="w-menu-res" style="margin-top:6px;"></div></details>`;
+                html += `<div style="background:#E6F6FD; border-radius:12px; padding:10px 12px; margin:8px 0; font-size:0.9em;"><b>⚡ כל המוצרים החדשים לוולט בבת אחת (ייבוא מ-Google Sheets)</b>
+                    <ol style="margin:6px 0; padding-inline-start:20px; line-height:1.6;">
+                    <li>בוולט: רישום ← "+ יצירה" ← "ייבוא רישום מ-Google Sheets" ← <b>"ייצוא אל Google Sheet"</b>. בגיליון שנפתח: קובץ ← הורדה ← Excel (.xlsx).</li>
+                    <li>מעלים כאן את הקובץ ולוחצים "הוספת המוצרים החדשים". יורד אותו קובץ, ובסופו המוצרים החדשים (מסומנים בצהוב).</li>
+                    <li>מעלים אותו ל-Google Drive, פותחים, ובתפריט: קובץ ← <b>"שמירה כ-Google Sheets"</b>.</li>
+                    <li>בוולט: "ייבוא רישום מ-Google Sheets" ← "בחירה ב-Google Sheet" ← בוחרים את הגיליון החדש. בתצוגה המקדימה בודקים שרק המוצרים החדשים נוספים, ומאשרים.</li></ol>
+                    <span style="color:var(--muted);">כדאי לעשות את כל זה ברצף, כדי שלא יעבור זמן בין הייצוא מוולט לייבוא.</span><br>
+                    <input type="file" class="w-imp-file" accept=".xlsx" style="max-width:100%; margin-top:6px;">
+                    <label style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-weight:400; margin:4px 0;">רק מוצרים שנוספו לאתר מתאריך (לא חובה): <input type="date" class="w-imp-since" style="width:auto; margin:0;"></label>
+                    <button class="btn w-imp-btn" type="button" style="padding:6px 12px; margin-top:4px;">הוספת המוצרים החדשים</button>
+                    <p class="w-imp-msg" style="font-weight:bold; margin:6px 0 0;"></p></div>`;
                 html += `<div style="background:#E6F6FD; border-radius:12px; padding:8px 12px; margin:8px 0; font-size:0.9em;"><b>🛵 הוספת מוצרים חדשים לוולט</b><br>
                     <span style="color:var(--muted);">כל מוצר חדש מהאתר שעוד אין בוולט, עם כל השדות מוכנים להעתקה לטופס "יצירה" בוולט, והתמונה בהורדה.</span><br>
                     <a class="btn" href="/wolt-helper" target="_blank" rel="noopener" style="display:inline-block; padding:6px 12px; margin-top:6px; text-decoration:none;">פתיחת העוזר</a></div>`;
@@ -2816,6 +2827,26 @@
                         poll();
                     };
                 }
+                wrap.querySelector('.w-imp-btn').onclick = async () => {
+                    const f = wrap.querySelector('.w-imp-file').files[0], msg = wrap.querySelector('.w-imp-msg');
+                    if (!f) { msg.style.color = '#c62828'; msg.textContent = 'צריך לבחור קודם את הקובץ שהורד מוולט'; return; }
+                    msg.style.color = 'var(--muted)'; msg.textContent = 'מכין את הקובץ...';
+                    try {
+                        const fd = new FormData(); fd.append('file', f);
+                        const since = wrap.querySelector('input[type="date"].w-imp-since').value;
+                        if (since) fd.append('since', since);
+                        const r = await fetch(`${API}/api/admin/wolt/import-sheet`, { method: 'POST', headers: { 'Authorization': authHeaders()['Authorization'] }, body: fd });
+                        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || 'שגיאה'); }
+                        const sum = JSON.parse(r.headers.get('X-Summary') || '{}');
+                        const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
+                        a.download = 'wolt-import-new-products.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+                        msg.style.color = 'var(--ok)';
+                        msg.textContent = `✓ הקובץ ירד: נוספו ${sum.added} מוצרים חדשים (מתוך ${sum.on_wolt} שכבר בוולט)`
+                            + (sum.no_category ? `. ל-${sum.no_category} לא מצאתי קטגוריה בוולט, הם ייכנסו בלי קטגוריה ואפשר לשייך אחר כך` : '')
+                            + (sum.no_image ? `. ${sum.no_image} בלי תמונה` : '')
+                            + (sum.maybe_on_wolt ? `. ${sum.maybe_on_wolt} מוצרים לא נוספו כי יש בוולט מוצר בשם דומה מאוד: ` + sum.maybe.map(m => `${m.name} (בוולט: ${m.wolt_name})`).join(' · ') : '') + '.';
+                    } catch (e) { msg.style.color = e.message.startsWith('✓') ? 'var(--ok)' : '#c62828'; msg.textContent = e.message; }
+                };
                 wrap.querySelector('.w-new-btn').onclick = async () => {
                     const f = wrap.querySelector('.w-new-file').files[0], msg = wrap.querySelector('.w-new-msg');
                     msg.style.color = 'var(--muted)'; msg.textContent = 'מכין את הקובץ...';
