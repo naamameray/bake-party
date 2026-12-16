@@ -7869,9 +7869,18 @@ def _wolt_sheet_template_from(wb, cur):
     """What the site keeps from Wolt's listing file (uploaded once): the offers columns, the categories and
     options sheets, which Wolt category each site category's products sit in, the usual product family of
     each Wolt category, and the SKUs / names / barcodes that were on Wolt."""
-    from collections import Counter
     ws = wb["offers"]
     header = [str(c.value or "").strip() for c in ws[1]]
+    existing = [list(r) for r in ws.iter_rows(min_row=2, values_only=True) if any(v not in (None, "") for v in r)]
+    def sheet(name):
+        if name not in wb.sheetnames:
+            return []
+        return [list(r) for r in wb[name].iter_rows(values_only=True) if any(v not in (None, "") for v in r)]
+    return _wolt_sheet_tmpl(cur, header, existing, sheet("categories"), sheet("options"))
+
+def _wolt_sheet_tmpl(cur, header, existing, categories, options):
+    from collections import Counter
+    header = [str(h or "").strip() for h in header]
     col = {h: i for i, h in enumerate(header) if h}
     for need in ("id", "merchant_sku", "name", "price", "category_id"):
         if need not in col:
@@ -7879,7 +7888,6 @@ def _wolt_sheet_template_from(wb, cur):
     def val(r, k):
         i = col.get(k)
         return r[i] if i is not None and i < len(r) else None
-    existing = [r for r in ws.iter_rows(min_row=2, values_only=True) if any(v not in (None, "") for v in r)]
     cur.execute("SELECT id, category_id FROM Products;")
     site_cat = dict(cur.fetchall())
     votes, families = defaultdict(Counter), defaultdict(Counter)
@@ -7894,26 +7902,19 @@ def _wolt_sheet_template_from(wb, cur):
             votes[site_cat[pid]][wc] += 1
         if wc and val(r, "product_family_id"):
             families[wc][str(val(r, "product_family_id"))] += 1
-    def sheet(name):
-        if name not in wb.sheetnames:
-            return []
-        return [list(r) for r in wb[name].iter_rows(values_only=True) if any(v not in (None, "") for v in r)]
-    return {"header": header, "categories": sheet("categories"), "options": sheet("options"),
+    return {"header": header, "categories": categories, "options": options,
             "votes": {str(k): v.most_common(1)[0][0] for k, v in votes.items()},
             "families": {k: v.most_common(1)[0][0] for k, v in families.items()},
             "items": items, "skus": skus, "count": len(existing),
             "saved_at": datetime.now(timezone.utc).isoformat()}
 
-def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_date, include_exported):
-    """New site products as rows of Wolt's offers sheet (lists in the template's column order)."""
-    header = tmpl["header"]
-    col = {h: i for i, h in enumerate(header) if h}
-    rows, maybe, counts = _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date,
-                                              include_exported=include_exported, only_listed=True)
+def _wolt_cat_resolver(cur, tmpl):
+    """site category id -> Wolt category ("name::id"): where that category's products already sit on Wolt
+    (or a parent category's), else a Wolt category with the same name. Also the usual product family per Wolt category."""
     wolt_cat_by_name = {}
-    for r in tmpl.get("categories")[1:]:
+    for r in (tmpl.get("categories") or [])[1:]:
         if len(r) >= 2 and r[0] and r[1]:
-            wolt_cat_by_name.setdefault(_name_key(r[1]), f"{str(r[1]).strip().replace(' ', '_')}::{r[0]}")
+            wolt_cat_by_name.setdefault(_name_key(r[1]), f"{re.sub(r'[^\w]', '_', str(r[1]).strip())}::{r[0]}")
     votes, families = tmpl.get("votes") or {}, tmpl.get("families") or {}
     def wolt_cat(cat_id):
         chain = _category_chain(cur, cat_id) if cat_id else []
@@ -7924,6 +7925,15 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
             if _name_key(name) in wolt_cat_by_name:
                 return wolt_cat_by_name[_name_key(name)]
         return None
+    return wolt_cat, families
+
+def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_date, include_exported):
+    """New site products as rows of Wolt's offers sheet (lists in the template's column order)."""
+    header = tmpl["header"]
+    col = {h: i for i, h in enumerate(header) if h}
+    rows, maybe, counts = _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date,
+                                              include_exported=include_exported, only_listed=True)
+    wolt_cat, families = _wolt_cat_resolver(cur, tmpl)
     ids = [_pid_from_sku(r["sku"]) for r in rows]
     info = {}
     if ids:
@@ -7955,13 +7965,150 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
                "alcohol_percentage": "0", "enabled": True, "product_family_id": families.get(wc) if wc else None,
                "is_age_restricted_item": "NO", "is_over_the_counter": "NO", "delivery_handshake": "NO",
                "inventory_mode": None if r["in_stock"] else "forced_out_of_stock",
-               "category_id": wc, "delivery_methods": "eatin,\ntakeaway,\nhomedelivery"}
+               # Wolt refuses a category on a new offer (no id yet): the next round sets it, once Wolt gave it an id
+               "category_id": None, "delivery_methods": "eatin,\ntakeaway,\nhomedelivery"}
         line = [None] * len(header)
         for k, v in out.items():
             if k in col:
                 line[col[k]] = v
         out_rows.append((pid, line))
     return out_rows, maybe, {"no_category": no_cat, "no_image": no_img, **counts}
+
+# --- Wolt's own Google Sheet, written by the site (service account shared on the sheet) ---
+WOLT_GSHEET_URL_KEY, WOLT_GSHEET_LAST_KEY = "wolt_gsheet_url", "wolt_gsheet_last"
+
+@app.get("/api/admin/wolt/gsheet")
+def wolt_gsheet_status(sess: dict = Depends(require_admin)):
+    import google_sheets
+    conn = get_conn(); cur = conn.cursor()
+    url = _setting_get(cur, WOLT_GSHEET_URL_KEY); last = _setting_get(cur, WOLT_GSHEET_LAST_KEY)
+    cur.close(); conn.close()
+    return {"configured": google_sheets.configured(), "email": google_sheets.client_email(), "url": url,
+            "last": json.loads(last) if last else None}
+
+class WoltGsheetUrl(BaseModel):
+    url: str
+
+@app.post("/api/admin/wolt/gsheet/url")
+def wolt_gsheet_set_url(body: WoltGsheetUrl, sess: dict = Depends(require_admin)):
+    import google_sheets
+    if not google_sheets.configured():
+        raise HTTPException(status_code=400, detail="החיבור לגוגל עוד לא הוגדר ב-Railway (GOOGLE_SERVICE_ACCOUNT_JSON)")
+    sid = google_sheets.sheet_id_from_url(body.url)
+    if not sid:
+        raise HTTPException(status_code=400, detail="זה לא נראה כמו קישור לגיליון Google")
+    try:
+        title, tabs = google_sheets.info(sid)
+    except google_sheets.SheetError as e:
+        if e.status in (403, 404):
+            raise HTTPException(status_code=400, detail=f"אין לאתר גישה לגיליון. משתפים אותו (כמו שיתוף רגיל) עם {google_sheets.client_email()} בהרשאת עריכה, ומנסים שוב")
+        raise HTTPException(status_code=502, detail=f"גוגל החזירו שגיאה: {e}")
+    if "offers" not in tabs:
+        raise HTTPException(status_code=400, detail="בגיליון אין לשונית offers. צריך את הגיליון שוולט יצרו ב\"ייצוא אל Google Sheet\"")
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, WOLT_GSHEET_URL_KEY, f"https://docs.google.com/spreadsheets/d/{sid}/edit")
+    conn.commit(); cur.close(); conn.close()
+    return {"ok": True, "title": title}
+
+class WoltGsheetPrepare(BaseModel):
+    force: bool = False
+
+@app.post("/api/admin/wolt/gsheet/prepare")
+def wolt_gsheet_prepare(body: WoltGsheetPrepare, sess: dict = Depends(require_admin)):
+    """Rewrites the "offers" tab of Wolt's own Google Sheet so that importing it in Merchant Admin does exactly:
+    (1) adds every new site product (rows without id; Wolt refuses a category on those), and (2) puts the
+    products added in an earlier round, which Wolt now has with an id but no category, in their category.
+    The sheet must be a fresh "ייצוא אל Google Sheet" (it is the truth about what's on Wolt). Rows that need
+    no change are left out, so nothing else on Wolt is touched by the import."""
+    import google_sheets
+    if not google_sheets.configured():
+        raise HTTPException(status_code=400, detail="החיבור לגוגל עוד לא הוגדר ב-Railway (GOOGLE_SERVICE_ACCOUNT_JSON)")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        url = _setting_get(cur, WOLT_GSHEET_URL_KEY)
+        last_raw = _setting_get(cur, WOLT_GSHEET_LAST_KEY)
+    finally:
+        cur.close(); conn.close()
+    sid = google_sheets.sheet_id_from_url(url)
+    if not sid:
+        raise HTTPException(status_code=400, detail="קודם שומרים כאן את הקישור לגיליון של וולט")
+    try:
+        offers = google_sheets.read(sid, "offers")
+        categories = google_sheets.read(sid, "categories")
+    except google_sheets.SheetError as e:
+        if e.status in (403, 404):
+            raise HTTPException(status_code=400, detail=f"אין לאתר גישה לגיליון. משתפים אותו עם {google_sheets.client_email()} בהרשאת עריכה")
+        raise HTTPException(status_code=502, detail=f"גוגל החזירו שגיאה: {e}")
+    if not offers:
+        raise HTTPException(status_code=400, detail="הלשונית offers בגיליון ריקה. מייצאים קודם מוולט (\"ייצוא אל Google Sheet\")")
+    header = [str(h or "").strip() for h in offers[0]]
+    col = {h: i for i, h in enumerate(header) if h}
+    for need in ("id", "merchant_sku", "name", "price", "category_id"):
+        if need not in col:
+            raise HTTPException(status_code=400, detail=f"בלשונית offers חסרה העמודה {need}")
+    rows = [list(r) + [None] * (len(header) - len(r)) for r in offers[1:] if any(v not in (None, "") for v in r)]
+    rows = [[None if v == "" else v for v in r[:len(header)]] for r in rows]
+    # What's on Wolt: rows that have a Wolt id (rows without one are only what the site wrote last time)
+    sheet_pids = {_pid_from_sku(r[col["merchant_sku"]]) for r in rows if r[col["id"]] not in (None, "")} - {None}
+    known = _wolt_known()
+    on_wolt = sheet_pids | (set(known[0]) if known else set())
+    # Guard: the products added last round must be in the sheet now. If not, the sheet is old (not exported
+    # again after the import) or the import wasn't approved: preparing now could add them twice.
+    if last_raw and not body.force:
+        last = json.loads(last_raw)
+        missing = [p for p in (last.get("pids") or []) if p not in on_wolt]
+        if missing:
+            raise HTTPException(status_code=409, detail=(
+                f"{len(missing)} מהמוצרים שהוכנו בפעם הקודמת עוד לא מופיעים בגיליון כמוצרים של וולט. "
+                "אם אישרת את הייבוא הקודם: מייצאים מחדש מוולט (\"ייצוא אל Google Sheet\") ולוחצים שוב. "
+                "אם הייבוא הקודם לא אושר: מסמנים \"להכין שוב גם את מה שהוכן בפעם הקודמת\""))
+    if rows and all(r[col["id"]] in (None, "") for r in rows) and not body.force:
+        raise HTTPException(status_code=409, detail=(
+            "בגיליון יש עכשיו רק את מה שהאתר הכין בפעם הקודמת (עוד לא יוצא מחדש מוולט). "
+            "אם אישרת את הייבוא: מייצאים מחדש מוולט ולוחצים שוב. אם לא: מסמנים \"להכין שוב\""))
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        existing = [r for r in rows if r[col["id"]] not in (None, "")]
+        tmpl = _wolt_sheet_tmpl(cur, header, existing, categories, [])
+        wolt_cat, _ = _wolt_cat_resolver(cur, tmpl)
+        # (2) products Wolt has without a category (added by an earlier round): give them their category
+        cur.execute("SELECT id, category_id FROM Products;")
+        site_cat = dict(cur.fetchall())
+        fixes, still_no_cat = [], []
+        for r in existing:
+            pid = _pid_from_sku(r[col["merchant_sku"]])
+            if pid is None or r[col["category_id"]] not in (None, ""):
+                continue
+            wc = wolt_cat(site_cat.get(pid))
+            if wc:
+                r = list(r); r[col["category_id"]] = wc
+                fixes.append(r)
+            else:
+                still_no_cat.append(r[col["name"]])
+        # (1) new site products
+        wolt_items = list(tmpl.get("items") or []) + (known[2] if known else [])
+        wolt_names = {_name_key(i.get("name")) for i in wolt_items}
+        new_rows, maybe, counts = _wolt_sheet_new_rows(cur, tmpl, on_wolt, wolt_names, wolt_items, None, True)
+        if not fixes and not new_rows:
+            return {"added": 0, "categorized": 0, "nothing": True, "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
+                    "no_category_left": still_no_cat[:30]}
+        try:
+            google_sheets.replace(sid, "offers", [header] + fixes + [line for _, line in new_rows])
+        except google_sheets.SheetError as e:
+            raise HTTPException(status_code=502, detail=f"הכתיבה לגיליון נכשלה: {e}")
+        pids = [pid for pid, _ in new_rows]
+        if pids:
+            cur.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", (pids,))
+        _setting_set(cur, WOLT_GSHEET_LAST_KEY, json.dumps({"pids": pids, "at": datetime.now(timezone.utc).isoformat(),
+                                                             "added": len(pids), "categorized": len(fixes)}))
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+    summary = {"added": len(new_rows), "categorized": len(fixes), "no_image": counts["no_image"],
+               "maybe_on_wolt": len(maybe), "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
+               "no_category_left": still_no_cat[:30], "no_category_new": counts["no_category"]}
+    _audit(sess, "wolt_gsheet_prepare", "wolt", None, {k: v for k, v in summary.items() if k not in ("maybe", "no_category_left")})
+    return summary
 
 @app.get("/api/admin/wolt/import-sheet")
 def wolt_import_sheet_status(sess: dict = Depends(require_admin)):
