@@ -5,13 +5,13 @@ straighten boxes that were photographed at a slight angle, crop to the product,
 center it on a white background with even margins, and gently even out the light.
 
 Two outputs:
-  - square (1000x1000) for the site
-  - 16:9 (1000x562) for Wolt, which asks for a white background in that ratio
+  - square (1200x1200) for the site
+  - 16:9 (1280x720) for Wolt, which asks for a white background in that ratio
 """
 import io
 import threading
 
-from PIL import Image, ImageOps, ImageFilter
+from PIL import Image, ImageOps, ImageFilter, ImageDraw
 
 _session = None
 _session_lock = threading.Lock()
@@ -84,6 +84,51 @@ def _straighten(rgba):
     return rgba.rotate(angle, resample=Image.BICUBIC, expand=True)
 
 
+def _clean_mask(rgb, alpha):
+    """Fixes the two usual cut-out mistakes, so the product itself is never changed:
+      - holes punched inside the product (a white label or a shiny spot taken for background)
+        are filled back in, unless the hole really shows the background (a baking ring, a cookie cutter);
+      - stray bits of the background (another object, a corner of the table) are dropped."""
+    try:
+        import numpy as np
+        import cv2
+    except Exception:
+        return alpha
+    a = np.array(alpha)
+    solid = (a > 128).astype("uint8")
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(solid, 8)
+    if n <= 1:
+        return alpha
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    biggest = areas.max()
+    keep = np.isin(labels, [i + 1 for i, ar in enumerate(areas) if ar >= biggest * 0.2])
+    # Holes = transparent areas that can't be reached from the image border
+    h, w = keep.shape
+    flood = (~keep).astype("uint8")
+    ff = np.zeros((h + 2, w + 2), "uint8")
+    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        if flood[y, x]:
+            cv2.floodFill(flood, ff, (x, y), 2)
+    holes = flood == 1
+    if holes.any():
+        img = np.asarray(rgb).astype("float32")
+        outside = (flood == 2)
+        bg = np.median(img[outside], axis=0) if outside.sum() > 100 else None
+        nh, hl = cv2.connectedComponents(holes.astype("uint8"), 8)
+        for i in range(1, nh):
+            region = hl == i
+            if bg is not None and region.sum() > 400:
+                # A hole that looks just like the background around the product is a real hole
+                if np.abs(np.median(img[region], axis=0) - bg).max() < 22:
+                    continue
+            keep |= region
+    soft = np.where(keep, a, 0)
+    # Inside the product, fully opaque; the edge keeps the model's soft border
+    inner = cv2.erode(keep.astype("uint8"), np.ones((5, 5), "uint8")).astype(bool)
+    soft[inner] = 255
+    return Image.fromarray(soft.astype("uint8"))
+
+
 def _even_light(rgb, mask):
     """Brightens a dim photo without changing colours: one gain for all three channels,
     chosen so the brightest part of the product (measured on the product only) lands
@@ -99,14 +144,22 @@ def _even_light(rgb, mask):
     return out.filter(ImageFilter.UnsharpMask(radius=1.2, percent=50, threshold=3))
 
 
-def _place(product, size, fill=0.82):
-    """Center the product on a white canvas, scaled to fill most of it."""
+def _place(product, size, fill=0.84):
+    """Center the product on a white canvas, scaled to fill most of it, with a soft shadow
+    under it so it stands on the page instead of floating."""
     W, H = size
     pw, ph = product.size
     scale = min(W * fill / pw, H * fill / ph)
     new = product.resize((max(1, int(pw * scale)), max(1, int(ph * scale))), Image.LANCZOS)
+    x, y = (W - new.width) // 2, (H - new.height) // 2
     canvas = Image.new("RGB", size, (255, 255, 255))
-    canvas.paste(new, ((W - new.width) // 2, (H - new.height) // 2), new)
+    shadow = Image.new("L", size, 0)
+    sh_w, sh_h = int(new.width * 0.9), max(8, int(new.height * 0.05))
+    sx, sy = (W - sh_w) // 2, min(H - sh_h - 2, y + new.height - sh_h // 2)
+    ImageDraw.Draw(shadow).ellipse([sx, sy, sx + sh_w, sy + sh_h], fill=70)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(max(4, sh_h * 0.6)))
+    canvas.paste((60, 60, 60), (0, 0), shadow)
+    canvas.paste(new, (x, y), new)
     return canvas
 
 
@@ -115,7 +168,9 @@ def process(data: bytes):
     img = Image.open(io.BytesIO(data))
     img = ImageOps.exif_transpose(img).convert("RGB")
     img.thumbnail((2000, 2000))                    # phone photos are huge; this is plenty
-    rgba = _cutout(img).convert("RGBA")
+    cut = _cutout(img).convert("RGBA")
+    rgba = img.convert("RGBA")                     # the product's own pixels, untouched
+    rgba.putalpha(_clean_mask(img, cut.split()[-1]))
     rgba = _straighten(rgba)
     box = rgba.split()[-1].point(lambda a: 255 if a > 20 else 0).getbbox()
     if not box:
@@ -127,8 +182,8 @@ def process(data: bytes):
     product.putalpha(alpha)
 
     out = {}
-    for key, size in (("square", (1000, 1000)), ("wide", (1000, 562))):
+    for key, size in (("square", (1200, 1200)), ("wide", (1280, 720))):
         buf = io.BytesIO()
-        _place(product, size).save(buf, "JPEG", quality=88, optimize=True, progressive=True)
+        _place(product, size).save(buf, "JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
         out[key] = buf.getvalue()
     return out
