@@ -2354,8 +2354,16 @@ async def library_upload(file: UploadFile = File(...), label: str = "", product_
                    VALUES (%s, %s, %s, %s, %s) RETURNING id;""",
                 (f"/images/{name}", (label or "").strip()[:200] or None, sess["user_id"], sess.get("name"), product_id))
     new_id = cur.fetchone()[0]
+    replaces = False
+    if product_id is not None:
+        cur.execute("SELECT COALESCE(image_url, '') <> '' FROM Products WHERE id = %s;", (product_id,))
+        replaces = bool((cur.fetchone() or [False])[0])
     conn.commit(); cur.close(); conn.close()
     _lib_kick()
+    if replaces and sess.get("role") != "admin":
+        # A new photo suggested for a product that already has one: tell the admin (approval replaces it)
+        threading.Thread(target=push_to_admins, args=("📸 תמונה חדשה למוצר מחכה לאישור",
+                         f"{sess.get('name') or 'עובד/ת'}: {(label or '')[:60]}", "/photos?show=pending"), daemon=True).start()
     return {"id": new_id}
 
 @app.get("/api/library/photos")
