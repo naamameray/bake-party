@@ -117,6 +117,9 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS notes TEXT;")
     # The weight_grams number is in grams, or in ml when size_unit = 'ml' (syrups, colours, essences...)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS size_unit TEXT NOT NULL DEFAULT 'g';")
+    # Added by an employee and waiting for the admin's approval (the employee's name); NULL = approved.
+    # Such a product is kept inactive (hidden) until the admin turns it on.
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS pending_by TEXT;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS is_on_sale BOOLEAN DEFAULT FALSE;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_price NUMERIC(10,2);")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_label TEXT;")
@@ -1868,14 +1871,14 @@ def _flat_categories():
     return rows
 
 @app.get("/api/admin/subcategories-flat")
-def admin_get_subcategories_flat(sess: dict = Depends(require_admin)):
+def admin_get_subcategories_flat(sess: dict = Depends(require_staff)):
     return [{"id": r[0], "name": r[1]} for r in _flat_categories()]
 
 ALLOWED_IMAGE_EXT = {"jpg", "jpeg", "png", "webp", "gif"}
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 @app.post("/api/admin/upload-image")
-async def upload_image(file: UploadFile = File(...), studio: bool = False, ai: bool = False, sess: dict = Depends(require_admin)):
+async def upload_image(file: UploadFile = File(...), studio: bool = False, ai: bool = False, sess: dict = Depends(require_staff)):
     """studio=1: the photo is cleaned up automatically (white background, centred, straightened).
     Besides the square site image, a 16:9 copy is saved next to it ("-wide") for Wolt."""
     # Images only, up to 8MB. Any other file (e.g. HTML) would be served from our own origin and could be used for an attack.
@@ -1995,7 +1998,7 @@ def image_suggestions(product_id: int, sess: dict = Depends(require_admin)):
     return _off_suggestions(r[1])
 
 @app.get("/api/admin/image-suggestions")
-def image_suggestions_by_barcode(barcode: str = "", sess: dict = Depends(require_admin)):
+def image_suggestions_by_barcode(barcode: str = "", sess: dict = Depends(require_staff)):
     """Photo suggestions for a barcode typed in by hand (e.g. while adding a new product)."""
     digits = "".join(ch for ch in barcode if ch.isdigit())
     if not (6 <= len(digits) <= 14):
@@ -2047,7 +2050,7 @@ class ImageAiBody(BaseModel):
     url: str
 
 @app.post("/api/admin/image-ai")
-async def image_ai(body: ImageAiBody, sess: dict = Depends(require_admin)):
+async def image_ai(body: ImageAiBody, sess: dict = Depends(require_staff)):
     """AI studio for a photo already on the site (a product's current photo). Only our own /images files."""
     name = os.path.basename(body.url.split("?")[0])
     path = os.path.join(IMAGES_DIR, name)
@@ -2062,7 +2065,7 @@ class ImageFromUrlBody(BaseModel):
     studio: bool = True
 
 @app.post("/api/admin/image-from-url")
-async def image_from_url(body: ImageFromUrlBody, sess: dict = Depends(require_admin)):
+async def image_from_url(body: ImageFromUrlBody, sess: dict = Depends(require_staff)):
     """Downloads an image (a suggestion, or a link pasted by the admin), optionally cleans it up,
     and returns its new address. Nothing is attached to a product until the product is saved."""
     import asyncio, photo_studio
@@ -2617,9 +2620,12 @@ class LibraryUseBody(BaseModel):
     mark_only: bool = False      # only mark as used (the product already got the photo when it was created)
 
 @app.post("/api/library/photos/{photo_id}/use")
-async def library_use(photo_id: int, body: LibraryUseBody, sess: dict = Depends(require_admin)):
-    """Marks a library photo as used. With product_id, also sets it as that product's photo right away."""
+async def library_use(photo_id: int, body: LibraryUseBody, sess: dict = Depends(require_staff)):
+    """Marks a library photo as used. With product_id, also sets it as that product's photo right away.
+    An employee may only take a photo for a new product (no product yet, or just marking it used)."""
     import asyncio
+    if sess.get("role") != "admin" and body.product_id and not body.mark_only:
+        raise HTTPException(status_code=403, detail="רק המנהלת יכולה להחליף תמונה של מוצר קיים")
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT COALESCE(original_url, url), status FROM photo_library WHERE id = %s;", (photo_id,))
     r = cur.fetchone()
@@ -2969,19 +2975,31 @@ class ProductCreateBody(BaseModel):
     sale_label: Optional[str] = None
 
 @app.post("/api/admin/products")
-def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_admin)):
+def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_staff)):
+    """The admin's products go live right away. An employee's new product is saved inactive and waits
+    for the admin's approval (she gets a push, and turns it on in the products app)."""
+    by_employee = sess.get("role") != "admin"
+    if by_employee and not body.category_ids:
+        raise HTTPException(status_code=400, detail="צריך לבחור קטגוריה")
     conn = get_conn(); cur = conn.cursor()
     primary_cat = body.category_ids[0] if body.category_ids else None
-    
+    employee_name = None
+    if by_employee:
+        cur.execute("SELECT name FROM Users WHERE id = %s;", (sess["user_id"],))
+        r = cur.fetchone(); employee_name = (r[0] if r and r[0] else "עובד/ת")[:100]
+
     cur.execute(
         """
-        INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, image_credit, barcode, size_unit)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, image_credit, barcode, size_unit,
+                              hidden, pending_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """,
         (body.name.strip(), primary_cat, body.price, body.stock_quantity, body.weight_grams, body.units_per_package, body.image_url, body.notes,
-         body.is_on_sale, body.sale_label, body.image_credit, "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None,
-         body.size_unit if body.size_unit in ("g", "ml") else _unit_from_name(body.name))
+         body.is_on_sale and not by_employee, body.sale_label if not by_employee else None, body.image_credit,
+         "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None,
+         body.size_unit if body.size_unit in ("g", "ml") else _unit_from_name(body.name),
+         by_employee, employee_name)
     )
     product_id = cur.fetchone()[0]
 
@@ -2992,7 +3010,11 @@ def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_a
         )
 
     conn.commit(); cur.close(); conn.close()
-    return {"ok": True, "product_id": product_id}
+    if by_employee:
+        _audit(sess, "product_create_pending", "product", product_id, {"name": body.name.strip(), "price": body.price})
+        threading.Thread(target=push_to_admins, args=("🆕 מוצר חדש מחכה לאישור",
+                         f"{employee_name} הוסיף/ה: {body.name.strip()[:60]} · ₪{body.price:.2f}", "/app#pending"), daemon=True).start()
+    return {"ok": True, "product_id": product_id, "pending": by_employee}
 
 @app.delete("/api/admin/products/{product_id}")
 def admin_delete_product(product_id: int, sess: dict = Depends(require_admin)):
@@ -4489,7 +4511,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
-    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode FROM Products
+    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
     rows = cur.fetchall(); cur.close(); conn.close()
     def main_of(cid):
@@ -4500,7 +4522,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     mains = sorted({main_of(r[5]) for r in rows if r[5] in cats}, key=lambda c: (cats[c]["sort"], c))
     out = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
             "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
-            "active": not r[6], "barcode": r[7]} for r in rows]
+            "active": not r[6], "barcode": r[7], "pending_by": r[8]} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
@@ -4515,7 +4537,14 @@ def staff_set_active(product_id: int, body: ActiveBody, sess: dict = Depends(req
     """Active / inactive (like Wolt): an inactive product stays in the system but isn't shown or sold on the
     site, and is disabled on Wolt."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE Products SET hidden = %s WHERE id = %s RETURNING name;", (not body.active, product_id))
+    cur.execute("SELECT pending_by FROM Products WHERE id = %s;", (product_id,))
+    pr = cur.fetchone()
+    if pr and pr[0] and body.active and sess.get("role") != "admin":
+        cur.close(); conn.close()
+        raise HTTPException(status_code=403, detail="המוצר מחכה לאישור של המנהלת")
+    # Turning a waiting product on (by the admin) is the approval
+    cur.execute("UPDATE Products SET hidden = %s, pending_by = CASE WHEN %s THEN NULL ELSE pending_by END WHERE id = %s RETURNING name;",
+                (not body.active, body.active, product_id))
     r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
     if not r:
         raise HTTPException(status_code=404, detail="המוצר לא נמצא")
@@ -4546,7 +4575,9 @@ def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_sta
         raise HTTPException(status_code=400, detail="לא נבחרו מוצרים")
     if len(ids) > 3000:
         raise HTTPException(status_code=400, detail="יותר מדי מוצרים בפעם אחת")
-    sql = {"active": "UPDATE Products SET hidden = FALSE WHERE id = ANY(%s) RETURNING id;",
+    sql = {"active": "UPDATE Products SET hidden = FALSE, pending_by = NULL WHERE id = ANY(%s) RETURNING id;"
+                     if sess.get("role") == "admin" else
+                     "UPDATE Products SET hidden = FALSE WHERE id = ANY(%s) AND pending_by IS NULL RETURNING id;",
            "inactive": "UPDATE Products SET hidden = TRUE WHERE id = ANY(%s) RETURNING id;",
            "in_stock": "UPDATE Products SET stock_quantity = 100 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) <= 0 RETURNING id;",
            "out_of_stock": "UPDATE Products SET stock_quantity = 0 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) > 0 RETURNING id;",

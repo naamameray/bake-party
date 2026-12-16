@@ -1075,7 +1075,8 @@
                 <label>שם המוצר *</label>
                 <input type="text" id="add-p-name" required>
                 <label>מחיר (₪) *</label>
-                <input type="number" step="0.1" id="add-p-price" required>
+                <input type="number" step="0.1" min="0.1" id="add-p-price" required>
+                <p id="add-p-emp-note" style="display:none; margin:6px 0 0; font-size:.85em; color:var(--muted);">המוצר יופיע באתר אחרי שהמנהלת תאשר אותו.</p>
                 <label style="display:flex; gap:8px; align-items:center; margin-top:15px; color:#d9534f; font-weight:bold;">
                     <input type="checkbox" id="add-p-sale" style="width:auto;" onchange="document.getElementById('add-sale-opts').style.display = this.checked ? 'block' : 'none'">
                     הגדרה כמוצר במבצע 🎁
@@ -1544,6 +1545,7 @@
                     html += `<a href="admin.html" class="btn btn-sm btn-block">⚙️ ניהול החנות</a>`;
                     html += `<a href="/photos" class="btn btn-sm btn-block btn-ghost">📚 מאגר תמונות</a>`;
                 } else if (currentUser.role === 'employee') {
+                    html += `<button class="btn btn-sm btn-block" style="background:#3B7DD8;" onclick="openAddProductModal()">➕ הוספת מוצר חדש</button>`;
                     html += `<a href="staff.html" class="btn btn-sm btn-block">⏱️ אזור צוות (משמרת)</a>`;
                     html += `<a href="/photos" class="btn btn-sm btn-block btn-ghost">📚 מאגר תמונות</a>`;
                 }
@@ -1581,7 +1583,7 @@
             if (!token()) return;
             try {
                 const res = await fetch(`${API}/api/me?_t=${Date.now()}`, { headers: { 'Authorization': 'Bearer ' + token() } });
-                if (res.ok) { currentUser = await res.json(); if (currentUser.role === 'admin') await loadAdminCats(); }
+                if (res.ok) { currentUser = await res.json(); if (currentUser.role === 'admin' || currentUser.role === 'employee') await loadAdminCats(); }
                 else if (res.status === 401) clearToken();   // only an expired session signs out, not a temporary network error
             } catch (e) { /* network error: stay signed in */ }
         }
@@ -1602,6 +1604,11 @@
                 const { p, base } = parseHash();
                 applyBase(base);
                 if (p) openProductDetail(p, true);
+                // /?add=1 (the "new product" button in the products app): open the add-product window
+                if (new URLSearchParams(location.search).get('add') && currentUser && ['admin', 'employee'].includes(currentUser.role)) {
+                    history.replaceState(null, '', location.pathname + location.hash);
+                    openAddProductModal();
+                }
             } catch (err) {
                 console.error('שגיאה בטעינת נתונים:', err);
                 document.getElementById('categories-container').innerHTML = '<p class="state-msg">לא הצלחנו לטעון את החנות. נסו לרענן את הדף 🙏</p>';
@@ -1687,6 +1694,9 @@
             document.getElementById('add-p-cat-1').innerHTML = catOptions('');
             document.getElementById('add-p-cat-2').innerHTML = catOptions('');
             document.getElementById('add-sale-opts').style.display = 'none';
+            const isEmp = currentUser && currentUser.role === 'employee';
+            document.getElementById('add-p-sale').closest('label').style.display = isEmp ? 'none' : '';
+            document.getElementById('add-p-emp-note').style.display = isEmp ? '' : 'none';
             document.getElementById('add-product-modal').classList.add('open');
         };
         // ===================== Product photo zoom =====================
@@ -1862,10 +1872,10 @@
                         body: JSON.stringify({ product_id: created.product_id, mark_only: true }) }).catch(() => {});
                 }
                 addPendingLibId = null;
-                document.getElementById('add-p-msg').textContent = 'המוצר נוסף בהצלחה! ✓';
+                document.getElementById('add-p-msg').textContent = created.pending ? '✓ נשמר! המוצר יופיע באתר אחרי שהמנהלת תאשר' : 'המוצר נוסף בהצלחה! ✓';
                 document.getElementById('add-product-form').reset();
                 await refreshProducts();
-                setTimeout(() => { document.getElementById('add-p-msg').textContent = ''; document.getElementById('add-product-modal').classList.remove('open'); }, 1200);
+                setTimeout(() => { document.getElementById('add-p-msg').textContent = ''; document.getElementById('add-product-modal').classList.remove('open'); }, created.pending ? 2200 : 1200);
             } catch (err) { alert(err.message); }
             finally { btn.textContent = '+ שמירה והוספה לחנות'; btn.disabled = false; }
         };
