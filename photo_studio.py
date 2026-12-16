@@ -194,8 +194,10 @@ def process(data: bytes):
 # About $0.04 a photo. The model redraws the photo, so the prompt insists the product itself stays as it is.
 AI_PROMPT = """Turn this phone photo into a professional e-commerce product photo for an online store.
 Rules:
-- Keep the product EXACTLY as it is: same shape, proportions, colors, materials, cap, logos and every printed word, letter by letter (including Hebrew text). Do not redraw, translate, invent, add or remove any text or design on the packaging.
-- Remove only things that are NOT part of the original factory packaging: store price stickers and price tags, handwritten prices, hands and fingers, and everything in the background. Where a sticker covered the packaging, restore the packaging underneath naturally, continuing its existing design.
+- Keep the product EXACTLY as it is: same shape, proportions, colors, materials, lid or cap, logos and every printed word, letter by letter (including Hebrew text). Do not redraw, translate, invent, add or remove any text or design on the packaging.
+- Many products have no price sticker at all. Only IF the photo shows a store price sticker, price tag or a handwritten price, remove it and restore the packaging underneath naturally, continuing its existing design. If there is none, do not remove or change anything on the product.
+- An expiry-date or batch-number stamp printed at packing (like "30.07.28") may be removed the same way.
+- The photo may be taken on a store shelf with other products around: keep only the main product (the one in front, in the middle) and remove everything else, including hands and fingers.
 - Pure white background (#FFFFFF). Product upright and straight, seen from the front, centered, filling about 80% of the frame.
 - Soft even studio lighting, sharp focus, true colors, a subtle soft shadow under the product. A transparent bottle or jar stays transparent and clean, with the white background seen through it.
 - Only this one product. No added props, text, watermark or frame."""
