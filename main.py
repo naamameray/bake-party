@@ -1872,7 +1872,7 @@ ALLOWED_IMAGE_EXT = {"jpg", "jpeg", "png", "webp", "gif"}
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 @app.post("/api/admin/upload-image")
-async def upload_image(file: UploadFile = File(...), studio: bool = False, sess: dict = Depends(require_admin)):
+async def upload_image(file: UploadFile = File(...), studio: bool = False, ai: bool = False, sess: dict = Depends(require_admin)):
     """studio=1: the photo is cleaned up automatically (white background, centred, straightened).
     Besides the square site image, a 16:9 copy is saved next to it ("-wide") for Wolt."""
     # Images only, up to 8MB. Any other file (e.g. HTML) would be served from our own origin and could be used for an attack.
@@ -1885,6 +1885,8 @@ async def upload_image(file: UploadFile = File(...), studio: bool = False, sess:
     if not _image_kind(data):
         # The extension alone isn't enough: check the file really is an image
         raise HTTPException(status_code=400, detail="הקובץ לא נראה כמו תמונה תקינה")
+    if ai:
+        return await _ai_photo(data, sess)
     if studio:
         import asyncio, photo_studio
         if not photo_studio.available():
@@ -2017,6 +2019,40 @@ def _off_suggestions(barcode):
         if u not in seen:
             seen.add(u); out.append({"url": u, "title": title, "source": "Open Food Facts", "credit": OFF_CREDIT})
     return {"suggestions": out}
+
+_ai_photo_hits = defaultdict(list)
+
+async def _ai_photo(data, sess):
+    """AI studio photo (removes price stickers, white background). Saves the square + Wolt copies."""
+    import asyncio, photo_studio, social
+    _simple_rate_limit(_ai_photo_hits, str(sess["user_id"]), 40, 3600, "הרבה שיפורי AI בשעה האחרונה. נסו שוב מאוחר יותר.")
+    try:
+        out = await asyncio.to_thread(photo_studio.ai_process, data)
+    except social.SocialError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        print(f"[PHOTO] AI studio failed: {e}")
+        raise HTTPException(status_code=422, detail="שיפור ה-AI לא הצליח. אפשר לנסות שוב.")
+    base = uuid.uuid4().hex
+    with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
+        f.write(out["square"])
+    with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
+        f.write(out["wide"])
+    return {"url": f"/images/{base}.jpg", "wide_url": f"/images/{base}-wide.jpg"}
+
+class ImageAiBody(BaseModel):
+    url: str
+
+@app.post("/api/admin/image-ai")
+async def image_ai(body: ImageAiBody, sess: dict = Depends(require_admin)):
+    """AI studio for a photo already on the site (a product's current photo). Only our own /images files."""
+    name = os.path.basename(body.url.split("?")[0])
+    path = os.path.join(IMAGES_DIR, name)
+    if not body.url.split("?")[0].startswith("/images/") or not name or not os.path.isfile(path):
+        raise HTTPException(status_code=400, detail="אפשר לשפר רק תמונה שכבר שמורה באתר")
+    with open(path, "rb") as f:
+        data = f.read()
+    return await _ai_photo(data, sess)
 
 class ImageFromUrlBody(BaseModel):
     url: str
@@ -2540,25 +2576,35 @@ def _image_in_use(url):
 class LibraryUseBody(BaseModel):
     product_id: Optional[int] = None
     clean: bool = False          # True: white background / centred copy for the product; False: the photo as is
+    ai: bool = False             # True: AI studio copy (removes price stickers)
     mark_only: bool = False      # only mark as used (the product already got the photo when it was created)
 
 @app.post("/api/library/photos/{photo_id}/use")
-def library_use(photo_id: int, body: LibraryUseBody, sess: dict = Depends(require_admin)):
+async def library_use(photo_id: int, body: LibraryUseBody, sess: dict = Depends(require_admin)):
     """Marks a library photo as used. With product_id, also sets it as that product's photo right away."""
+    import asyncio
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT COALESCE(original_url, url), status FROM photo_library WHERE id = %s;", (photo_id,))
     r = cur.fetchone()
+    cur.close(); conn.close()
     if not r or not r[0]:
-        cur.close(); conn.close()
         raise HTTPException(status_code=400, detail="התמונה עוד בעיבוד או לא נמצאה")
     url = r[0]
-    if body.clean:
+    if body.ai or body.clean:
         # A cleaned copy for the product; the library photo itself stays as photographed
         try:
             with open(os.path.join(IMAGES_DIR, os.path.basename(url)), "rb") as f:
-                url = _save_image_bytes(f.read())
-        except Exception as e:
-            print(f"[LIB] clean-up of photo {photo_id} failed, using it as is: {e}")
+                data = f.read()
+        except OSError:
+            raise HTTPException(status_code=400, detail="קובץ התמונה לא נמצא")
+        if body.ai:
+            url = (await _ai_photo(data, sess))["url"]
+        else:
+            try:
+                url = await asyncio.to_thread(_save_image_bytes, data)
+            except Exception as e:
+                print(f"[LIB] clean-up of photo {photo_id} failed, using it as is: {e}")
+    conn = get_conn(); cur = conn.cursor()
     if body.product_id and not body.mark_only:
         cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, body.product_id))
     cur.execute("UPDATE photo_library SET used_product_id = %s, used_at = NOW() WHERE id = %s;", (body.product_id, photo_id))

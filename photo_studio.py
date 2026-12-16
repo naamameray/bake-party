@@ -187,3 +187,66 @@ def process(data: bytes):
         _place(product, size).save(buf, "JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
         out[key] = buf.getvalue()
     return out
+
+
+# --- AI studio (Gemini image model, "Nano Banana") ---
+# For photos the local clean-up can't fix: a price sticker on the label, a clear bottle, bad light.
+# About $0.04 a photo. The model redraws the photo, so the prompt insists the product itself stays as it is.
+AI_PROMPT = """Turn this phone photo into a professional e-commerce product photo for an online store.
+Rules:
+- Keep the product EXACTLY as it is: same shape, proportions, colors, materials, cap, logos and every printed word, letter by letter (including Hebrew text). Do not redraw, translate, invent, add or remove any text or design on the packaging.
+- Remove only things that are NOT part of the original factory packaging: store price stickers and price tags, handwritten prices, hands and fingers, and everything in the background. Where a sticker covered the packaging, restore the packaging underneath naturally, continuing its existing design.
+- Pure white background (#FFFFFF). Product upright and straight, seen from the front, centered, filling about 80% of the frame.
+- Soft even studio lighting, sharp focus, true colors, a subtle soft shadow under the product. A transparent bottle or jar stays transparent and clean, with the white background seen through it.
+- Only this one product. No added props, text, watermark or frame."""
+
+
+def _whiten_border_bg(im):
+    """Makes the background around the product pure white (near-white areas touching the edge), and returns
+    the product crop box."""
+    import numpy as np
+    import cv2
+    arr = np.array(im)
+    near = (arr.min(axis=2) >= 238).astype("uint8")
+    n, labels = cv2.connectedComponents(near, 4)
+    edge = set(np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))) - {0}
+    bg = np.isin(labels, list(edge)) & (near == 1)
+    arr[bg] = 255
+    ys, xs = np.where(~bg)
+    box = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1) if len(xs) else None
+    return Image.fromarray(arr), box
+
+
+def ai_process(data: bytes):
+    """Same outputs as process(), made by the AI studio. Raises social.SocialError with a Hebrew message."""
+    import social
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    img.thumbnail((1600, 1600))
+    buf = io.BytesIO(); img.save(buf, "JPEG", quality=92)
+    image_model, _ = social.pick_models()
+    if not image_model:
+        raise social.SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
+    body = {"contents": [{"parts": [{"text": AI_PROMPT},
+                                    {"inline_data": {"mime_type": "image/jpeg", "data": social._b64(buf.getvalue())}}]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": "1:1"}}}
+    r = social._gem("POST", f"models/{image_model}:generateContent", body, timeout=180)
+    inline = None
+    for c in r.get("candidates") or []:
+        for part in (c.get("content") or {}).get("parts") or []:
+            inline = part.get("inlineData") or part.get("inline_data") or inline
+    if not inline or not inline.get("data"):
+        raise social.SocialError("גוגל AI לא החזיר תמונה. אפשר לנסות שוב, או לצלם מקרוב באור טוב.")
+    import base64
+    out_img = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
+    out_img, box = _whiten_border_bg(out_img)
+    product = out_img.crop(box) if box else out_img
+    out = {}
+    for key, size in (("square", (1200, 1200)), ("wide", (1280, 720))):
+        W, H = size
+        s = min(W * 0.86 / product.width, H * 0.86 / product.height)
+        p = product.resize((max(1, int(product.width * s)), max(1, int(product.height * s))), Image.LANCZOS)
+        canvas = Image.new("RGB", size, (255, 255, 255))
+        canvas.paste(p, ((W - p.width) // 2, (H - p.height) // 2))
+        b = io.BytesIO(); canvas.save(b, "JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
+        out[key] = b.getvalue()
+    return out
