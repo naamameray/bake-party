@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<meta name="theme-color" content="#E05276">
+<title>עוזר הוספה לוולט | Bake & Party</title>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--cream:#FFF9F5;--pink-light:#FFD1DC;--pink-main:#FF85A2;--pink-dark:#E05276;--text:#4A2E35;--muted:#9B7B82;--ok:#3B9E6A;--bad:#d9534f;--wolt:#009DE0}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font-family:'Rubik','Segoe UI',Tahoma,sans-serif;background:var(--cream);color:var(--text);margin:0}
+header{position:sticky;top:0;z-index:20;background:linear-gradient(120deg,#FF85A2,#E05276);color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+header h1{display:flex;align-items:center;gap:10px;margin:0;font-size:1.15em;color:#fff}
+header h1 img{width:40px;height:40px;border-radius:12px;object-fit:cover;background:#fff}
+header h1 small{display:block;font-size:.62em;font-weight:500;color:#FFE4EC;margin-top:1px}
+header nav{display:flex;gap:6px}
+header nav a{background:rgba(255,255,255,.22);color:#fff;border-radius:999px;padding:8px 12px;font-size:.92em;text-decoration:none;white-space:nowrap}
+@media (max-width:480px){header nav .lbl{display:none}}
+.wrap{max-width:900px;margin:16px auto;padding:0 16px}
+.card{background:#fff;border:2px solid var(--pink-light);border-radius:18px;padding:16px;margin-bottom:14px}
+.card h2{margin:0 0 8px;font-size:1.1em;color:var(--pink-dark)}
+.muted{color:var(--muted);font-size:.9em}
+.btn{background:var(--pink-main);color:#fff;border:none;padding:10px 16px;border-radius:14px;cursor:pointer;font-weight:bold;font-size:.95em;font-family:inherit;text-decoration:none;display:inline-block}
+.btn:disabled{opacity:.6}
+.btn.ghost{background:var(--cream);color:var(--pink-dark);border:2px solid var(--pink-main)}
+.btn.wolt{background:var(--wolt)}
+.btn.ok{background:var(--ok)}
+.btn.small{padding:6px 10px;font-size:.85em;border-radius:10px}
+ol.steps{margin:6px 0;padding-inline-start:20px;line-height:1.6}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.bar input{padding:8px 10px;border:2px solid var(--pink-light);border-radius:10px;font-size:.95em;font-family:inherit}
+.bar input[type=search]{flex:1;min-width:160px}
+.p{display:grid;grid-template-columns:170px 1fr;gap:14px}
+@media (max-width:600px){.p{grid-template-columns:1fr}}
+.p .pic{display:flex;flex-direction:column;gap:6px}
+.p .pic img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#fff;border:1px solid #eee;border-radius:12px}
+.p .pic .none{aspect-ratio:16/9;border:2px dashed var(--pink-light);border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:.85em;text-align:center;padding:6px}
+.f{display:flex;align-items:flex-start;gap:8px;border-bottom:1px solid #f6e3e8;padding:6px 0}
+.f:last-child{border-bottom:none}
+.f .k{width:92px;flex-shrink:0;color:var(--muted);font-size:.85em;padding-top:3px}
+.f .v{flex:1;min-width:0;word-break:break-word;white-space:pre-wrap}
+.f .v small{display:block;color:var(--muted);font-size:.8em}
+.f button{flex-shrink:0}
+.warn{background:#FFF0D6;color:#9A5B00;border-radius:10px;padding:8px 10px;font-size:.88em;margin-bottom:8px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.card.done{opacity:.55;border-color:#cfe9da}
+.card.done .body{display:none}
+.copied{background:var(--ok)!important;color:#fff!important;border-color:var(--ok)!important}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#2B1E22;color:#fff;padding:10px 16px;border-radius:12px;font-size:.95em;z-index:99;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <h1><img src="/logo-web.jpg" alt=""><span>🛵 עוזר הוספה לוולט<small>Bake & Party · מנהלת</small></span></h1>
+  <nav>
+    <a href="/admin.html" title="ניהול" aria-label="ניהול">⚙️<span class="lbl"> ניהול</span></a>
+    <a href="/app" title="מוצרים" aria-label="מוצרים">📦<span class="lbl"> מוצרים</span></a>
+  </nav>
+</header>
+<div class="wrap">
+  <div id="login-needed" class="card" hidden>
+    <h2>צריך להיכנס</h2>
+    <p>העמוד פתוח למנהלת בלבד.</p>
+    <a class="btn" href="/staff.html">כניסה</a>
+  </div>
+
+  <div id="main" hidden>
+    <div class="card">
+      <h2>איך זה עובד</h2>
+      <ol class="steps">
+        <li>פותחים את וולט בחלון ליד (<a href="https://merchant.wolt.com/" target="_blank" rel="noopener">ניהול החנות בוולט</a>) ולוחצים שם <b>"+ יצירה"</b>.</li>
+        <li>כאן ליד כל שדה יש <b>📋</b>: לוחצים, עוברים לוולט ומדביקים (Ctrl+V). התמונה יורדת במחשב בלחיצה על <b>⬇️</b> ומעלים אותה בוולט.</li>
+        <li><b>חשוב להדביק את המק״ט</b> (BP-...): בזכותו המחיר והמלאי בוולט מתעדכנים מהאתר לבד.</li>
+        <li>אחרי השמירה בוולט לוחצים כאן <b>"✅ הכנסתי לוולט"</b> והמוצר יורד מהרשימה.</li>
+      </ol>
+      <div class="bar">
+        <label class="muted">מוצרים שנוספו לאתר מתאריך: <input type="date" id="since"></label>
+        <input type="search" id="q" placeholder="חיפוש בשם או ברקוד">
+      </div>
+      <div class="bar">
+        <button class="btn ghost small" type="button" id="recheck">🔄 בדיקה מחדש מה כבר יש בוולט</button>
+        <span class="muted" id="checked"></span>
+      </div>
+      <p id="msg" style="font-weight:bold;margin:8px 0 0"></p>
+    </div>
+    <div id="list"></div>
+  </div>
+</div>
+<div id="toast"></div>
+<script>
+const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';
+const $ = id => document.getElementById(id);
+const token = () => { try { return localStorage.getItem('bp_token'); } catch (e) { return null; } };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = s => s ? new Date(s).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+let items = [], searchTimer = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, { ...opts, headers: { 'Authorization': 'Bearer ' + token(), ...(opts.json ? { 'Content-Type': 'application/json' } : {}) },
+    body: opts.json ? JSON.stringify(opts.json) : opts.body });
+  let d = {}; try { d = await res.json(); } catch (e) {}
+  if (!res.ok) { const e = new Error(d.detail || 'שגיאה'); e.status = res.status; throw e; }
+  return d;
+}
+function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 1600); }
+
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {   // older browsers / no permission: the textarea fallback
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  btn.classList.add('copied'); btn.textContent = '✓';
+  setTimeout(() => { btn.classList.remove('copied'); btn.textContent = '📋'; }, 1500);
+  toast('הועתק. עוברים לוולט ומדביקים (Ctrl+V)');
+}
+
+async function downloadImage(it, btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch(API + (it.image_wide || it.image));
+    if (!r.ok) throw new Error();
+    const blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `${it.sku}.jpg`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast(`התמונה ירדה בשם ${it.sku}.jpg`);
+  } catch (e) { alert('הורדת התמונה נכשלה'); }
+  btn.disabled = false;
+}
+
+function sizeText(it) {
+  const parts = [];
+  if (it.grams) parts.push(`${it.grams} גרם`);
+  if (it.ml) parts.push(`${it.ml} מ״ל`);
+  if (it.units) parts.push(`${it.units} יחידות באריזה`);
+  return parts.join(' · ');
+}
+
+function render() {
+  const q = $('q').value.trim().toLowerCase();
+  const list = $('list'); list.innerHTML = '';
+  const shown = items.filter(it => !q || it.name.toLowerCase().includes(q) || (it.barcode || '').includes(q));
+  const left = items.filter(it => !it._done).length;
+  $('msg').style.color = left ? 'var(--text)' : 'var(--ok)';
+  $('msg').textContent = left ? `${left} מוצרים חדשים מחכים להוספה לוולט` : '✓ אין מוצרים חדשים שמחכים לוולט';
+  shown.forEach(it => list.appendChild(card(it)));
+}
+
+function card(it) {
+  const el = document.createElement('div'); el.className = 'card' + (it._done ? ' done' : '');
+  const fields = [
+    ['שם', it.name],
+    ['תיאור', it.description, it.description ? '' : 'אין תיאור באתר'],
+    ['מחיר בוולט', it.wolt_price != null ? Number(it.wolt_price).toFixed(2) : '', `באתר ₪${it.site_price} (בוולט +30%)`],
+    ['מק״ט (SKU)', it.sku, 'חובה, בשביל עדכון מחיר ומלאי'],
+    ['ברקוד (GTIN)', it.barcode],
+    ['קטגוריה', it.category, it.category_path && it.category_path !== it.category ? `באתר: ${it.category_path}` : ''],
+    ['משקל / נפח', sizeText(it)],
+  ];
+  el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <h2 style="margin:0">${esc(it.name)}</h2>${it._done ? '<span style="color:var(--ok);font-weight:bold;white-space:nowrap">✅ בוולט</span>' : ''}</div>
+    <div class="body" style="margin-top:10px">
+      ${it.maybe_like ? `<div class="warn">⚠️ אולי כבר יש בוולט: <b>${esc(it.maybe_like.name)}</b>${it.maybe_like.price != null ? ` (₪${esc(it.maybe_like.price)})` : ''}. כדאי לחפש בוולט לפני שמוסיפים, כדי שלא יהיה כפול.</div>` : ''}
+      <div class="p">
+        <div class="pic">
+          ${it.image ? `<img alt="" loading="lazy" src="${esc(API + (it.image_wide || it.image))}">
+            <button class="btn ghost small" type="button" data-act="img">⬇️ הורדת התמונה</button>`
+            : '<div class="none">אין תמונה למוצר. אפשר להוסיף באתר ואז לחזור</div>'}
+        </div>
+        <div class="fields">${fields.map((f, i) => (f[1] || f[2]) ? `
+          <div class="f"><span class="k">${f[0]}</span><span class="v">${esc(f[1] || '—')}${f[2] ? `<small>${esc(f[2])}</small>` : ''}</span>
+          ${f[1] ? `<button class="btn ghost small" type="button" data-copy="${i}" title="העתקה">📋</button>` : ''}</div>` : '').join('')}
+        </div>
+      </div>
+    </div>
+    <div class="acts">${it._done
+      ? '<button class="btn ghost small" type="button" data-act="undo">↩️ ביטול (עוד לא בוולט)</button>'
+      : `<button class="btn ok" type="button" data-act="done">✅ הכנסתי לוולט</button>
+         <a class="btn ghost small" href="/#all&p=${it.id}" target="_blank" rel="noopener" style="align-self:center">✏️ לראות באתר</a>`}</div>`;
+  el.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyText(fields[+b.dataset.copy][1], b));
+  const img = el.querySelector('[data-act=img]'); if (img) img.onclick = () => downloadImage(it, img);
+  const done = el.querySelector('[data-act=done]'), undo = el.querySelector('[data-act=undo]');
+  if (done) done.onclick = () => mark(it, true, done);
+  if (undo) undo.onclick = () => mark(it, false, undo);
+  return el;
+}
+
+async function mark(it, isDone, btn) {
+  btn.disabled = true;
+  try { await api(`/api/admin/wolt/helper/${it.id}/done`, { method: 'POST', json: { done: isDone } }); it._done = isDone; render(); toast(isDone ? '✓ סומן שהמוצר בוולט' : 'בוטל'); }
+  catch (e) { alert(e.message); btn.disabled = false; }
+}
+
+async function load() {
+  $('msg').style.color = 'var(--muted)'; $('msg').textContent = 'טוען...';
+  try {
+    const since = $('since').value;
+    const d = await api('/api/admin/wolt/helper' + (since ? '?since=' + since : ''));
+    items = d.items;
+    $('checked').textContent = d.checked_at ? `מה שיש בוולט נבדק ב־${fmtDate(d.checked_at)}` : '';
+    render();
+  } catch (e) {
+    items = []; $('list').innerHTML = '';
+    $('msg').style.color = 'var(--bad)'; $('msg').textContent = e.message;
+  }
+}
+
+// Re-read the Wolt menu (so products added there by hand drop off the list by their SKU), then reload
+$('recheck').onclick = async () => {
+  const b = $('recheck'); b.disabled = true;
+  try {
+    const r = await api('/api/admin/wolt/menu-check', { method: 'POST' });
+    if (r.cached) { await load(); $('checked').textContent = r.notice; b.disabled = false; return; }
+    $('checked').textContent = 'קורא את התפריט מוולט...';
+    for (let i = 0; i < 100; i++) {
+      await new Promise(r => setTimeout(r, 3000));
+      const st = await api('/api/admin/wolt/menu-check');
+      if (st.state === 'ready') break;
+      if (st.state === 'error') throw new Error(st.error || 'הבדיקה בוולט נכשלה');
+      if (st.notice) $('checked').textContent = st.notice;
+    }
+    await load();
+  } catch (e) { $('checked').textContent = e.message; }
+  b.disabled = false;
+};
+$('since').onchange = load;
+$('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 200); };
+
+(async () => {
+  if (!token()) { $('login-needed').hidden = false; return; }
+  let me = null;
+  try { const r = await fetch(API + '/api/me', { headers: { 'Authorization': 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
+  if (!me || me.role !== 'admin') { $('login-needed').hidden = false; return; }
+  $('main').hidden = false;
+  // Default: products added since the shop connected to Wolt (older ones were set up on Wolt before)
+  try {
+    const st = await api('/api/admin/wolt/status');
+    const v = (st.venues || []).find(x => x.status === 'active') || (st.venues || [])[0];
+    if (v && v.connected_at) $('since').value = v.connected_at.slice(0, 10);
+  } catch (e) {}
+  load();
+})();
+</script>
+</body>
+</html>

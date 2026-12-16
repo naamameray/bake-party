@@ -7627,58 +7627,21 @@ def _size_from_name(name):
     ml = first(r'(?:ליטר|ל\'|lt|l(?![a-z]))(?![א-ת])', 1000) or first(r'(?:מ"ל|מל(?![א-ת])|ml)', 1)
     return grams, ml
 
-@app.post("/api/admin/wolt/new-products-export")
-async def wolt_new_products_export(file: Optional[UploadFile] = File(None), since: Optional[str] = Form(None),
-                                   include_exported: bool = Form(False), sess: dict = Depends(require_admin)):
-    """ZIP for Wolt with every site product that isn't on Wolt yet: an Excel sheet (with SKU = product id,
-    so stock and price sync from day one) and an images/ folder (16:9 on white, named <sku>.jpg).
-    What's on Wolt comes from an uploaded Wolt export (id/name, optional sku), or else from the last menu check."""
-    import io, zipfile, pandas as pd
-    from fastapi.responses import Response
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
-    wolt_skus, wolt_names, wolt_items = set(), set(), []
-    if file is not None and file.filename:
-        data = await file.read(15 * 1024 * 1024 + 1)
-        try:
-            sheets = pd.read_excel(io.BytesIO(data), sheet_name=None)
-        except Exception:
-            raise HTTPException(status_code=400, detail="לא הצלחתי לפתוח את הקובץ. צריך קובץ אקסל (xlsx) שהורד מוולט")
-        found = False
-        for d in sheets.values():
-            cols = {str(c).strip().lower(): c for c in d.columns}
-            if "name" in cols:
-                found = True
-                wolt_names |= {_name_key(v) for v in d[cols["name"]].dropna()}
-                for k in ("sku", "merchant_sku"):
-                    if k in cols:
-                        wolt_skus |= {pid for pid in (_pid_from_sku(str(v).split(".")[0]) for v in d[cols[k]].dropna()) if pid is not None}
-        if not found:
-            raise HTTPException(status_code=400, detail="בקובץ אין עמודה name עם שמות המוצרים בוולט")
-    elif _wolt_menu().get("state") == "ready" and "wolt_names" in _wolt_menu_job:
-        wolt_skus, wolt_names = _wolt_menu_job["wolt_skus"], _wolt_menu_job["wolt_names"]
-        wolt_items = list((_wolt_menu_job.get("wolt_items") or {}).values())
-    else:
-        raise HTTPException(status_code=400, detail="צריך לדעת מה כבר יש בוולט: מריצים קודם \"בדיקת התפריט בוולט\", או מעלים קובץ ייצוא מוולט")
-
-    conn = get_conn(); cur = conn.cursor()
-    # Only products added to the site from a date on (the shop's "new" products), and by default only
-    # those not sent in an earlier file. Old products that Wolt has under another name stay out this way.
-    since_date = None
-    if since:
-        try:
-            since_date = date.fromisoformat(since.strip()[:10])
-        except ValueError:
-            cur.close(); conn.close()
-            raise HTTPException(status_code=400, detail="תאריך לא תקין")
+def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None, include_exported=False, only_listed=False):
+    """Site products that aren't on Wolt yet (by SKU, name, barcode or a very similar name), for the export file
+    and the Wolt helper page. Returns (rows, maybe, counts). only_listed: skip products hidden on the site
+    and products waiting for the admin's approval."""
     cur.execute("""SELECT p.id, p.name, p.price, p.stock_quantity, p.notes, p.barcode, p.weight_grams, p.units_per_package,
-                          p.image_url, p.category_id, p.created_at, p.wolt_exported_at FROM Products p ORDER BY p.id;""")
+                          p.image_url, p.category_id, p.created_at, p.wolt_exported_at,
+                          (COALESCE(p.hidden, FALSE) OR p.pending_by IS NOT NULL) FROM Products p ORDER BY p.id;""")
     all_products = cur.fetchall()
     old, sent_before = 0, 0
     products = []
     for r in all_products:
         if since_date and (r[10] is None or r[10].date() < since_date):
             old += 1; continue
+        if only_listed and r[12]:
+            continue
         if r[11] is not None and not include_exported:
             sent_before += 1; continue
         products.append(r[:11])
@@ -7764,6 +7727,54 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
                      "units": units, "image": image,
                      "category": chains[cat_id][0], "category_path": chains[cat_id][1],
                      "created": created})
+    return rows, maybe, {"no_category": no_category, "same_barcode": by_barcode, "older": old, "sent_before": sent_before}
+
+@app.post("/api/admin/wolt/new-products-export")
+async def wolt_new_products_export(file: Optional[UploadFile] = File(None), since: Optional[str] = Form(None),
+                                   include_exported: bool = Form(False), sess: dict = Depends(require_admin)):
+    """ZIP for Wolt with every site product that isn't on Wolt yet: an Excel sheet (with SKU = product id,
+    so stock and price sync from day one) and an images/ folder (16:9 on white, named <sku>.jpg).
+    What's on Wolt comes from an uploaded Wolt export (id/name, optional sku), or else from the last menu check."""
+    import io, zipfile, pandas as pd
+    from fastapi.responses import Response
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wolt_skus, wolt_names, wolt_items = set(), set(), []
+    if file is not None and file.filename:
+        data = await file.read(15 * 1024 * 1024 + 1)
+        try:
+            sheets = pd.read_excel(io.BytesIO(data), sheet_name=None)
+        except Exception:
+            raise HTTPException(status_code=400, detail="לא הצלחתי לפתוח את הקובץ. צריך קובץ אקסל (xlsx) שהורד מוולט")
+        found = False
+        for d in sheets.values():
+            cols = {str(c).strip().lower(): c for c in d.columns}
+            if "name" in cols:
+                found = True
+                wolt_names |= {_name_key(v) for v in d[cols["name"]].dropna()}
+                for k in ("sku", "merchant_sku"):
+                    if k in cols:
+                        wolt_skus |= {pid for pid in (_pid_from_sku(str(v).split(".")[0]) for v in d[cols[k]].dropna()) if pid is not None}
+        if not found:
+            raise HTTPException(status_code=400, detail="בקובץ אין עמודה name עם שמות המוצרים בוולט")
+    elif _wolt_menu().get("state") == "ready" and "wolt_names" in _wolt_menu_job:
+        wolt_skus, wolt_names = _wolt_menu_job["wolt_skus"], _wolt_menu_job["wolt_names"]
+        wolt_items = list((_wolt_menu_job.get("wolt_items") or {}).values())
+    else:
+        raise HTTPException(status_code=400, detail="צריך לדעת מה כבר יש בוולט: מריצים קודם \"בדיקת התפריט בוולט\", או מעלים קובץ ייצוא מוולט")
+
+    conn = get_conn(); cur = conn.cursor()
+    # Only products added to the site from a date on (the shop's "new" products), and by default only
+    # those not sent in an earlier file. Old products that Wolt has under another name stay out this way.
+    since_date = None
+    if since:
+        try:
+            since_date = date.fromisoformat(since.strip()[:10])
+        except ValueError:
+            cur.close(); conn.close()
+            raise HTTPException(status_code=400, detail="תאריך לא תקין")
+    rows, maybe, counts = _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date, include_exported)
+    no_category, by_barcode, old, sent_before = counts["no_category"], counts["same_barcode"], counts["older"], counts["sent_before"]
     cur.close(); conn.close()
     if not rows and not maybe:
         raise HTTPException(status_code=400, detail="✓ אין מוצרים חדשים לשליחה" + (f" מתאריך {since_date:%d.%m.%Y}" if since_date else "")
@@ -7835,6 +7846,83 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
     return Response(zbuf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-new-products-for-wolt.zip"',
                              "X-Summary": json.dumps(summary), "Access-Control-Expose-Headers": "X-Summary", "Cache-Control": "no-store"})
+
+def _wolt_known():
+    """What the last menu check saw on Wolt: (skus, names, items), or None when there is no check yet."""
+    if _wolt_menu().get("state") == "ready" and "wolt_names" in _wolt_menu_job:
+        return (_wolt_menu_job["wolt_skus"], _wolt_menu_job["wolt_names"],
+                list((_wolt_menu_job.get("wolt_items") or {}).values()))
+    return None
+
+def _wolt_image_urls(path):
+    """The product photo and its 16:9 copy (what Wolt shows), as site URLs."""
+    path = str(path or "")
+    if not path.startswith("/images/"):
+        return (path or None), None
+    stem = os.path.splitext(os.path.basename(path))[0]
+    wide = os.path.join(IMAGES_DIR, f"{stem}-wide.jpg")
+    return path, (f"/images/{stem}-wide.jpg" if os.path.exists(wide) else None)
+
+@app.get("/api/admin/wolt/helper")
+def wolt_helper_list(since: Optional[str] = None, sess: dict = Depends(require_admin)):
+    """The Wolt helper page: new site products that aren't on Wolt yet, with every field ready to copy into
+    Wolt's "create item" form. Wolt's API can't create items for shops, so they are added there by hand."""
+    known = _wolt_known()
+    if known is None:
+        raise HTTPException(status_code=409, detail="צריך קודם \"בדיקת התפריט בוולט\", כדי לדעת מה כבר יש שם")
+    since_date = None
+    if since:
+        try:
+            since_date = date.fromisoformat(since.strip()[:10])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="תאריך לא תקין")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        rows, maybe, counts = _wolt_new_selection(cur, *known, since_date=since_date, only_listed=True)
+        ids = [_pid_from_sku(r["sku"]) for r in rows] + [m["id"] for m in maybe]
+        extra = {}
+        if ids:
+            cur.execute("SELECT id, notes, barcode, image_url, category_id, units_per_package, weight_grams, size_unit "
+                        "FROM Products WHERE id = ANY(%s);", (ids,))
+            for pid, notes, barcode, image, cat_id, units, weight, unit in cur.fetchall():
+                chain = [n for _, n in _category_chain(cur, cat_id)] if cat_id else []
+                extra[pid] = {"notes": notes, "barcode": barcode, "image": image, "category_path": " > ".join(chain),
+                              "units": units, "weight": weight, "unit": unit}
+    finally:
+        cur.close(); conn.close()
+    def item(pid, name, price, category=None, maybe_like=None):
+        e = extra.get(pid, {})
+        grams, ml = _size_from_name(name)
+        if e.get("weight"):
+            if e.get("unit") == "ml":
+                ml = e["weight"]
+            else:
+                grams = e["weight"]
+        image, wide = _wolt_image_urls(e.get("image"))
+        return {"id": pid, "sku": wolt_sku(pid), "name": name, "description": e.get("notes") or "",
+                "site_price": float(price), "wolt_price": invoice_ai.wolt_price_from_site(price) if float(price) > 0 else None,
+                "barcode": e.get("barcode") or "", "category": category or (e.get("category_path") or "").split(" > ")[-1],
+                "category_path": e.get("category_path") or "", "grams": grams, "ml": ml, "units": e.get("units"),
+                "image": image, "image_wide": wide, "maybe_like": maybe_like}
+    items = [item(_pid_from_sku(r["sku"]), r["name"], r["price"], r["category"]) for r in rows]
+    items += [item(m["id"], m["name"], m["price"], None, {"name": m["wolt_name"], "price": m["wolt_price"], "score": m["score"]})
+              for m in maybe]
+    at = _wolt_menu_job.get("at")
+    return {"items": items, "checked_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None, **counts}
+
+class WoltHelperDone(BaseModel):
+    done: bool = True
+
+@app.post("/api/admin/wolt/helper/{pid}/done")
+def wolt_helper_done(pid: int, body: WoltHelperDone, sess: dict = Depends(require_admin)):
+    """Mark a product as added to Wolt by hand (or undo), so it leaves the helper list and the export file."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE Products SET wolt_exported_at = " + ("NOW()" if body.done else "NULL") + " WHERE id = %s RETURNING name;", (pid,))
+    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="המוצר לא נמצא")
+    _audit(sess, "wolt_helper_done" if body.done else "wolt_helper_undo", "product", pid, {"name": r[0]})
+    return {"ok": True}
 
 @app.post("/api/admin/wolt/copy-images")
 def wolt_copy_images(sess: dict = Depends(require_admin)):
@@ -8907,6 +8995,11 @@ def serve_staff_app():
 @app.get("/staff-alerts.js")
 def serve_staff_alerts():
     return FileResponse(os.path.join(STATIC_DIR, "staff-alerts.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+@app.get("/wolt-helper")
+@app.get("/wolt-helper.html")
+def serve_wolt_helper():
+    return FileResponse(os.path.join(STATIC_DIR, "wolt-helper.html"), headers=_NO_CACHE_HTML)
 
 @app.get("/photos")
 @app.get("/photos.html")
