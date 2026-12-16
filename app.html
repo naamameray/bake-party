@@ -347,6 +347,7 @@ function actions(p) {
     ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך (גם התמונה) לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
       : p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
     ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
+    ${me.role === 'employee' ? `<button type="button" data-a="photo">📸 ${p.image ? 'תמונה חדשה למוצר' : 'צילום תמונה למוצר'} (תחכה לאישור המנהלת)</button>` : ''}
     ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
     <button type="button" data-a="close">סגירה</button>`);
   $('sheet').querySelector('h3').textContent = p.name;
@@ -357,8 +358,37 @@ function actions(p) {
     if (a === 'close') return closeSheet();
     if (a === 'active' || a === 'inactive') return setActive(p, a === 'active');
     if (a === 'in' || a === 'out') return setStock(p, a === 'in', true);
+    if (a === 'photo') return suggestPhoto(p, b);
     if (a === 'delete') return confirmStep(p, 'למחוק את המוצר לגמרי?', 'אי אפשר לבטל. הוא יימחק מהאתר ויושבת בוולט. אם רק רוצים להסתיר אותו, עדיף "לא פעיל".', '🗑️ כן, למחוק', 'danger', () => remove(p));
   });
+}
+// An employee suggests a (new) photo for a product: it goes to the photo library "waiting for approval",
+// and replaces the current photo only when the admin approves it there
+async function shrinkPhoto(file) {
+  try {
+    if (!file || file.size < 1200000) return file;
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+    return blob && blob.size < file.size ? new File([blob], 'photo.jpg', { type: 'image/jpeg' }) : file;
+  } catch (e) { return file; }
+}
+function suggestPhoto(p, btn) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    btn.disabled = true; btn.textContent = '⏳ שולח את התמונה...';
+    try {
+      const fd = new FormData(); fd.append('file', await shrinkPhoto(f));
+      const r = await fetch(`${API}/api/library/photos?product_id=${p.id}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token() }, body: fd });
+      const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+      btn.textContent = '✓ נשלחה! התמונה תתחלף אחרי שהמנהלת תאשר';
+      toast('✓ התמונה נשלחה לאישור');
+    } catch (e) { btn.disabled = false; btn.textContent = '📸 לנסות שוב'; toast('לא נשלח: ' + e.message); }
+  };
+  inp.click();
 }
 function confirmStep(p, title, text, yes, cls, fn) {
   sheet(`<h3>${esc(title)}</h3><p><b></b><br>${esc(text)}</p><button type="button" class="${cls}" data-yes>${esc(yes)}</button><button type="button" data-no>ביטול</button>`);
