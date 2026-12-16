@@ -2111,6 +2111,16 @@
                     <label>מחיר באתר<br><input class="inv-price" type="number" step="0.01" min="0" style="width:95px;"></label>
                     <span>בוולט: <b class="inv-wolt">–</b></span>
                     <span class="inv-change"></span>
+                </div>
+                <div class="inv-photo" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; font-size:0.85em;">
+                    <img class="inv-photo-img" alt="" style="display:none; width:52px; height:52px; object-fit:contain; border:1px solid var(--pink-light); border-radius:8px; background:#fff;">
+                    <span class="inv-photo-txt" style="flex:1; min-width:120px; color:var(--muted);"></span>
+                    <button type="button" class="inv-photo-pick" style="background:#fff; border:1.5px solid var(--pink-light); border-radius:10px; padding:5px 10px; font:inherit; cursor:pointer;">📚 תמונה מהמאגר</button>
+                    <button type="button" class="inv-photo-clear" style="display:none; background:none; border:none; color:#c62828; font:inherit; cursor:pointer;" title="בלי תמונה">✕ בלי</button>
+                </div>
+                <div class="inv-photo-panel" style="display:none; margin-top:6px;">
+                    <input class="inv-photo-q" type="search" placeholder="חיפוש במאגר לפי שם או ברקוד" autocomplete="off" style="width:100%; margin:0;">
+                    <div class="inv-photo-grid" style="display:flex; gap:6px; overflow-x:auto; padding:6px 0; font-size:0.85em; color:var(--muted);"></div>
                 </div>`;
             const sel = el.querySelector('.inv-action');
             sel.value = ln.action === 'update' && ln.match ? `u:${ln.match.id}` : ln.action;
@@ -2126,8 +2136,54 @@
             el.querySelector('.inv-cost').value = ln.cost != null ? Number(ln.cost).toFixed(2) : '';
             el.querySelector('.inv-price').value = ln.price != null ? Number(ln.price).toFixed(2) : '';
             const all = [ln.match, ...ln.candidates].filter(Boolean);
+            // Photo from the library: picked automatically by the barcode, or chosen by hand
+            const phImg = el.querySelector('.inv-photo-img'), phTxt = el.querySelector('.inv-photo-txt'), phClear = el.querySelector('.inv-photo-clear');
+            let photo = null, photoWhy = '';
+            const targetHasImage = () => { const a = sel.value; return a.startsWith('u:') && !!(invPhotoHints.has_image || {})[a.slice(2)]; };
+            const showPhoto = () => {
+                phImg.style.display = photo ? '' : 'none'; phClear.style.display = photo ? '' : 'none';
+                if (photo) { phImg.src = photo.url; phTxt.innerHTML = `<b style="color:var(--ok);">✓ ${escHtml(photoWhy)}</b>${targetHasImage() ? ' · תחליף את התמונה הקיימת' : ''}`; }
+                else phTxt.textContent = targetHasImage() ? 'למוצר כבר יש תמונה' : 'אין תמונה למוצר';
+            };
+            const setPhoto = (ph, why) => { photo = ph; photoWhy = why || ''; el.dataset.photoId = ph ? ph.id : ''; showPhoto(); };
+            phClear.onclick = () => setPhoto(null);
+            el._hints = () => {
+                const ph = (invPhotoHints.photos || {})[String(ln.index)];
+                if (ph && !photo && !targetHasImage() && !invPhotoTaken.has(ph.id)) {
+                    invPhotoTaken.add(ph.id);
+                    setPhoto(ph, ph.how === 'barcode' ? 'נמצאה במאגר לפי הברקוד' : 'נמצאה במאגר לפי השם' + (ph.label ? ` ("${ph.label}")` : '') + ', כדאי לבדוק');
+                }
+                else showPhoto();
+            };
+            const phPanel = el.querySelector('.inv-photo-panel'), phQ = el.querySelector('.inv-photo-q'), phGrid = el.querySelector('.inv-photo-grid');
+            let phTimer = null;
+            const loadPh = async () => {
+                phGrid.textContent = 'טוען...';
+                try {
+                    const qs = new URLSearchParams({ unused: 'true', q: phQ.value.trim(), barcode: String(inv.barcode || ''), limit: '40' });
+                    const r = await fetch(`${API}/api/library/photos?${qs}`, { headers: authHeaders() });
+                    const d = await r.json(); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                    const ready = d.photos.filter(x => x.status === 'ready' && x.url);
+                    phGrid.innerHTML = ready.length ? '' : 'אין במאגר תמונות פנויות' + (phQ.value ? ' שמתאימות לחיפוש' : '');
+                    ready.forEach(ph => {
+                        const b = document.createElement('button'); b.type = 'button';
+                        b.style.cssText = `flex:0 0 84px; border:2px solid ${ph.same_barcode ? 'var(--ok, #2e7d32)' : 'var(--pink-light)'}; border-radius:10px; background:#fff; padding:3px; cursor:pointer; font:inherit;`;
+                        b.innerHTML = `<img alt="" loading="lazy" src="${escHtml(ph.url)}" style="width:76px; height:76px; object-fit:contain; display:block;"><div style="font-size:.75em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${ph.same_barcode ? '✓ אותו ברקוד' : escHtml(ph.label || ph.ai_name || '')}</div>`;
+                        b.onclick = () => { setPhoto({ id: ph.id, url: ph.url }, 'נבחרה מהמאגר'); phPanel.style.display = 'none'; };
+                        phGrid.appendChild(b);
+                    });
+                } catch (e) { phGrid.textContent = e.message; }
+            };
+            el.querySelector('.inv-photo-pick').onclick = () => {
+                const open = phPanel.style.display === 'none'; phPanel.style.display = open ? '' : 'none';
+                if (open) { if (!phQ.value) phQ.value = inv.suggested_name || ''; loadPh(); }
+            };
+            phQ.addEventListener('input', () => { clearTimeout(phTimer); phTimer = setTimeout(loadPh, 300); });
             const refresh = () => {
                 const a = sel.value, current = a.startsWith('u:') ? all.find(c => c.id === +a.slice(2)) : null;
+                el.querySelector('.inv-photo').style.display = a === 'skip' ? 'none' : 'flex';
+                if (a === 'skip') phPanel.style.display = 'none';
+                showPhoto();
                 el.querySelector('.inv-new').style.display = a === 'create' ? '' : 'none';
                 // Updating: offer the invoice's name, unless it's already the site name
                 const invName = el.querySelector('.inv-rename-name').value.trim();
@@ -2190,12 +2246,21 @@
             refresh();
             return el;
         }
+        let invPhotoHints = {}, invPhotoTaken = new Set();
         function renderInvoice() {
             const d = invoiceDoc, wrap = document.getElementById('inv-review');
+            invPhotoHints = {}; invPhotoTaken = new Set();
+            let savedMode = 'ai'; try { savedMode = localStorage.getItem('bp_inv_photo_mode') || 'ai'; } catch (e) {}
             wrap.innerHTML = `<div style="background:var(--pink-light); border-radius:12px; padding:10px 12px; margin-top:10px;">
                 <b>${escHtml(d.supplier || 'ספק לא מזוהה')}</b>${d.invoice_number ? ' · חשבונית ' + escHtml(d.invoice_number) : ''}${d.invoice_date ? ' · ' + escHtml(d.invoice_date) : ''}
                 · ${d.lines.length} שורות${d.invoice_discount_percent ? ' · הנחה כללית ' + escHtml(String(d.invoice_discount_percent)) + '% (לא יורדת מהמחיר)' : ''}</div>
                 ${d.duplicate_of ? '<p style="color:#c62828; font-weight:bold;">⚠️ חשבונית עם אותו מספר כבר נקלטה בעבר. כדאי לבדוק שזו לא כפילות.</p>' : ''}
+                <label style="display:block; font-size:0.9em; margin:8px 0 0;">🖼️ תמונות מהמאגר:
+                    <select id="inv-photo-mode" style="width:auto; margin:0 4px;">
+                        <option value="ai">🪄 שיפור AI (מוריד מדבקת מחיר, כ-15 אג׳ לתמונה)</option>
+                        <option value="clean">✨ שיפור רגיל (רקע לבן, חינם)</option>
+                        <option value="keep">📷 כמו שצולמו</option>
+                    </select></label>
                 <div id="inv-lines"></div>
                 <div style="position:sticky; bottom:0; background:#fff; padding:10px 0; border-top:1px solid var(--pink-light); display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                     <button class="btn" type="button" id="inv-apply">✓ אישור ושמירה</button>
@@ -2205,6 +2270,16 @@
                 </div>`;
             const list = wrap.querySelector('#inv-lines');
             d.lines.forEach(ln => list.appendChild(invLineCard(ln)));
+            const modeSel = wrap.querySelector('#inv-photo-mode');
+            modeSel.value = savedMode; if (!modeSel.value) modeSel.value = 'ai';
+            modeSel.onchange = () => { try { localStorage.setItem('bp_inv_photo_mode', modeSel.value); } catch (e) {} };
+            // Library photos by barcode, and which matched products already have a photo
+            const pids = new Set(); d.lines.forEach(ln => [ln.match, ...(ln.candidates || [])].forEach(c => c && pids.add(c.id)));
+            fetch(`${API}/api/admin/invoice-photo-hints`, { method: 'POST', headers: authHeaders(),
+                body: JSON.stringify({ product_ids: [...pids], lines: d.lines.map(ln => ({ key: String(ln.index), barcode: String(ln.invoice.barcode || ''),
+                    names: [ln.invoice.suggested_name, ln.invoice.description].filter(Boolean) })) }) })
+                .then(r => r.ok ? r.json() : {}).then(h => { invPhotoHints = h || {}; list.querySelectorAll('.inv-line').forEach(el => el._hints && el._hints()); })
+                .catch(() => {});
             wrap.querySelector('#inv-apply').onclick = applyInvoice;
             wrap.querySelector('#inv-delete').onclick = async () => {
                 if (!invoiceDoc || !(await deleteInvoiceDraft(invoiceDoc.id))) return;
@@ -2215,7 +2290,8 @@
             const msg = document.getElementById('inv-apply-msg'), btn = document.getElementById('inv-apply');
             const lines = [...document.querySelectorAll('#inv-lines .inv-line')].map(el => {
                 const a = el.querySelector('.inv-action').value, num = c => { const v = parseFloat(el.querySelector(c).value); return v > 0 ? v : null; };
-                const base = { index: +el.dataset.index, cost: num('.inv-cost'), price: num('.inv-price') };
+                const base = { index: +el.dataset.index, cost: num('.inv-cost'), price: num('.inv-price'),
+                    photo_id: +el.dataset.photoId || null, photo_mode: (document.getElementById('inv-photo-mode') || {}).value || 'clean' };
                 if (a === 'skip') return { index: base.index, action: 'skip' };
                 if (a === 'create') return { ...base, action: 'create', name: el.querySelector('.inv-name').value.trim(),
                     category_id: +el.querySelector('.inv-cat').value || null, description: el.querySelector('.inv-desc').value.trim(),
@@ -2242,6 +2318,7 @@
                 wrap.innerHTML = `<div style="background:#E8F5E9; border-radius:12px; padding:12px; margin-top:10px;">
                     <b>✓ נשמר.</b> עודכנו ${d.updated} מוצרים (${d.price_changes} שינויי מחיר${d.renamed ? ', ' + d.renamed + ' שמות עודכנו' : ''}), נוספו ${d.created} מוצרים חדשים.
                     ${d.renamed ? `<p style="margin:8px 0 0;">✏️ ${d.renamed} שמות השתנו באתר. בוולט השם לא משתנה לבד: הם נוספו לרשימה "שם, תיאור ותמונה לוולט" בכרטיס וולט.</p>` : ''}
+                    ${d.photos_from_library ? `<p style="margin:8px 0 0;">🖼️ ${d.photos_from_library} תמונות מהמאגר מסודרות עכשיו ברקע ויופיעו על המוצרים בעוד דקה-שתיים.</p>` : ''}
                     ${d.photo_search ? `<p style="margin:8px 0 0;">🔍 מחפש ברקע תמונות לפי ברקוד ל-${d.photo_search} מוצרים בלי תמונה. מה שיימצא יופיע באתר תוך כמה דקות (ההתקדמות בכרטיס "תמונות אוטומטיות").</p>` : ''}
                     ${d.created_products.length ? '<p style="margin:8px 0 4px;">📷 מוצרים חדשים (לחיצה פותחת את המוצר באתר; אם לא נמצאה תמונה, מצלמים שם ב"📸 צילום"):</p><ul class="inv-new-list" style="margin:0;"></ul>' : ''}</div>`;
                 if (d.photo_search) setTimeout(loadAutoImages, 500);
