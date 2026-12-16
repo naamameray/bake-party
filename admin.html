@@ -2258,7 +2258,6 @@
                 <label style="display:block; font-size:0.9em; margin:8px 0 0;">🖼️ תמונות מהמאגר:
                     <select id="inv-photo-mode" style="width:auto; margin:0 4px;">
                         <option value="ai">🪄 שיפור AI (סטודיו, ומוריד מדבקת מחיר אם יש. כ-15 אג׳)</option>
-                        <option value="clean">✨ שיפור רגיל (רקע לבן, חינם)</option>
                         <option value="keep">📷 כמו שצולמו</option>
                     </select></label>
                 <div id="inv-lines"></div>
@@ -2291,7 +2290,7 @@
             const lines = [...document.querySelectorAll('#inv-lines .inv-line')].map(el => {
                 const a = el.querySelector('.inv-action').value, num = c => { const v = parseFloat(el.querySelector(c).value); return v > 0 ? v : null; };
                 const base = { index: +el.dataset.index, cost: num('.inv-cost'), price: num('.inv-price'),
-                    photo_id: +el.dataset.photoId || null, photo_mode: (document.getElementById('inv-photo-mode') || {}).value || 'clean' };
+                    photo_id: +el.dataset.photoId || null, photo_mode: (document.getElementById('inv-photo-mode') || {}).value || 'keep' };
                 if (a === 'skip') return { index: base.index, action: 'skip' };
                 if (a === 'create') return { ...base, action: 'create', name: el.querySelector('.inv-name').value.trim(),
                     category_id: +el.querySelector('.inv-cat').value || null, description: el.querySelector('.inv-desc').value.trim(),

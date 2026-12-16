@@ -2032,8 +2032,10 @@ async def _ai_photo(data, sess):
     """AI studio photo (removes price stickers, white background). Saves the square + Wolt copies."""
     import asyncio, photo_studio, social
     _simple_rate_limit(_ai_photo_hits, str(sess["user_id"]), 40, 3600, "הרבה שיפורי AI בשעה האחרונה. נסו שוב מאוחר יותר.")
+    t0 = time_module.time()
     try:
         out = await asyncio.to_thread(photo_studio.ai_process, data)
+        print(f"[PHOTO] AI studio: {time_module.time() - t0:.1f}s, input {len(data) // 1024}KB")
     except social.SocialError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
@@ -2062,7 +2064,7 @@ async def image_ai(body: ImageAiBody, sess: dict = Depends(require_staff)):
 
 class ImageFromUrlBody(BaseModel):
     url: str
-    studio: bool = True
+    studio: bool = False
 
 @app.post("/api/admin/image-from-url")
 async def image_from_url(body: ImageFromUrlBody, sess: dict = Depends(require_staff)):
@@ -2100,19 +2102,14 @@ _auto_img = {"queue": [], "running": False, "done": 0, "found": 0, "total": 0, "
 _auto_img_lock = threading.Lock()
 
 def _save_image_bytes(data):
-    """Saves an image (cleaned up when the photo studio is available). Returns its /images URL."""
-    base = uuid.uuid4().hex
+    """Saves an image as it is (on a white square for the site, the original as the Wolt copy).
+    The automatic cut-out was dropped: on white or patterned packaging it cut pieces out of the product.
+    A studio photo is made only on request, with "🪄 שיפור AI". Returns its /images URL."""
     try:
-        import photo_studio
-        if photo_studio.available():
-            out = photo_studio.process(data)
-            with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
-                f.write(out["square"])
-            with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
-                f.write(out["wide"])
-            return f"/images/{base}.jpg"
+        return _save_square_copy(data)
     except Exception as e:
-        print(f"[PHOTO] clean-up of an automatic photo failed, keeping the original: {e}")
+        print(f"[PHOTO] saving an automatic photo as a square failed, keeping the file as is: {e}")
+    base = uuid.uuid4().hex
     ext = _image_kind(data) or "jpg"
     with open(os.path.join(IMAGES_DIR, f"{base}.{ext}"), "wb") as f:
         f.write(data)
@@ -3098,7 +3095,8 @@ def get_product_detail(product_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit,
+               p.pending_by IS NOT NULL
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -3124,6 +3122,7 @@ def get_product_detail(product_id: int):
         "is_on_sale": bool(r[11]),
         "sale_label": r[13],
         "image_credit": r[14], "barcode": r[15], "size_unit": r[17] or "g",
+        "pending": bool(r[18]),     # added by an employee, waiting for the admin's approval
     }
 
 @app.get("/api/categories/tree")

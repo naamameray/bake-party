@@ -140,8 +140,8 @@ async function load() {
   if (d.processing) refreshTimer = setTimeout(load, 4000);
 }
 
-// Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it
-// as is or to make a cleaned copy (white background, centred). Resolves 'keep' | 'clean' | 'ai' | null (cancelled).
+// Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it as is
+// or to make an AI studio copy. Resolves 'keep' | 'ai' | null (cancelled).
 function askPhotoClean(src) {
   return new Promise(res => {
     const v = document.createElement('div');
@@ -152,7 +152,6 @@ function askPhotoClean(src) {
       <h3 style="margin:10px 0 4px">איך להשתמש בתמונה?</h3>
       <p style="margin:0 0 12px;color:#8A7A7F;font-size:.92em">התמונה במאגר נשארת כמו שצולמה בכל מקרה.</p>
       <button type="button" data-v="keep" style="${btn}background:#2B1E22;color:#fff">📷 כמו שהיא</button>
-      <button type="button" data-v="clean" style="${btn}background:#FDE8EE;color:#B8264E">✨ לשפר: רקע לבן וממורכז</button>
       <button type="button" data-v="ai" style="${btn}background:#EDE7FF;color:#5B3CC4">🪄 שיפור AI: תמונת סטודיו (ומוריד מדבקת מחיר אם יש)</button>
       <button type="button" data-v="" style="${btn}background:#F4F2F3;color:#2B1E22;font-weight:500">ביטול</button></div>`;
     v.querySelectorAll('button').forEach(b => b.onclick = () => { v.remove(); res(b.dataset.v || null); });
