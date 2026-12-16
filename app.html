@@ -344,7 +344,7 @@ function actions(p) {
   sheet(`${p.image ? `<img class="pcard-img" src="${esc(img(p.image))}" alt="">` : ''}
     <h3></h3>${badgesHtml(p)}
     <div class="pcard-meta">₪${p.price.toFixed(2)} · מק״ט ${sku(p.id)}${p.category ? ' · ' + esc(p.category) : ''}</div>
-    ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
+    ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך (גם התמונה) לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
       : p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
     ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
     ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
@@ -367,9 +367,18 @@ function confirmStep(p, title, text, yes, cls, fn) {
   $('sheet').querySelector('[data-no]').onclick = closeSheet;
 }
 async function setActive(p, active) {
-  const was = p.active, wasPending = p.pending_by; p.active = active; if (active && me.role === 'admin') p.pending_by = null; render(); actions(p);
-  try { await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) }); toast(active ? `✓ ${p.name}: פעיל` : `✓ ${p.name}: לא פעיל`); }
-  catch (e) { p.active = was; p.pending_by = wasPending; render(); actions(p); toast('לא נשמר: ' + e.message); }
+  const was = p.active, wasPending = p.pending_by, approving = !!(p.pending_by && active && me.role === 'admin');
+  p.active = active; if (approving) p.pending_by = null;
+  if (approving) closeSheet(); else actions(p);
+  // Approving from the "waiting" list: stay on that list (the next one waiting is right there);
+  // when none are left, back to all products
+  if (approving && stSel === 'pending' && !products.some(x => x.pending_by)) $('status-chips').querySelector('[data-st="all"]').click();
+  render();
+  try {
+    await api(`/api/staff/products/${p.id}/active`, { method: 'POST', body: JSON.stringify({ active }) });
+    toast(approving ? `✓ ${p.name}: אושר ופורסם באתר` + (products.some(x => x.pending_by) ? '' : ' · אין עוד מוצרים שמחכים 🎉') : active ? `✓ ${p.name}: פעיל` : `✓ ${p.name}: לא פעיל`);
+  }
+  catch (e) { p.active = was; p.pending_by = wasPending; render(); if (!approving) actions(p); toast('לא נשמר: ' + e.message); }
 }
 async function remove(p) {
   try { await api(`/api/admin/products/${p.id}`, { method: 'DELETE' }); products = products.filter(x => x.id !== p.id); render(); toast('✓ המוצר נמחק'); }

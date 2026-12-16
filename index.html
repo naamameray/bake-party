@@ -1104,9 +1104,6 @@
                 </div>
                 <input type="file" id="add-p-file" accept="image/*" hidden>
                 <input type="file" id="add-p-camera" accept="image/*" capture="environment" hidden>
-                <label style="display:flex; gap:8px; align-items:center; font-weight:400; font-size:0.9em; margin:6px 0 0;">
-                    <input type="checkbox" id="add-p-studio" checked style="width:auto; margin:0;"> ✨ סידור אוטומטי של התמונה (רקע לבן, מרכוז ויישור)
-                </label>
                 <div style="display:flex; gap:10px; margin-top:5px;">
                     <div style="flex:1;"><label>משקל / נפח</label><div style="display:flex; gap:4px;"><input type="number" id="add-p-weight" style="flex:1; min-width:0;"><select id="add-p-unit" aria-label="יחידת מידה" style="flex:0 0 auto; width:68px; padding-inline:6px;"><option value="g">גרם</option><option value="ml">מ"ל</option></select></div></div>
                     <div style="flex:1;"><label>יחידות</label><input type="number" id="add-p-units"></div>
@@ -1649,13 +1646,8 @@
             e.target.value = '';
             addPendingFile = f; addPendingImage = null; addPendingCredit = null;
             document.getElementById('add-p-orig').style.display = 'none';
-            if (!document.getElementById('add-p-studio').checked) { addShowPhoto(URL.createObjectURL(f), 'תמונה נבחרה'); return; }
-            addShowPhoto(URL.createObjectURL(f), '✨ מסדר את התמונה...');
-            try {
-                addPendingImage = await uploadImage(f, true);
-                addShowPhoto(addPendingImage, '✓ התמונה סודרה');
-                document.getElementById('add-p-orig').style.display = '';
-            } catch (err) { addShowPhoto(URL.createObjectURL(f), 'תמונה מקורית (הסידור האוטומטי לא הצליח)'); alert(err.message); }
+            // Kept as photographed; "🪄 שיפור AI" makes the studio photo when wanted
+            addShowPhoto(URL.createObjectURL(f), 'תמונה נבחרה. אפשר ללחוץ "🪄 שיפור AI" לתמונת סטודיו');
         }
         window.openAddProductModal = function() {
             closeSidebar();
@@ -1786,9 +1778,9 @@
             el.querySelector('[data-act=photo]').onclick = async ev => {
                 const b = ev.target, msg = document.getElementById('pf-msg');
                 if (p.image && !confirm(`להחליף את התמונה של "${p.name}" בצילום?`)) return;
-                b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = '✨ מסדר את התמונה ושומר...';
+                b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = 'שומר את התמונה...';
                 try {
-                    const url = await uploadImage(pfFile, true);
+                    const url = await uploadImage(pfFile, false);
                     const res = await fetch(`${API}/api/admin/products/${p.id}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ image_url: url, image_credit: null }) });
                     if (!res.ok) throw new Error('שגיאה בשמירת התמונה');
                     el.querySelector('img').src = imgUrl(url); p.image = url;
@@ -2390,6 +2382,7 @@
                         <input type="file" id="edit-detail-file" accept="image/*" hidden>
                         <input type="file" id="edit-detail-camera" accept="image/*" capture="environment" hidden>
                         <div class="ef-actions">
+                            ${p.pending ? `<button class="btn" type="button" id="ef-approve" style="background:#2E9E5B; flex-basis:100%;" onclick="saveProductDetails(${p.id}, this, true)">✅ לשמור, לאשר ולפרסם באתר</button>` : ''}
                             <button class="btn" type="submit" id="ef-save">💾 שמירה</button>
                             <button class="btn btn-ghost ef-icon" type="button" onclick="duplicateProduct(${p.id})" title="שכפול מוצר">📋 שכפול</button>
                             <button class="btn btn-ghost ef-icon ef-danger" type="button" onclick="deleteProduct(${p.id})" title="מחיקת מוצר">🗑️</button>
@@ -2444,30 +2437,14 @@
                     aiBtn.disabled = false;
                 };
                 wrap.appendChild(aiBtn);
-                // A new photo (camera or gallery) is cleaned up right away so the result can be checked before saving
+                // A new photo (camera or gallery) is kept as photographed; "🪄 שיפור AI" makes the studio photo
                 editPendingImage = null; editPendingCredit = null; editPendingFile = null;
                 const onPhoto = async e => {
                     const f = e.target.files[0]; if (!f) return;
                     e.target.value = '';
-                    wrap.querySelectorAll('.ef-img-orig').forEach(x => x.remove());
                     editPendingFile = f; editPendingImage = null; editPendingCredit = null;
                     img.src = URL.createObjectURL(f);
-                    setStatus('✨ מסדר את התמונה...');
-                    try {
-                        editPendingImage = await uploadImage(f, true);
-                        img.src = editPendingImage;
-                        setStatus('✓ סודרה, תישמר בשמירה');
-                        const orig = document.createElement('button');
-                        orig.type = 'button'; orig.className = 'ef-img-btn ef-img-orig';
-                        orig.textContent = '↩️ למקורית';
-                        orig.onclick = () => { editPendingImage = null; img.src = URL.createObjectURL(f); orig.remove();
-                            setStatus('מקורית, תישמר בשמירה'); };
-                        wrap.appendChild(orig);
-                    } catch (err) {
-                        editPendingImage = null;
-                        setStatus('הסידור לא הצליח, תישמר המקורית');
-                        alert(err.message);
-                    }
+                    setStatus('תמונה חדשה, תישמר בשמירה. אפשר "🪄 שיפור AI"');
                 };
                 document.getElementById('edit-detail-file').onchange = onPhoto;
                 document.getElementById('edit-detail-camera').onchange = onPhoto;
@@ -2493,10 +2470,10 @@
 
         let editPendingImage = null;   // url of an already-processed photo waiting for "save"
         let editPendingCredit = null;  // credit line required by the photo's licence (open databases)
-        let editPendingFile = null;    // the photo as taken, used if the automatic clean-up is declined or fails
+        let editPendingFile = null;    // the photo as taken (saved as is unless improved with AI)
         // opts: { suggestUrl, mount (element the panel goes into), onChosen(url, credit) }
-        // Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it
-        // as is or to make a cleaned copy (white background, centred). Resolves 'keep' | 'clean' | 'ai' | null (cancelled).
+        // Library photos are kept exactly as photographed. When one is chosen for a product, ask whether to use it as is
+        // or to make an AI studio copy. Resolves 'keep' | 'ai' | null (cancelled).
         function askPhotoClean(src) {
           return new Promise(res => {
             const v = document.createElement('div');
@@ -2507,7 +2484,6 @@
               <h3 style="margin:10px 0 4px">איך להשתמש בתמונה?</h3>
               <p style="margin:0 0 12px;color:#8A7A7F;font-size:.92em">התמונה במאגר נשארת כמו שצולמה בכל מקרה.</p>
               <button type="button" data-v="keep" style="${btn}background:#2B1E22;color:#fff">📷 כמו שהיא</button>
-              <button type="button" data-v="clean" style="${btn}background:#FDE8EE;color:#B8264E">✨ לשפר: רקע לבן וממורכז</button>
               <button type="button" data-v="ai" style="${btn}background:#EDE7FF;color:#5B3CC4">🪄 שיפור AI: תמונת סטודיו (ומוריד מדבקת מחיר אם יש)</button>
               <button type="button" data-v="" style="${btn}background:#F4F2F3;color:#2B1E22;font-weight:500">ביטול</button></div>`;
             v.querySelectorAll('button').forEach(b => b.onclick = () => { v.remove(); res(b.dataset.v || null); });
@@ -2538,7 +2514,6 @@
                   <a class="btn btn-ghost sug-google" target="_blank" rel="noopener" style="padding:6px 12px; text-decoration:none;">🔎 חיפוש תמונה בגוגל</a>
                   <span style="font-size:.8em; color:var(--muted);">נכנסים לאתר שמוכר את המוצר (עדיף הספק), מעתיקים את הקישור לעמוד, ומדביקים כאן. התמונה נשלפת מהעמוד לבד.</span>
                 </div>
-                <label style="display:flex; gap:6px; align-items:center; font-size:.85em; margin-top:6px;"><input type="checkbox" class="sug-studio" checked style="width:auto; margin:0;"> ✨ לסדר את התמונה (רקע לבן ומרכוז)</label>
                 <p class="sug-msg" style="font-size:.85em; margin:6px 0 0; color:#c62828;"></p>`;
             opts.mount.prepend(panel);
             const msg = panel.querySelector('.sug-msg');
@@ -2549,7 +2524,7 @@
                 msg.style.color = 'var(--muted)'; msg.textContent = '✨ מוריד ומסדר את התמונה...';
                 try {
                     const res = await fetch(`${API}/api/admin/image-from-url`, { method: 'POST', headers: authHeaders(),
-                        body: JSON.stringify({ url, studio: panel.querySelector('.sug-studio').checked }) });
+                        body: JSON.stringify({ url, studio: false }) });
                     const d = await res.json().catch(() => ({}));
                     if (!res.ok) throw new Error(d.detail || 'שגיאה');
                     opts.onChosen(d.url, credit || null);
@@ -2647,7 +2622,10 @@
                 renderProducts();
             }
         }
-        window.saveProductDetails = async function(id, btn) {
+        // approve: also publishes a product an employee added (waiting for approval), then goes back to the
+        // "waiting for approval" list in the products app, where the admin came from
+        window.saveProductDetails = async function(id, btn, approve) {
+            const label = btn.textContent;
             const v = id_ => document.getElementById(id_).value;
             const cat1 = v('edit-detail-cat1'), cat2 = v('edit-detail-cat2');
             const category_ids = []; if (cat1) category_ids.push(parseInt(cat1)); if (cat2 && cat2 !== cat1) category_ids.push(parseInt(cat2));
@@ -2666,10 +2644,15 @@
                 else if (editPendingFile) { body.image_url = await uploadImage(editPendingFile, false); body.image_credit = null; }
                 const res = await fetch(`${API}/api/admin/products/${id}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(body) });
                 if (!res.ok) throw new Error('שגיאה בעדכון המוצר');
+                if (approve) {
+                    const r2 = await fetch(`${API}/api/staff/products/${id}/active`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ active: true }) });
+                    if (!r2.ok) throw new Error('נשמר, אבל האישור לא הצליח. אפשר לאשר במסך המוצרים.');
+                }
+                if (approve || document.getElementById('ef-approve')) { location.href = '/app#pending'; return; }
                 closeDetail();
                 await refreshProducts(); rerenderCurrent();
             } catch (err) { alert(err.message); }
-            finally { btn.textContent = '💾 שמירה'; btn.disabled = false; }
+            finally { btn.textContent = label; btn.disabled = false; }
         };
         window.updateProductStock = async function(id, newStock) {
             try {
