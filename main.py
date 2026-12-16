@@ -668,6 +668,9 @@ try:
         CREATE INDEX IF NOT EXISTS photo_library_barcode ON photo_library (barcode);
         -- Photographed from the "what still needs a photo" list: meant for this product, waiting for approval
         ALTER TABLE photo_library ADD COLUMN IF NOT EXISTS for_product_id INT;
+        -- What the AI read on the packaging (name + size), so photos can be matched to products by name
+        ALTER TABLE photo_library ADD COLUMN IF NOT EXISTS ai_name TEXT;
+        ALTER TABLE photo_library ADD COLUMN IF NOT EXISTS ai_read BOOLEAN NOT NULL DEFAULT FALSE;
         -- What was last sent to Wolt for each product (to answer "did my change reach Wolt?")
         CREATE TABLE IF NOT EXISTS wolt_sync_sent (
             product_id  INT PRIMARY KEY,
@@ -2242,6 +2245,7 @@ def _lib_process_pending():
         cur.execute("SELECT id, original_url FROM photo_library WHERE status = 'processing' ORDER BY id LIMIT 1;")
         r = cur.fetchone(); cur.close(); conn.close()
         if not r:
+            _lib_read_names()
             with _lib_lock:
                 _lib_worker["running"] = False
             return
@@ -2261,6 +2265,38 @@ def _lib_process_pending():
                     (url, barcode, status, pid))
         conn.commit(); cur.close(); conn.close()
 
+def _lib_read_names(limit=500):
+    """Reads the packaging in library photos that are still free (AI: product name, size, barcode),
+    so the invoice screen can find a photo by the product's name. Each photo is read once."""
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        return
+    for _ in range(limit):
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""SELECT id, COALESCE(original_url, url) FROM photo_library WHERE NOT ai_read AND status = 'ready'
+                       AND used_product_id IS NULL ORDER BY id DESC LIMIT 1;""")
+        r = cur.fetchone(); cur.close(); conn.close()
+        if not r:
+            return
+        pid, url = r
+        name, bc = None, None
+        try:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(url)), "rb") as f:
+                read = invoice_ai.identify_photo(f.read(), api_key)
+            name = " ".join(x for x in (read.get("name"), read.get("size") if read.get("size") and read.get("size") not in (read.get("name") or "") else None) if x) or None
+            bc = "".join(ch for ch in str(read.get("barcode") or "") if ch.isdigit())
+            bc = bc if 8 <= len(bc) <= 14 else None
+        except RuntimeError as e:
+            if "לא זיהה" not in str(e) and "לא תקינה" not in str(e):
+                print(f"[LIB] reading photo names stopped: {e}")
+                return          # no credit / service down: try again later
+        except Exception as e:
+            print(f"[LIB] reading photo {pid} failed: {e}")
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("UPDATE photo_library SET ai_read = TRUE, ai_name = %s, barcode = COALESCE(barcode, %s) WHERE id = %s;",
+                    ((name or "")[:300] or None, bc, pid))
+        conn.commit(); cur.close(); conn.close()
+
 def _lib_kick():
     with _lib_lock:
         if _lib_worker["running"]:
@@ -2275,12 +2311,13 @@ def _lib_row(r):
             # photographed for a specific product (from the "needs a photo" list), waiting for approval
             "for_product_id": r[10], "for_product_name": r[11], "for_product_has_image": bool(r[12]),
             # a product on the site with the barcode read from the photo
-            "match_product_id": r[13], "match_product_name": r[14], "match_product_has_image": bool(r[15])}
+            "match_product_id": r[13], "match_product_name": r[14], "match_product_has_image": bool(r[15]),
+            "ai_name": r[16] if len(r) > 16 else None}    # what the AI read on the packaging
 
 _LIB_SELECT = """SELECT l.id, l.url, l.original_url, l.label, l.barcode, l.status, l.uploaded_by_name, l.created_at,
                         l.used_product_id, p.name,
                         l.for_product_id, fp.name, COALESCE(fp.image_url, '') <> '',
-                        mp.id, mp.name, COALESCE(mp.image_url, '') <> ''
+                        mp.id, mp.name, COALESCE(mp.image_url, '') <> '', l.ai_name
                  FROM photo_library l
                  LEFT JOIN Products p ON p.id = l.used_product_id
                  LEFT JOIN Products fp ON fp.id = l.for_product_id
@@ -2332,7 +2369,7 @@ def library_list(unused: bool = False, pending: bool = False, q: str = "", barco
     if pending:
         conds.append("l.used_product_id IS NULL AND l.for_product_id IS NOT NULL")
     if q.strip():
-        conds.append("(l.label ILIKE %s OR l.barcode LIKE %s)"); params += [f"%{q.strip()}%", f"%{q.strip()}%"]
+        conds.append("(l.label ILIKE %s OR l.barcode LIKE %s OR l.ai_name ILIKE %s)"); params += [f"%{q.strip()}%"] * 3
     sql = _LIB_SELECT + (" WHERE " + " AND ".join(conds) if conds else "") + " ORDER BY l.id DESC LIMIT %s;"
     conn = get_conn(); cur = conn.cursor()
     cur.execute(sql, params + [max(1, min(int(limit), 500))])
@@ -3647,6 +3684,7 @@ async def _start_background_jobs():
     asyncio.create_task(_wolt_maintenance_loop())
     asyncio.create_task(_wolt_items_loop())
     asyncio.create_task(_social_loop())
+    _lib_kick()     # read the names of library photos that weren't read yet
 
 class PushSubBody(BaseModel):
     endpoint: str
@@ -6208,6 +6246,101 @@ class InvoiceLineDecision(BaseModel):
     weight_grams: Optional[int] = None
     size_unit: Optional[str] = None  # 'g' or 'ml'
     units_per_package: Optional[int] = None
+    photo_id: Optional[int] = None   # a photo from the library to set as the product's photo
+    photo_mode: str = "clean"        # keep | clean | ai
+
+class InvoicePhotoHintLine(BaseModel):
+    key: str
+    barcode: Optional[str] = None
+    names: List[str] = []
+
+class InvoicePhotoHintsBody(BaseModel):
+    lines: List[InvoicePhotoHintLine] = []
+    product_ids: List[int] = []
+
+@app.post("/api/admin/invoice-photo-hints")
+def invoice_photo_hints(body: InvoicePhotoHintsBody, sess: dict = Depends(require_admin)):
+    """For the invoice approval screen: a free library photo for each line, found by the barcode
+    (typed or read from the photo), else by the name (typed on the photo, or read by the AI from the packaging).
+    Also which matched products already have a photo."""
+    import difflib
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT id, url, label, ai_name, barcode FROM photo_library
+                   WHERE used_product_id IS NULL AND status = 'ready' AND url IS NOT NULL ORDER BY id DESC LIMIT 2000;""")
+    lib = cur.fetchall()
+    by_bc = {}
+    for r in lib:
+        if r[4]:
+            by_bc.setdefault(r[4].lstrip("0"), r)
+    named = [{"id": r[0], "name": n, "tokens": set(_norm_tokens(n)), "row": r}
+             for r in lib for n in {r[2], r[3]} if n and n.strip()]
+    photos = {}
+    for ln in body.lines[:300]:
+        bc = "".join(ch for ch in str(ln.barcode or "") if ch.isdigit()).lstrip("0")
+        r = by_bc.get(bc) if len(bc) >= 5 else None
+        if r:
+            photos[ln.key] = {"id": r[0], "url": r[1], "label": r[2] or r[3], "how": "barcode"}
+            continue
+        names = [n for n in ln.names if n and n.strip()][:2]
+        if not names or not named:
+            continue
+        best, best_row = 0.0, None
+        for item in named:
+            for n in names:
+                toks = set(_norm_tokens(n))
+                common = toks & item["tokens"]
+                # Names on photos are often shorter or longer than the invoice's (a brand in English, no size),
+                # so the overlap is measured against the shorter name, and at least two words must agree
+                if len(common) < min(2, len(toks), len(item["tokens"])) or not common:
+                    continue
+                ov = len(common) / max(1, min(len(toks), len(item["tokens"])))
+                sc = 0.6 * ov + 0.4 * difflib.SequenceMatcher(None, n.lower(), item["name"].lower()).ratio()
+                sc, _flags = _adjust_score(sc, n, item["name"], frozenset())
+                if sc > best:
+                    best, best_row = sc, item["row"]
+        if best >= 0.6:
+            photos[ln.key] = {"id": best_row[0], "url": best_row[1], "label": best_row[2] or best_row[3], "how": "name", "score": round(best, 2)}
+    has_image = {}
+    if body.product_ids:
+        cur.execute("SELECT id, COALESCE(image_url, '') <> '' FROM Products WHERE id = ANY(%s);", (body.product_ids[:300],))
+        has_image = {str(r[0]): r[1] for r in cur.fetchall()}
+    cur.close(); conn.close()
+    return {"photos": photos, "has_image": has_image}
+
+def _invoice_photos_job(jobs):
+    """After an invoice: puts the chosen library photos on the products (cleaned up / AI as chosen).
+    Runs in the background, so saving the invoice isn't held up by the photo work."""
+    for pid, photo_id, mode in jobs:
+        try:
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("SELECT COALESCE(original_url, url) FROM photo_library WHERE id = %s;", (photo_id,))
+            r = cur.fetchone(); cur.close(); conn.close()
+            if not r or not r[0]:
+                continue
+            url = r[0]
+            with open(os.path.join(IMAGES_DIR, os.path.basename(url)), "rb") as f:
+                data = f.read()
+            if mode == "ai":
+                try:
+                    import photo_studio
+                    out = photo_studio.ai_process(data)
+                    base = uuid.uuid4().hex
+                    with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
+                        f.write(out["square"])
+                    with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
+                        f.write(out["wide"])
+                    url = f"/images/{base}.jpg"
+                except Exception as e:
+                    print(f"[INV-PHOTO] AI failed for product {pid}, using the regular clean-up: {e}")
+                    mode = "clean"
+            if mode == "clean":
+                url = _save_image_bytes(data)
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, pid))
+            cur.execute("UPDATE photo_library SET used_product_id = %s, used_at = NOW() WHERE id = %s;", (pid, photo_id))
+            conn.commit(); cur.close(); conn.close()
+        except Exception as e:
+            print(f"[INV-PHOTO] photo {photo_id} for product {pid} failed: {e}")
 
 class InvoiceApplyBody(BaseModel):
     lines: List[InvoiceLineDecision]
@@ -6232,6 +6365,7 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                 raise HTTPException(status_code=409, detail="DUPLICATE: חשבונית עם אותו ספק ואותו מספר כבר נקלטה. כנראה זה עותק של אותה חשבונית.")
         src = {ln["index"]: ln["invoice"] for ln in doc["lines"]}
         updated, created, price_changes, created_ids, renamed, touched = 0, 0, [], [], [], []
+        photo_jobs, photo_used = [], set()
         for d in body.lines:
             if d.action == "skip":
                 continue
@@ -6281,6 +6415,8 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                 if d.price is not None and round(float(p[1]), 2) != round(d.price, 2):
                     price_changes.append({"id": d.product_id, "name": p[0], "from": float(p[1]), "to": d.price})
                 touched.append(d.product_id)
+                if d.photo_id and d.photo_id not in photo_used:
+                    photo_used.add(d.photo_id); photo_jobs.append((d.product_id, d.photo_id, d.photo_mode))
             elif d.action == "create":
                 name = (d.name or inv.get("suggested_name") or "").strip()[:500]
                 if not name or d.price is None:
@@ -6295,6 +6431,8 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
                 cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s,%s) ON CONFLICT DO NOTHING;", (pid, d.category_id))
                 created += 1; created_ids.append({"id": pid, "name": name})
                 touched.append(pid)
+                if d.photo_id and d.photo_id not in photo_used:
+                    photo_used.add(d.photo_id); photo_jobs.append((pid, d.photo_id, d.photo_mode))
             else:
                 raise HTTPException(status_code=400, detail="פעולה לא מוכרת")
         summary = {"updated": updated, "created": created, "price_changes": len(price_changes), "renamed": len(renamed)}
@@ -6308,13 +6446,16 @@ def apply_invoice(invoice_id: int, body: InvoiceApplyBody, sess: dict = Depends(
     _audit(sess, "invoice_apply", "invoice", invoice_id, {**summary, "supplier": doc.get("supplier"), "number": doc.get("invoice_number")})
     # Products from this invoice that have a barcode but no photo: look for one in the background
     photo_search = 0
+    if photo_jobs:
+        threading.Thread(target=_invoice_photos_job, args=(photo_jobs,), daemon=True).start()
+    with_photo = {j[0] for j in photo_jobs}
     try:
         conn = get_conn(); cur = conn.cursor()
-        photo_search = queue_auto_images(_products_missing_photo(cur, touched))
+        photo_search = queue_auto_images(_products_missing_photo(cur, [t for t in touched if t not in with_photo]))
         cur.close(); conn.close()
     except Exception as e:
         print(f"[IMG] queueing automatic photos failed: {e}")
-    return {"ok": True, **summary, "photo_search": photo_search, "price_change_list": price_changes, "created_products": created_ids, "renamed_list": renamed}
+    return {"ok": True, **summary, "photo_search": photo_search, "photos_from_library": len(photo_jobs), "price_change_list": price_changes, "created_products": created_ids, "renamed_list": renamed}
 
 
 # --- Wolt API (OAuth connection + order webhook) ---

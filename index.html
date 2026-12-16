@@ -2538,7 +2538,7 @@
                         const b = document.createElement('button'); b.type = 'button';
                         b.style.cssText = `flex:0 0 96px; border:2px solid ${ph.same_barcode || ph.for_this ? 'var(--ok, #2e7d32)' : 'var(--line, #eee)'}; border-radius:10px; background:#fff; padding:4px; cursor:pointer; font-family:inherit;`;
                         b.innerHTML = `<img alt="" loading="lazy" src="${esc(imgUrl(ph.url))}" style="width:86px; height:86px; object-fit:contain; display:block;">
-                            <div style="font-size:.75em; color:${ph.same_barcode || ph.for_this ? 'var(--ok, #2e7d32)' : 'var(--muted)'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${ph.for_this ? '📸 צולם בשבילו' : ph.same_barcode ? '✓ אותו ברקוד' : esc(ph.label || '')}</div>`;
+                            <div style="font-size:.75em; color:${ph.same_barcode || ph.for_this ? 'var(--ok, #2e7d32)' : 'var(--muted)'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${ph.for_this ? '📸 צולם בשבילו' : ph.same_barcode ? '✓ אותו ברקוד' : esc(ph.label || ph.ai_name || '')}</div>`;
                         b.onclick = async () => {
                             const mode = await askPhotoClean(esc(imgUrl(ph.url)));
                             if (!mode) return;
