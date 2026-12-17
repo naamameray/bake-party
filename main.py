@@ -8003,6 +8003,7 @@ def _wolt_photo_todo_add(cur, pids):
 
 # --- Wolt's own Google Sheet, written by the site (service account shared on the sheet) ---
 WOLT_GSHEET_URL_KEY, WOLT_GSHEET_LAST_KEY = "wolt_gsheet_url", "wolt_gsheet_last"
+WOLT_GSHEET_SNAP_KEY = "wolt_gsheet_snapshot"  # what was on Wolt at the last real export of the sheet
 
 @app.get("/api/admin/wolt/gsheet")
 def wolt_gsheet_status(sess: dict = Depends(require_admin)):
@@ -8077,8 +8078,33 @@ def wolt_gsheet_prepare(body: WoltGsheetPrepare, sess: dict = Depends(require_ad
     rows = [[None if v == "" else v for v in r[:len(header)]] for r in rows]
     # What's on Wolt: rows that have a Wolt id (rows without one are only what the site wrote last time)
     sheet_pids = {_pid_from_sku(r[col["merchant_sku"]]) for r in rows if r[col["id"]] not in (None, "")} - {None}
+    existing = [r for r in rows if r[col["id"]] not in (None, "")]
+    # The sheet is only a full picture of Wolt right after "ייצוא אל Google Sheet". After the site rewrote it
+    # (rows without id only), use the snapshot saved from the last real export, so nothing on Wolt looks "new".
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if existing:
+            tmpl = _wolt_sheet_tmpl(cur, header, existing, categories, [])
+            _setting_set(cur, WOLT_GSHEET_SNAP_KEY, json.dumps(tmpl))
+            # Products that already have a photo on Wolt leave the "photos to upload" list
+            if "images" in col:
+                with_photo = {_pid_from_sku(r[col["merchant_sku"]]) for r in existing if r[col["images"]] not in (None, "")}
+                todo = json.loads(_setting_get(cur, WOLT_PHOTO_TODO_KEY) or "[]")
+                if any(p in with_photo for p in todo):
+                    _setting_set(cur, WOLT_PHOTO_TODO_KEY, json.dumps([p for p in todo if p not in with_photo]))
+            conn.commit()
+        else:
+            raw = _setting_get(cur, WOLT_GSHEET_SNAP_KEY)
+            if not raw:
+                raise HTTPException(status_code=409, detail=(
+                    "בגיליון אין עכשיו את המוצרים של וולט, אז אי אפשר לדעת מה כבר קיים שם. "
+                    "בוולט: \"ייצוא אל Google Sheet\" (לאותו גיליון), ואז לוחצים כאן שוב"))
+            tmpl = json.loads(raw)
+            tmpl["header"] = header
+    finally:
+        cur.close(); conn.close()
     known = _wolt_known()
-    on_wolt = sheet_pids | (set(known[0]) if known else set())
+    on_wolt = sheet_pids | set(tmpl.get("skus") or []) | (set(known[0]) if known else set())
     # Guard: the products added last round must be in the sheet now. If not, the sheet is old (not exported
     # again after the import) or the import wasn't approved: preparing now could add them twice.
     if last_raw and not body.force:
@@ -8095,8 +8121,6 @@ def wolt_gsheet_prepare(body: WoltGsheetPrepare, sess: dict = Depends(require_ad
             "אם אישרת את הייבוא: מייצאים מחדש מוולט ולוחצים שוב. אם לא: מסמנים \"להכין שוב\""))
     conn = get_conn(); cur = conn.cursor()
     try:
-        existing = [r for r in rows if r[col["id"]] not in (None, "")]
-        tmpl = _wolt_sheet_tmpl(cur, header, existing, categories, [])
         wolt_cat, _ = _wolt_cat_resolver(cur, tmpl)
         # (2) products Wolt has without a category (added by an earlier round): give them their category
         cur.execute("SELECT id, category_id FROM Products;")
@@ -8119,6 +8143,12 @@ def wolt_gsheet_prepare(body: WoltGsheetPrepare, sess: dict = Depends(require_ad
         if not fixes and not new_rows:
             return {"added": 0, "categorized": 0, "nothing": True, "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
                     "no_category_left": still_no_cat[:30]}
+        # Safety net: a round adds tens of products, never a large part of the shop. Many more means the site
+        # doesn't see what's on Wolt; writing them would let the import duplicate the whole shop.
+        if len(new_rows) > max(150, len(on_wolt) // 4):
+            raise HTTPException(status_code=409, detail=(
+                f"האתר מצא {len(new_rows)} מוצרים \"חדשים\", וזה יותר מדי: כנראה הוא לא רואה מה כבר יש בוולט. "
+                "לא כתבתי כלום לגיליון. בוולט: \"ייצוא אל Google Sheet\" (לאותו גיליון), ואז לוחצים כאן שוב"))
         try:
             google_sheets.replace(sid, "offers", [header] + fixes + [line for _, line in new_rows])
         except google_sheets.SheetError as e:
