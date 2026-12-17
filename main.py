@@ -7627,6 +7627,18 @@ def _size_from_name(name):
     ml = first(r'(?:ליטר|ל\'|lt|l(?![a-z]))(?![א-ת])', 1000) or first(r'(?:מ"ל|מל(?![א-ת])|ml)', 1)
     return grams, ml
 
+# Words that tell two otherwise-equal product names apart (colors, sizes, shapes, flavors)
+_VARIANT_WORDS = {w for w in """לבן לבנה לבנים שחור שחורה שחורים אדום אדומה אדומים כחול כחולה ירוק ירוקה צהוב צהובה ורוד ורודה
+סגול סגולה כתום כתומה חום חומה אפור אפורה תכלת בורדו טורקיז זהב זהוב זהובה כסף כסוף כסופה רוז גולד נחושת ברונזה שקוף שקופה
+צבעוני צבעונית צבעוניים פסטל מטאלי מטאלית קרם בז לילך פוקסיה מנטה פנינה פנינים ניאון
+קטן קטנה בינוני בינונית גדול גדולה ענק מיני
+עגול עגולה מרובע מרובעת מלבני מלבנית לב כוכב פרח
+חלב מריר וניל תות שוקולד לימון קרמל""".split()}
+
+def _distinct_variant(a, b):
+    """True when the words only one name has include a color / size / shape / flavor word."""
+    return bool((set(a) | set(b)) & _VARIANT_WORDS)
+
 def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None, include_exported=False, only_listed=False):
     """Site products that aren't on Wolt yet (by SKU, name, barcode or a very similar name), for the export file
     and the Wolt helper page. Returns (rows, maybe, counts). only_listed: skip products hidden on the site
@@ -7678,7 +7690,12 @@ def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None,
                 overlap = len(toks & wt) / max(len(toks), len(wt), 1)
                 if overlap < 0.5:
                     continue
+                only_site, only_wolt = toks - wt, wt - toks
+                if _distinct_variant(only_site, only_wolt):
+                    continue                       # another color / size / shape of the same line
                 score = 0.5 * overlap + 0.5 * difflib.SequenceMatcher(None, key, wkey).ratio()
+                if only_site and only_wolt and score < 0.9:
+                    continue                       # each name has a word the other lacks: likely another product
                 if score > best[0]:
                     best = (score, w)
         return best if best[0] >= 0.78 else (0.0, None)
