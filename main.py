@@ -8053,6 +8053,111 @@ def wolt_gsheet_set_url(body: WoltGsheetUrl, sess: dict = Depends(require_admin)
     conn.commit(); cur.close(); conn.close()
     return {"ok": True, "title": title}
 
+class WoltCompareBody(BaseModel):
+    url: Optional[str] = None
+
+@app.post("/api/admin/wolt/gsheet/compare")
+def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admin)):
+    """Compares a Wolt sheet (the connected one, or any sheet shared with the site) with the site's products.
+    Only the site categories the sheet covers are compared, so a sheet of one Wolt category works too.
+    Read-only: nothing is written anywhere."""
+    import google_sheets
+    if not google_sheets.configured():
+        raise HTTPException(status_code=400, detail="החיבור לגוגל עוד לא הוגדר ב-Railway (GOOGLE_SERVICE_ACCOUNT_JSON)")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        url = (body.url or "").strip() or _setting_get(cur, WOLT_GSHEET_URL_KEY)
+    finally:
+        cur.close(); conn.close()
+    sid = google_sheets.sheet_id_from_url(url)
+    if not sid:
+        raise HTTPException(status_code=400, detail="צריך קישור לגיליון")
+    # The tab with the products: "offers", else the first tab whose header has a name and an SKU column
+    sku_heads = ("merchant_sku", "sku", "מק\"ט", "מק״ט", "מקט")
+    name_heads = ("name", "שם", "שם מוצר", "שם הפריט")
+    try:
+        title, tabs = google_sheets.info(sid)
+        found = None
+        for tab in sorted(tabs, key=lambda t: t != "offers"):
+            rows = google_sheets.read(sid, tab)
+            for hi, hrow in enumerate(rows[:5]):
+                h = [str(x or "").strip().lower() for x in hrow]
+                si = next((i for i, x in enumerate(h) if x in sku_heads), None)
+                ni = next((i for i, x in enumerate(h) if x in name_heads), None)
+                if si is not None and ni is not None:
+                    found = (tab, rows[hi + 1:], si, ni, h); break
+            if found:
+                break
+    except google_sheets.SheetError as e:
+        if e.status in (403, 404):
+            raise HTTPException(status_code=400, detail=f"אין לאתר גישה לגיליון. משתפים אותו עם {google_sheets.client_email()} (צפייה מספיקה)")
+        raise HTTPException(status_code=502, detail=f"גוגל החזירו שגיאה: {e}")
+    if not found:
+        raise HTTPException(status_code=400, detail="לא מצאתי בגיליון לשונית עם עמודת שם ועמודת מק\"ט (merchant_sku)")
+    tab, rows, si, ni, h = found
+    idi = h.index("id") if "id" in h else None
+    pri = h.index("price") if "price" in h else None
+    ci = h.index("category_id") if "category_id" in h else None
+    eni = h.index("enabled") if "enabled" in h else None
+    def cell(r, i):
+        return r[i] if i is not None and i < len(r) else None
+    wolt = []
+    for r in rows:
+        name = str(cell(r, ni) or "").strip()
+        if not name:
+            continue
+        if idi is not None and cell(r, idi) in (None, ""):
+            continue                    # a row the site wrote and Wolt hasn't created yet
+        wolt.append({"name": name, "sku": str(cell(r, si) or "").strip(), "pid": _pid_from_sku(cell(r, si)),
+                     "cat": str(cell(r, ci) or "").strip(),
+                     "price": cell(r, pri), "enabled": str(cell(r, eni)).lower() not in ("false", "0", "no")})
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT id, name, price, stock_quantity, category_id, COALESCE(hidden, FALSE), pending_by IS NOT NULL
+                       FROM Products;""")
+        site = {r[0]: r for r in cur.fetchall()}
+        chain = {}
+        def path(cat_id):
+            if cat_id not in chain:
+                chain[cat_id] = " > ".join(n for _, n in _category_chain(cur, cat_id)) if cat_id else ""
+            return chain[cat_id]
+        # Wolt -> site
+        wolt_only, inactive_on_site, linked = [], [], set()
+        site_names = {_name_key(r[1]): pid for pid, r in site.items()}
+        for w in wolt:
+            p = site.get(w["pid"])
+            if p is None:
+                same = site_names.get(_name_key(w["name"]))
+                wolt_only.append({"name": w["name"], "sku": w["sku"] or "—", "price": w["price"],
+                                  "why": ("אין לו מק\"ט" if not w["sku"] else "המק\"ט לא קיים באתר (המוצר נמחק?)")
+                                         + (f". באתר יש מוצר באותו שם: BP-{same:06d}" if same else "")})
+            else:
+                linked.add(p[0])
+                if (p[5] or p[6]) and w["enabled"]:
+                    inactive_on_site.append({"name": p[1], "sku": wolt_sku(p[0]), "why": "ממתין לאישור באתר" if p[6] else "לא פעיל באתר, פעיל בוולט"})
+        # site -> Wolt, only in the site categories this sheet covers
+        cats = {site[pid][4] for pid in linked if site[pid][4]}
+        # and the site categories whose products sit in this sheet's Wolt categories (from the last full export)
+        sheet_cats = {w["cat"] for w in wolt if w["cat"]}
+        raw = _setting_get(cur, WOLT_GSHEET_SNAP_KEY) or _setting_get(cur, WOLT_SHEET_KEY)
+        if raw and sheet_cats:
+            for site_cat, wc in (json.loads(raw).get("votes") or {}).items():
+                if wc in sheet_cats and str(site_cat).isdigit():
+                    cats.add(int(site_cat))
+        wolt_names = {_name_key(w["name"]) for w in wolt}
+        site_only = []
+        for pid, r in sorted(site.items()):
+            if pid in linked or r[4] not in cats or r[5] or r[6]:
+                continue
+            site_only.append({"name": r[1], "sku": wolt_sku(pid), "price": float(r[2]), "category": path(r[4]),
+                              "why": "יש בוולט פריט באותו שם עם מק\"ט אחר (כפילות באתר?)" if _name_key(r[1]) in wolt_names else "חסר בוולט"})
+        cat_names = sorted({path(c) for c in cats})
+    finally:
+        cur.close(); conn.close()
+    _audit(sess, "wolt_compare", "wolt", None, {"sheet": title, "wolt": len(wolt), "wolt_only": len(wolt_only), "site_only": len(site_only)})
+    return {"sheet": title, "tab": tab, "wolt_count": len(wolt), "linked": len(linked), "categories": cat_names,
+            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site}
+
 class WoltGsheetPrepare(BaseModel):
     force: bool = False
 
