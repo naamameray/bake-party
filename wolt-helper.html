@@ -70,6 +70,13 @@ ol.steps{margin:6px 0;padding-inline-start:20px;line-height:1.6}
   </div>
 
   <div id="main" hidden>
+    <div class="card" id="photos-box" hidden>
+      <h2>📷 תמונות להעלות בוולט</h2>
+      <p class="muted" style="margin:0 0 8px">המוצרים האלה נכנסו לוולט דרך הגיליון, ושם וולט לא מקבל תמונות מהאתר. מעלים אותן פעם אחת ביד:
+        לוחצים <b>⬇️</b> (התמונה יורדת במחשב), בוולט מחפשים את המוצר לפי השם, פותחים אותו, מעלים את התמונה ושומרים, ואז כאן <b>✅ העליתי</b>.
+        (עושים את זה רק אחרי שהייבוא בוולט אושר.)</p>
+      <div id="photos"></div>
+    </div>
     <div class="card">
       <h2>איך זה עובד</h2>
       <ol class="steps">
@@ -197,6 +204,32 @@ async function mark(it, isDone, btn) {
   catch (e) { alert(e.message); btn.disabled = false; }
 }
 
+async function loadPhotos() {
+  try {
+    const d = await api('/api/admin/wolt/photos');
+    $('photos-box').hidden = !d.items.length;
+    const box = $('photos'); box.innerHTML = '';
+    d.items.forEach(it => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line, #eee);flex-wrap:wrap';
+      row.innerHTML = `<img alt="" loading="lazy" src="${esc(API + (it.image_wide || it.image))}" style="width:96px;height:54px;object-fit:contain;border-radius:6px;background:#fff">
+        <span style="flex:1;min-width:140px"><b>${esc(it.name)}</b><br><span class="muted">${esc(it.sku)}</span></span>
+        <button class="btn ghost small" type="button" data-a="name" title="העתקת השם לחיפוש בוולט">📋 שם</button>
+        <button class="btn ghost small" type="button" data-a="img">⬇️ תמונה</button>
+        <button class="btn ok small" type="button" data-a="done">✅ העליתי</button>`;
+      row.querySelector('[data-a=name]').onclick = e => copyText(it.name, e.currentTarget);
+      row.querySelector('[data-a=img]').onclick = e => downloadImage(it, e.currentTarget);
+      row.querySelector('[data-a=done]').onclick = async e => {
+        e.currentTarget.disabled = true;
+        try { await api(`/api/admin/wolt/photos/${it.id}/done`, { method: 'POST' }); row.remove(); toast('✓ סומן');
+          if (!box.children.length) $('photos-box').hidden = true; }
+        catch (err) { alert(err.message); e.currentTarget.disabled = false; }
+      };
+      box.appendChild(row);
+    });
+  } catch (e) {}
+}
+
 async function load() {
   $('msg').style.color = 'var(--muted)'; $('msg').textContent = 'טוען...';
   try {
@@ -244,6 +277,7 @@ $('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(ren
     const v = (st.venues || []).find(x => x.status === 'active') || (st.venues || [])[0];
     if (v && v.connected_at) $('since').value = v.connected_at.slice(0, 10);
   } catch (e) {}
+  loadPhotos();
   load();
 })();
 </script>

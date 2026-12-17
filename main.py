@@ -7956,7 +7956,7 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
     if ids:
         cur.execute("SELECT id, category_id FROM Products WHERE id = ANY(%s);", (ids,))
         info = dict(cur.fetchall())
-    out_rows, no_cat, no_img = [], 0, 0
+    out_rows, no_cat, no_img, with_img = [], 0, 0, []
     for r in rows:
         pid = _pid_from_sku(r["sku"])
         grams, ml = _size_from_name(r["name"])
@@ -7964,10 +7964,11 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
             grams = r["weight"]
         if r.get("ml"):
             ml = r["ml"]
-        image, wide = _wolt_image_urls(r.get("image"))
-        img = wide or image or ""
-        img_url = (SITE_URL + img) if img.startswith("/") else (img or None)
-        if not img_url:
+        # Wolt's import refuses photos that aren't on Wolt's own servers ("images must be in Wolt CDN"), so the
+        # row goes in without one; the helper page lists these photos to upload in Wolt by hand
+        if r.get("image"):
+            with_img.append(pid)
+        else:
             no_img += 1
         wc = wolt_cat(info.get(pid))
         if not wc:
@@ -7976,7 +7977,7 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
         out = {"gtin": barcode if 8 <= len(barcode) <= 14 else None, "merchant_sku": r["sku"],
                "name": str(r["name"])[:300], "description": " ".join(str(r.get("notes") or "").split()) or None,
                "price": invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
-               "images": img_url, "weight_in_grams": float(grams) if grams else None,
+               "images": None, "weight_in_grams": float(grams) if grams else None,
                "volume_in_ml": float(ml) if ml else None,
                "number_of_units": float(r["units"]) if r.get("units") else None,
                "alcohol_percentage": "0", "enabled": True, "product_family_id": families.get(wc) if wc else None,
@@ -7989,7 +7990,16 @@ def _wolt_sheet_new_rows(cur, tmpl, wolt_skus, wolt_names, wolt_items, since_dat
             if k in col:
                 line[col[k]] = v
         out_rows.append((pid, line))
-    return out_rows, maybe, {"no_category": no_cat, "no_image": no_img, **counts}
+    return out_rows, maybe, {"no_category": no_cat, "no_image": no_img, "with_image": with_img, **counts}
+
+WOLT_PHOTO_TODO_KEY = "wolt_photo_todo"
+
+def _wolt_photo_todo_add(cur, pids):
+    """Remember products that went to Wolt without their photo, for the helper page's "photos to upload" list."""
+    if not pids:
+        return
+    todo = json.loads(_setting_get(cur, WOLT_PHOTO_TODO_KEY) or "[]")
+    _setting_set(cur, WOLT_PHOTO_TODO_KEY, json.dumps(todo + [p for p in pids if p not in todo]))
 
 # --- Wolt's own Google Sheet, written by the site (service account shared on the sheet) ---
 WOLT_GSHEET_URL_KEY, WOLT_GSHEET_LAST_KEY = "wolt_gsheet_url", "wolt_gsheet_last"
@@ -8116,12 +8126,14 @@ def wolt_gsheet_prepare(body: WoltGsheetPrepare, sess: dict = Depends(require_ad
         pids = [pid for pid, _ in new_rows]
         if pids:
             cur.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", (pids,))
+            _wolt_photo_todo_add(cur, counts["with_image"])
         _setting_set(cur, WOLT_GSHEET_LAST_KEY, json.dumps({"pids": pids, "at": datetime.now(timezone.utc).isoformat(),
                                                              "added": len(pids), "categorized": len(fixes)}))
         conn.commit()
     finally:
         cur.close(); conn.close()
     summary = {"added": len(new_rows), "categorized": len(fixes), "no_image": counts["no_image"],
+               "photos_to_upload": len(counts["with_image"]),
                "maybe_on_wolt": len(maybe), "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
                "no_category_left": still_no_cat[:30], "no_category_new": counts["no_category"]}
     _audit(sess, "wolt_gsheet_prepare", "wolt", None, {k: v for k, v in summary.items() if k not in ("maybe", "no_category_left")})
@@ -8184,6 +8196,7 @@ async def wolt_import_sheet(file: Optional[UploadFile] = File(None), since: Opti
                                 + (f". {len(maybe)} דומים בשם למוצר בוולט, לבדיקה" if maybe else ""))
         # Mark what went out, so the next file has only what was added since
         cur.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", ([pid for pid, _ in new_rows],))
+        _wolt_photo_todo_add(cur, counts["with_image"])
         conn.commit()
     finally:
         cur.close(); conn.close()
@@ -8203,6 +8216,7 @@ async def wolt_import_sheet(file: Optional[UploadFile] = File(None), since: Opti
             c.fill = fill
     buf = io.BytesIO(); wb.save(buf)
     summary = {"added": len(new_rows), "no_category": counts["no_category"], "no_image": counts["no_image"],
+               "photos_to_upload": len(counts["with_image"]),
                "maybe_on_wolt": len(maybe), "maybe": [{"name": m["name"], "wolt_name": m["wolt_name"]} for m in maybe[:30]],
                "sent_before": counts["sent_before"], "template_at": tmpl.get("saved_at")}
     _audit(sess, "wolt_import_sheet", "wolt", None, {k: v for k, v in summary.items() if k != "maybe"})
@@ -8270,6 +8284,34 @@ def wolt_helper_done(pid: int, body: WoltHelperDone, sess: dict = Depends(requir
     if not r:
         raise HTTPException(status_code=404, detail="המוצר לא נמצא")
     _audit(sess, "wolt_helper_done" if body.done else "wolt_helper_undo", "product", pid, {"name": r[0]})
+    return {"ok": True}
+
+@app.get("/api/admin/wolt/photos")
+def wolt_photos_list(sess: dict = Depends(require_admin)):
+    """Products that went to Wolt through the import sheet without their photo (Wolt refuses outside photos there)."""
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        todo = json.loads(_setting_get(cur, WOLT_PHOTO_TODO_KEY) or "[]")
+        rows = []
+        if todo:
+            cur.execute("SELECT id, name, image_url FROM Products WHERE id = ANY(%s) AND COALESCE(image_url, '') <> '';", (todo,))
+            found = {r[0]: r for r in cur.fetchall()}
+            rows = [found[p] for p in todo if p in found]
+    finally:
+        cur.close(); conn.close()
+    items = []
+    for pid, name, image in rows:
+        img, wide = _wolt_image_urls(image)
+        items.append({"id": pid, "sku": wolt_sku(pid), "name": name, "image": img, "image_wide": wide})
+    return {"items": items}
+
+@app.post("/api/admin/wolt/photos/{pid}/done")
+def wolt_photo_done(pid: int, sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    todo = json.loads(_setting_get(cur, WOLT_PHOTO_TODO_KEY) or "[]")
+    _setting_set(cur, WOLT_PHOTO_TODO_KEY, json.dumps([p for p in todo if p != pid]))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "wolt_photo_done", "product", pid, {})
     return {"ok": True}
 
 @app.post("/api/admin/wolt/copy-images")
