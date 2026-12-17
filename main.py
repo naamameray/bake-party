@@ -8101,6 +8101,83 @@ def wolt_gsheet_set_url(body: WoltGsheetUrl, sess: dict = Depends(require_admin)
     conn.commit(); cur.close(); conn.close()
     return {"ok": True, "title": title}
 
+def _wolt_compare_fields(p, w):
+    """What differs between a site product (row of the compare query) and its Wolt item (sheet row)."""
+    import difflib
+    out = []
+    def num(v):
+        try:
+            return float(str(v).replace(",", "").strip())
+        except (TypeError, ValueError):
+            return None
+    def digits(v):
+        v = str(v or "").strip()
+        if v.endswith(".0"):
+            v = v[:-2]
+        return "".join(ch for ch in v if ch.isdigit()).lstrip("0")
+    name, price, notes, barcode, image, weight, unit, units = p[1], p[2], p[7], p[8], p[9], p[10], p[11], p[12]
+    cols = w.get("_cols")
+    def has(*keys):                     # a sheet made by hand may not have every column: compare only what it has
+        return cols is None or any(k in cols for k in keys)
+    sim = difflib.SequenceMatcher(None, _name_key(name), _name_key(w["name"])).ratio()
+    if sim < 0.999:
+        out.append(f"שם שונה: בוולט \"{w['name']}\"")
+    wp, sp = num(w.get("price")), float(price or 0)
+    if not has("price"):
+        pass
+    elif sp > 0:
+        expected = invoice_ai.wolt_price_from_site(sp)
+        if wp is None or wp <= 0:
+            out.append(f"אין מחיר בוולט (צריך ₪{expected:.2f})")
+        elif abs(wp - expected) > 0.05:
+            out.append(f"מחיר בוולט ₪{wp:.2f}, לפי האתר צריך ₪{expected:.2f} (באתר ₪{sp:.2f})")
+    elif wp:
+        out.append(f"אין מחיר באתר (בוולט ₪{wp:.2f})")
+    sd, wd = " ".join(str(notes or "").split()), " ".join(str(w.get("description") or "").split())
+    if not has("description"):
+        pass
+    elif sd and not wd:
+        out.append("אין תיאור בוולט")
+    elif wd and not sd:
+        out.append("אין תיאור באתר")
+    elif sd and wd and difflib.SequenceMatcher(None, sd, wd).ratio() < 0.8:
+        out.append("תיאור שונה")
+    sb, wb = digits(barcode), digits(w.get("gtin"))
+    if not has("gtin"):
+        pass
+    elif sb and not wb:
+        out.append("אין ברקוד בוולט")
+    elif wb and not sb:
+        out.append(f"אין ברקוד באתר (בוולט {wb})")
+    elif sb and wb and sb != wb:
+        out.append(f"ברקוד שונה (באתר {sb}, בוולט {wb})")
+    has_wimg = bool(str(w.get("images") or "").strip())
+    if not has("images"):
+        pass
+    elif image and not has_wimg:
+        out.append("אין תמונה בוולט")
+    elif has_wimg and not image:
+        out.append("אין תמונה באתר")
+    wsize = num(w.get("volume_in_ml") if unit == "ml" else w.get("weight_in_grams")) or num(w.get("weight_in_grams")) or num(w.get("volume_in_ml"))
+    if not has("weight_in_grams", "volume_in_ml"):
+        pass
+    elif weight and not wsize:
+        out.append("אין משקל/נפח בוולט")
+    elif wsize and not weight:
+        out.append(f"אין משקל/נפח באתר (בוולט {wsize:g})")
+    elif weight and wsize and abs(float(weight) - wsize) > 0.5:
+        out.append(f"משקל/נפח שונה (באתר {weight}, בוולט {wsize:g})")
+    wu = num(w.get("number_of_units"))
+    if not has("number_of_units"):
+        pass
+    elif units and units > 1 and not wu:
+        out.append("אין כמות יחידות בוולט")
+    elif wu and wu > 1 and not units:
+        out.append(f"אין כמות יחידות באתר (בוולט {wu:g})")
+    elif units and wu and int(units) != int(wu):
+        out.append(f"כמות יחידות שונה (באתר {units}, בוולט {wu:g})")
+    return out
+
 class WoltCompareBody(BaseModel):
     url: Optional[str] = None
 
@@ -8120,29 +8197,50 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
     sid = google_sheets.sheet_id_from_url(url)
     if not sid:
         raise HTTPException(status_code=400, detail="צריך קישור לגיליון")
-    # The tab with the products: "offers", else the first tab whose header has a name and an SKU column
-    sku_heads = ("merchant_sku", "sku", "מק\"ט", "מק״ט", "מקט")
-    name_heads = ("name", "שם", "שם מוצר", "שם הפריט")
+    # The tab with the products: "offers", else the first tab with a name column. Column names may be
+    # Wolt's (merchant_sku, gtin...) or Hebrew ones (שם, מק"ט, ברקוד, מחיר...), as in a sheet made by hand.
+    aliases = [("sku", ("merchant_sku", "sku", "מק\"ט", "מק״ט", "מקט", "מק'ט", "קוד פריט", "external_id")),
+               ("gtin", ("gtin", "barcode", "ean", "ברקוד")),
+               ("name", ("name", "שם", "שם מוצר", "שם המוצר", "שם פריט", "שם הפריט", "מוצר", "פריט", "item")),
+               ("price", ("price", "מחיר", "מחיר בוולט", "מחיר לצרכן")),
+               ("description", ("description", "תיאור", "תיאור מוצר")),
+               ("images", ("images", "image", "image_url", "תמונה", "תמונות")),
+               ("weight_in_grams", ("weight_in_grams", "משקל", "משקל בגרם", "גרם")),
+               ("volume_in_ml", ("volume_in_ml", "נפח", "מ\"ל", "מ״ל")),
+               ("number_of_units", ("number_of_units", "יחידות", "כמות יחידות", "כמות באריזה")),
+               ("category_id", ("category_id", "קטגוריה")), ("enabled", ("enabled", "פעיל")), ("id", ("id",))]
+    def canon(x):
+        x = " ".join(str(x or "").strip().lower().replace("_", " ").split())
+        for key, names in aliases:
+            if x in {n.replace("_", " ") for n in names}:
+                return key
+        return None
+    seen_heads = []
     try:
         title, tabs = google_sheets.info(sid)
         found = None
         for tab in sorted(tabs, key=lambda t: t != "offers"):
             rows = google_sheets.read(sid, tab)
-            for hi, hrow in enumerate(rows[:5]):
-                h = [str(x or "").strip().lower() for x in hrow]
-                si = next((i for i, x in enumerate(h) if x in sku_heads), None)
-                ni = next((i for i, x in enumerate(h) if x in name_heads), None)
-                if si is not None and ni is not None:
-                    found = (tab, rows[hi + 1:], si, ni, h); break
+            for hi, hrow in enumerate(rows[:10]):
+                h = []
+                for x in hrow:
+                    k = canon(x)
+                    h.append(k if k and k not in h else None)
+                if "name" in h and ("sku" in h or "gtin" in h or "price" in h):
+                    found = (tab, rows[hi + 1:], h); break
             if found:
                 break
+            if rows:
+                seen_heads.append(f"{tab}: " + ", ".join(str(x) for x in rows[0][:8] if str(x or "").strip()))
     except google_sheets.SheetError as e:
         if e.status in (403, 404):
             raise HTTPException(status_code=400, detail=f"אין לאתר גישה לגיליון. משתפים אותו עם {google_sheets.client_email()} (צפייה מספיקה)")
         raise HTTPException(status_code=502, detail=f"גוגל החזירו שגיאה: {e}")
     if not found:
-        raise HTTPException(status_code=400, detail="לא מצאתי בגיליון לשונית עם עמודת שם ועמודת מק\"ט (merchant_sku)")
-    tab, rows, si, ni, h = found
+        raise HTTPException(status_code=400, detail="לא מצאתי בגיליון עמודת שם מוצר יחד עם מק\"ט, ברקוד או מחיר. "
+                            + ("העמודות שראיתי: " + " | ".join(seen_heads[:4]) if seen_heads else "הגיליון ריק"))
+    tab, rows, h = found
+    si, ni = (h.index("sku") if "sku" in h else None), h.index("name")
     idi = h.index("id") if "id" in h else None
     pri = h.index("price") if "price" in h else None
     ci = h.index("category_id") if "category_id" in h else None
@@ -8158,10 +8256,14 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
             continue                    # a row the site wrote and Wolt hasn't created yet
         wolt.append({"name": name, "sku": str(cell(r, si) or "").strip(), "pid": _pid_from_sku(cell(r, si)),
                      "cat": str(cell(r, ci) or "").strip(),
-                     "price": cell(r, pri), "enabled": str(cell(r, eni)).lower() not in ("false", "0", "no")})
+                     "price": cell(r, pri), "enabled": str(cell(r, eni)).lower() not in ("false", "0", "no"),
+                     **{k: cell(r, h.index(k)) if k in h else None
+                        for k in ("description", "gtin", "images", "weight_in_grams", "volume_in_ml", "number_of_units")},
+                     "_cols": set(h)})
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("""SELECT id, name, price, stock_quantity, category_id, COALESCE(hidden, FALSE), pending_by IS NOT NULL
+        cur.execute("""SELECT id, name, price, stock_quantity, category_id, COALESCE(hidden, FALSE), pending_by IS NOT NULL,
+                              notes, barcode, image_url, weight_grams, size_unit, units_per_package
                        FROM Products;""")
         site = {r[0]: r for r in cur.fetchall()}
         chain = {}
@@ -8170,17 +8272,36 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                 chain[cat_id] = " > ".join(n for _, n in _category_chain(cur, cat_id)) if cat_id else ""
             return chain[cat_id]
         # Wolt -> site
-        wolt_only, inactive_on_site, linked = [], [], set()
+        wolt_only, inactive_on_site, linked, diffs = [], [], set(), []
         site_names = {_name_key(r[1]): pid for pid, r in site.items()}
+        site_gtins = {}
+        for pid_, r in site.items():
+            g = "".join(ch for ch in str(r[8] or "") if ch.isdigit()).lstrip("0")
+            if g:
+                site_gtins.setdefault(g, pid_)
         for w in wolt:
             p = site.get(w["pid"])
+            how = None
+            if p is None and not w["sku"]:
+                g = str(w.get("gtin") or "").strip()
+                g = "".join(ch for ch in (g[:-2] if g.endswith(".0") else g) if ch.isdigit()).lstrip("0")
+                by = site_gtins.get(g) if g else None
+                how = "ברקוד" if by else None
+                if by is None:
+                    by = site_names.get(_name_key(w["name"])); how = "שם" if by else None
+                p = site.get(by) if by else None
             if p is None:
                 same = site_names.get(_name_key(w["name"]))
                 wolt_only.append({"name": w["name"], "sku": w["sku"] or "—", "price": w["price"],
-                                  "why": ("אין לו מק\"ט" if not w["sku"] else "המק\"ט לא קיים באתר (המוצר נמחק?)")
+                                  "why": ("לא נמצא באתר (לא לפי ברקוד ולא לפי שם)" if not w["sku"] else "המק\"ט לא קיים באתר (המוצר נמחק?)")
                                          + (f". באתר יש מוצר באותו שם: BP-{same:06d}" if same else "")})
             else:
                 linked.add(p[0])
+                d = _wolt_compare_fields(p, w)
+                if how:
+                    d.insert(0, f"אין מק\"ט בגיליון (זוהה לפי {how})")
+                if d:
+                    diffs.append({"name": p[1], "sku": wolt_sku(p[0]), "why": " · ".join(d)})
                 if (p[5] or p[6]) and w["enabled"]:
                     inactive_on_site.append({"name": p[1], "sku": wolt_sku(p[0]), "why": "ממתין לאישור באתר" if p[6] else "לא פעיל באתר, פעיל בוולט"})
         # site -> Wolt, only in the site categories this sheet covers
@@ -8204,7 +8325,7 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
         cur.close(); conn.close()
     _audit(sess, "wolt_compare", "wolt", None, {"sheet": title, "wolt": len(wolt), "wolt_only": len(wolt_only), "site_only": len(site_only)})
     return {"sheet": title, "tab": tab, "wolt_count": len(wolt), "linked": len(linked), "categories": cat_names,
-            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site}
+            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site, "diffs": diffs}
 
 class WoltGsheetPrepare(BaseModel):
     force: bool = False

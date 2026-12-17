@@ -2864,7 +2864,7 @@
                     // Compare a Wolt sheet (the connected one, or another one, e.g. one category) with the site's products
                     const cmp = document.createElement('details'); cmp.style.marginTop = '6px';
                     cmp.innerHTML = `<summary style="cursor:pointer; font-weight:bold;">🔍 השוואה: מה יש בוולט ואין באתר, ומה יש באתר ואין בוולט</summary>
-                        <p style="margin:6px 0; font-size:.9em;">בלי קישור: משווה לגיליון המחובר. אפשר להדביק קישור לגיליון אחר (גם של קטגוריה אחת) ששיתפת עם הכתובת של האתר. משווים רק את הקטגוריות שבגיליון, ושום דבר לא משתנה.</p>
+                        <p style="margin:6px 0; font-size:.9em;">בלי קישור: משווה לגיליון המחובר. אפשר להדביק קישור לגיליון אחר (גם של קטגוריה אחת) ששיתפת עם הכתובת של האתר. משווים רק את הקטגוריות שבגיליון (בלי קישור, אחרי "ייצוא אל Google Sheet": את כל החנות), ושום דבר לא משתנה.</p>
                         <div style="display:flex; gap:6px; flex-wrap:wrap;"><input type="url" class="w-cmp-url" placeholder="קישור לגיליון (לא חובה)" dir="ltr" style="flex:1; min-width:200px; margin:0;">
                         <button class="btn w-cmp-go" type="button" style="padding:6px 14px;">🔍 השוואה</button></div>
                         <div class="w-cmp-out" style="margin-top:8px;"></div>`;
@@ -2884,7 +2884,18 @@
                             out.innerHTML = `<div>גיליון "${escHtml(j.sheet || '')}": ${j.wolt_count} פריטים בוולט, ${j.linked} מקושרים למוצרים באתר. קטגוריות באתר שנבדקו: ${escHtml(j.categories.join(' · ') || '—')}</div>`
                                 + list('🛵 בוולט ואין באתר', j.wolt_only, ['name', 'sku', 'why'])
                                 + list('🏪 באתר ואין בוולט', j.site_only, ['name', 'sku', 'category', 'why'])
-                                + list('⏸️ פעיל בוולט אבל לא פעיל באתר', j.inactive_on_site, ['name', 'sku', 'why']);
+                                + list('⏸️ פעיל בוולט אבל לא פעיל באתר', j.inactive_on_site, ['name', 'sku', 'why'])
+                                + list('✏️ קיים בשניהם אבל יש הבדלים (שם, מחיר, תיאור, ברקוד, תמונה, משקל, כמות)', j.diffs || [], ['name', 'sku', 'why'])
+                                + '<button class="btn ghost w-cmp-csv" type="button" style="margin-top:8px;">⬇️ הורדת כל ההשוואה לאקסל</button>';
+                            out.querySelector('.w-cmp-csv').onclick = () => {
+                                const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+                                const lines = [['רשימה', 'שם', 'מק"ט', 'קטגוריה', 'מה'].map(q).join(',')];
+                                [['בוולט ואין באתר', j.wolt_only], ['באתר ואין בוולט', j.site_only], ['פעיל בוולט, לא פעיל באתר', j.inactive_on_site], ['הבדלים', j.diffs || []]]
+                                    .forEach(([t, rows]) => rows.forEach(x => lines.push([t, x.name, x.sku, x.category || '', x.why].map(q).join(','))));
+                                const a = document.createElement('a');
+                                a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+                                a.download = 'site-wolt-compare.csv'; document.body.appendChild(a); a.click(); a.remove();
+                            };
                         } catch (e) { out.style.color = '#c62828'; out.textContent = e.message; }
                         b.disabled = false;
                     };
