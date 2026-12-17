@@ -8272,7 +8272,7 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                 chain[cat_id] = " > ".join(n for _, n in _category_chain(cur, cat_id)) if cat_id else ""
             return chain[cat_id]
         # Wolt -> site
-        wolt_only, inactive_on_site, linked, diffs = [], [], set(), []
+        wolt_only, inactive_on_site, linked, diffs, link_rows = [], [], set(), [], []
         site_names = {_name_key(r[1]): pid for pid, r in site.items()}
         site_gtins = {}
         for pid_, r in site.items():
@@ -8296,7 +8296,7 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                                   "why": ("לא נמצא באתר (לא לפי ברקוד ולא לפי שם)" if not w["sku"] else "המק\"ט לא קיים באתר (המוצר נמחק?)")
                                          + (f". באתר יש מוצר באותו שם: BP-{same:06d}" if same else "")})
             else:
-                linked.add(p[0])
+                linked.add(p[0]); link_rows.append((p[0], w))
                 d = _wolt_compare_fields(p, w)
                 if how:
                     d.insert(0, f"אין מק\"ט בגיליון (זוהה לפי {how})")
@@ -8304,15 +8304,30 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                     diffs.append({"name": p[1], "sku": wolt_sku(p[0]), "why": " · ".join(d)})
                 if (p[5] or p[6]) and w["enabled"]:
                     inactive_on_site.append({"name": p[1], "sku": wolt_sku(p[0]), "why": "ממתין לאישור באתר" if p[6] else "לא פעיל באתר, פעיל בוולט"})
+        # The same site product more than once on Wolt (several Wolt items with one SKU)
+        from collections import Counter
+        times = Counter(pid for pid, _ in link_rows)
+        dups = [{"name": site[pid][1], "sku": wolt_sku(pid),
+                 "why": f"מופיע {n} פעמים בוולט: " + " · ".join(w["name"] for q, w in link_rows if q == pid)}
+                for pid, n in times.items() if n > 1]
         # site -> Wolt, only in the site categories this sheet covers
-        cats = {site[pid][4] for pid in linked if site[pid][4]}
-        # and the site categories whose products sit in this sheet's Wolt categories (from the last full export)
         sheet_cats = {w["cat"] for w in wolt if w["cat"]}
+        cat_count = Counter(site[pid][4] for pid in linked if site[pid][4])
+        if len(sheet_cats) <= 3:
+            # a sheet of one (or a few) Wolt categories: its main site categories are the ones most of its products
+            # sit in; a product or two from another site category is reported, not taken as a whole category to check
+            cats = {c for c, n in cat_count.items() if n >= max(2, 0.1 * len(linked))} or set(cat_count)
+        else:
+            cats = set(cat_count)
+        # and the site categories whose products sit in this sheet's Wolt categories (from the last full export)
         raw = _setting_get(cur, WOLT_GSHEET_SNAP_KEY) or _setting_get(cur, WOLT_SHEET_KEY)
-        if raw and sheet_cats:
+        if raw and sheet_cats and len(sheet_cats) <= 3:
             for site_cat, wc in (json.loads(raw).get("votes") or {}).items():
                 if wc in sheet_cats and str(site_cat).isdigit():
                     cats.add(int(site_cat))
+        other_cat = [{"name": site[pid][1], "sku": wolt_sku(pid), "category": path(site[pid][4]),
+                      "why": "בוולט בקטגוריה הזו, באתר בקטגוריה אחרת" if site[pid][4] else "באתר בלי קטגוריה"}
+                     for pid in sorted(linked) if site[pid][4] not in cats]
         wolt_names = {_name_key(w["name"]) for w in wolt}
         site_only = []
         for pid, r in sorted(site.items()):
@@ -8321,11 +8336,17 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
             site_only.append({"name": r[1], "sku": wolt_sku(pid), "price": float(r[2]), "category": path(r[4]),
                               "why": "יש בוולט פריט באותו שם עם מק\"ט אחר (כפילות באתר?)" if _name_key(r[1]) in wolt_names else "חסר בוולט"})
         cat_names = sorted({path(c) for c in cats})
+        in_cats = [r for r in site.values() if r[4] in cats]
+        counts = {"wolt_rows": len(wolt), "linked_same_cat": len(linked) - len(other_cat), "other_cat": len(other_cat),
+                  "dup_rows": sum(n - 1 for n in times.values() if n > 1), "wolt_only": len(wolt_only),
+                  "site_active": sum(1 for r in in_cats if not (r[5] or r[6])), "site_inactive": sum(1 for r in in_cats if r[5] or r[6]),
+                  "site_only": len(site_only)}
     finally:
         cur.close(); conn.close()
     _audit(sess, "wolt_compare", "wolt", None, {"sheet": title, "wolt": len(wolt), "wolt_only": len(wolt_only), "site_only": len(site_only)})
     return {"sheet": title, "tab": tab, "wolt_count": len(wolt), "linked": len(linked), "categories": cat_names,
-            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site, "diffs": diffs}
+            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site, "diffs": diffs,
+            "dups": dups, "other_cat": other_cat, "counts": counts}
 
 class WoltGsheetPrepare(BaseModel):
     force: bool = False

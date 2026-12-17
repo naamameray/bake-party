@@ -2882,7 +2882,13 @@
                                 : '<div style="color:var(--ok);">✓ אין</div>');
                             out.style.color = '';
                             out.innerHTML = `<div>גיליון "${escHtml(j.sheet || '')}": ${j.wolt_count} פריטים בוולט, ${j.linked} מקושרים למוצרים באתר. קטגוריות באתר שנבדקו: ${escHtml(j.categories.join(' · ') || '—')}</div>`
+                                + (j.counts ? `<div style="margin-top:6px; padding:8px; background:#fff; border-radius:8px; line-height:1.7;">
+                                    <b>בוולט ${j.counts.wolt_rows} שורות</b> = ${j.counts.linked_same_cat} מוצרים מאותה קטגוריה באתר
+                                    + ${j.counts.other_cat} מוצרים שבאתר בקטגוריה אחרת + ${j.counts.dup_rows} כפולים (אותו מוצר פעמיים בוולט) + ${j.counts.wolt_only} שלא קיימים באתר<br>
+                                    <b>באתר בקטגוריות האלה:</b> ${j.counts.site_active} פעילים${j.counts.site_inactive ? ` + ${j.counts.site_inactive} לא פעילים / ממתינים` : ''}, מהם ${j.counts.site_only} חסרים בוולט</div>` : '')
                                 + list('🛵 בוולט ואין באתר', j.wolt_only, ['name', 'sku', 'why'])
+                                + list('🔁 אותו מוצר כמה פעמים בוולט', j.dups || [], ['name', 'sku', 'why'])
+                                + list('📁 בקטגוריה הזו בוולט, אבל באתר בקטגוריה אחרת', j.other_cat || [], ['name', 'sku', 'category', 'why'])
                                 + list('🏪 באתר ואין בוולט', j.site_only, ['name', 'sku', 'category', 'why'])
                                 + list('⏸️ פעיל בוולט אבל לא פעיל באתר', j.inactive_on_site, ['name', 'sku', 'why'])
                                 + list('✏️ קיים בשניהם אבל יש הבדלים (שם, מחיר, תיאור, ברקוד, תמונה, משקל, כמות)', j.diffs || [], ['name', 'sku', 'why'])
@@ -2890,7 +2896,7 @@
                             out.querySelector('.w-cmp-csv').onclick = () => {
                                 const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
                                 const lines = [['רשימה', 'שם', 'מק"ט', 'קטגוריה', 'מה'].map(q).join(',')];
-                                [['בוולט ואין באתר', j.wolt_only], ['באתר ואין בוולט', j.site_only], ['פעיל בוולט, לא פעיל באתר', j.inactive_on_site], ['הבדלים', j.diffs || []]]
+                                [['בוולט ואין באתר', j.wolt_only], ['כפול בוולט', j.dups || []], ['בקטגוריה אחרת באתר', j.other_cat || []], ['באתר ואין בוולט', j.site_only], ['פעיל בוולט, לא פעיל באתר', j.inactive_on_site], ['הבדלים', j.diffs || []]]
                                     .forEach(([t, rows]) => rows.forEach(x => lines.push([t, x.name, x.sku, x.category || '', x.why].map(q).join(','))));
                                 const a = document.createElement('a');
                                 a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
