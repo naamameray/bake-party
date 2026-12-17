@@ -2884,6 +2884,7 @@
                             if (j.nothing) show('✓ אין מה להוסיף: כל המוצרים כבר בוולט ובקטגוריה' + (j.maybe.length ? `. לבדיקה (שם דומה למוצר בוולט): ${j.maybe.map(m => m.name).join(' · ')}` : ''), true);
                             else show(`✓ הגיליון מוכן: ${j.added} מוצרים חדשים` + (j.categorized ? `, ${j.categorized} מוצרים שיקבלו קטגוריה` : '')
                                 + '. עכשיו בוולט: "בחירה ב-Google Sheet", בודקים בתצוגה המקדימה ומאשרים.'
+                                + (j.photos_to_upload ? ` אחרי האישור בוולט: ${j.photos_to_upload} תמונות להעלות שם ביד (וולט לא מקבל תמונות מהאתר דרך הגיליון). הרשימה עם כפתורי הורדה ב"עוזר ההוספה לוולט".` : '')
                                 + (j.maybe_on_wolt ? ` (${j.maybe_on_wolt} לא נוספו כי יש בוולט מוצר בשם דומה מאוד: ${j.maybe.map(m => `${m.name} ← ${m.wolt_name}`).join(' · ')})` : '')
                                 + (j.no_category_left.length ? ` (לא מצאתי קטגוריה בוולט ל: ${j.no_category_left.join(' · ')})` : ''), true);
                             box.querySelector('.w-gs-force').checked = false;
@@ -2921,6 +2922,7 @@
                         msg.textContent = `✓ הקובץ ירד עם ${sum.added} מוצרים חדשים`
                             + (sum.no_category ? `. ל-${sum.no_category} לא מצאתי קטגוריה בוולט, הם ייכנסו בלי קטגוריה ואפשר לשייך אחר כך` : '')
                             + (sum.no_image ? `. ${sum.no_image} בלי תמונה` : '')
+                            + (sum.photos_to_upload ? `. את התמונות מעלים בוולט ביד אחרי הייבוא (הרשימה ב"עוזר ההוספה לוולט")` : '')
                             + (sum.maybe_on_wolt ? `. ${sum.maybe_on_wolt} לא נכנסו כי יש בוולט מוצר בשם דומה מאוד: ` + sum.maybe.map(m => `${m.name} (בוולט: ${m.wolt_name})`).join(' · ') : '') + '.';
                     } catch (e) { msg.style.color = e.message.startsWith('✓') ? 'var(--ok)' : '#c62828'; msg.textContent = e.message; }
                 };
