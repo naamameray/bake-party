@@ -211,6 +211,7 @@ body.selecting main{padding-bottom:170px}
       <button class="chip" data-st="in" type="button">במלאי<span class="n" id="n-in"></span></button>
       <button class="chip" data-st="out" type="button">אזל<span class="n" id="n-out"></span></button>
       <button class="chip" data-st="inactive" type="button">לא פעילים<span class="n" id="n-inactive"></span></button>
+      <button class="chip" data-st="nobarcode" type="button">בלי ברקוד<span class="n" id="n-nobarcode"></span></button>
       <button class="chip" data-st="pending" type="button" id="chip-pending" hidden>🆕 מחכים לאישור<span class="n" id="n-pending"></span></button>
       <button class="chip sel-chip" id="sel-btn" type="button">☑️ בחירה מרובה</button>
     </div>
@@ -226,6 +227,7 @@ body.selecting main{padding-bottom:170px}
     <button type="button" data-bulk="in_stock">📦 במלאי</button>
     <button type="button" data-bulk="out_of_stock">⛔ אזל</button>
     <button type="button" data-bulk="move" id="bulk-move" hidden>📁 העברה</button>
+    <button type="button" data-bulk="price" id="bulk-price" hidden>₪ מחיר</button>
     <button type="button" data-bulk="delete" class="del" id="bulk-del" hidden>🗑️ מחיקה</button>
   </div>
 </div>
@@ -277,10 +279,10 @@ function render() {
   const inCat = products.filter(p => (catSel === 'all' || String(p.main_id) === String(catSel)) && (!f || f(p)));
   const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
                 out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length,
-                pending: inCat.filter(p => p.pending_by).length };
+                pending: inCat.filter(p => p.pending_by).length, nobarcode: inCat.filter(p => !p.barcode).length };
   $('chip-pending').hidden = !products.some(p => p.pending_by);
   Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
-  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by));
+  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by) || (stSel === 'nobarcode' && !p.barcode));
   visible = list; updateSelBar();
   const wrap = $('list'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
@@ -493,6 +495,7 @@ async function bulk(action) {
 $('selbar').querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => {
   const action = b.dataset.bulk;
   if (action === 'move') return moveSheet();
+  if (action === 'price') return priceSheet();
   if (action !== 'delete') return bulk(action);
   const n = selected.size;
   sheet(`<h3>למחוק ${n} מוצרים לגמרי?</h3><p>אי אפשר לבטל. הם יימחקו מהאתר ויושבתו בוולט. אם רק רוצים להסתיר אותם, עדיף "לא פעיל".</p>
@@ -500,6 +503,56 @@ $('selbar').querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => {
   $('sheet').querySelector('[data-no]').onclick = closeSheet;
   $('sheet').querySelector('[data-yes]').onclick = () => { closeSheet(); bulk('delete'); };
 });
+// admin: a new price for the selected products (one price, or up/down by % or ₪), with a preview first
+function priceSheet() {
+  const ids = [...selected]; if (!ids.length) return;
+  sheet(`<h3>₪ שינוי מחיר ל־${ids.length} מוצרים</h3>
+    <div class="pr-modes" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+      <label><input type="radio" name="pr-mode" value="set" checked> מחיר חדש לכולם</label>
+      <label><input type="radio" name="pr-mode" value="percent"> העלאה/הורדה ב־%</label>
+      <label><input type="radio" name="pr-mode" value="amount"> העלאה/הורדה ב־₪</label></div>
+    <input type="number" step="0.01" inputmode="decimal" class="pr-val" placeholder="מחיר בש״ח" style="width:100%;font-size:1.1em;padding:8px;margin:4px 0">
+    <p class="inv-help pr-hint">המחיר החדש לכל המוצרים שנבחרו.</p>
+    <label style="display:flex;gap:6px;align-items:center;margin:4px 0"><input type="checkbox" class="pr-round" checked> עיגול למעלה למחיר שנגמר ב־<span dir="ltr">.00 / .50 / .90</span></label>
+    <div class="pr-prev" style="max-height:38vh;overflow:auto;margin:8px 0;font-size:.92em"></div>
+    <button type="button" class="primary" data-yes disabled>שמירה</button><button type="button" data-no>ביטול</button>`);
+  const sh = $('sheet'), val = sh.querySelector('.pr-val'), yes = sh.querySelector('[data-yes]');
+  const mode = () => sh.querySelector('[name=pr-mode]:checked').value;
+  const HINT = { set: ['מחיר בש״ח', 'המחיר החדש לכל המוצרים שנבחרו.'], percent: ['למשל 10 או -10', '10 = העלאה של 10%, ‎-10 = הורדה של 10%.'],
+                 amount: ['למשל 2 או -2', '2 = העלאה של 2 ₪, ‎-2 = הורדה של 2 ₪.'] };
+  const body = () => ({ ids, mode: mode(), value: parseFloat(val.value), round_nice: sh.querySelector('.pr-round').checked });
+  let t = null, seq = 0;
+  const preview = () => {
+    clearTimeout(t); yes.disabled = true;
+    const b = body(), box = sh.querySelector('.pr-prev');
+    if (!isFinite(b.value) || (b.mode === 'set' && b.value <= 0) || (b.mode !== 'set' && b.value === 0)) { box.innerHTML = ''; return; }
+    t = setTimeout(async () => {
+      const my = ++seq; box.innerHTML = '<small>מחשב...</small>';
+      try {
+        const d = await api('/api/admin/products/bulk-price?preview=true', { method: 'POST', body: JSON.stringify(b) });
+        if (my !== seq) return;
+        box.innerHTML = (d.changed ? `<b>${d.changed} מוצרים ישתנו${d.selected > d.changed ? ` (${d.selected - d.changed} כבר במחיר הזה)` : ''}:</b>` : '<b>אף מחיר לא משתנה</b>')
+          + d.changes.map(c => `<div style="display:flex;justify-content:space-between;gap:8px;border-top:1px solid #f3e3e8;padding:3px 0"><span>${esc(c.name)}</span><span style="white-space:nowrap"><s style="color:#8a6f78">₪${c.old.toFixed(2)}</s> ← <b>₪${c.new.toFixed(2)}</b></span></div>`).join('')
+          + (d.skipped.length ? `<p class="inv-help">לא ישתנו (המחיר היה יוצא 0 או פחות): ${d.skipped.map(esc).join(' · ')}</p>` : '');
+        yes.disabled = !d.changed; yes.textContent = d.changed ? `שמירה (${d.changed} מוצרים)` : 'שמירה';
+      } catch (e) { if (my === seq) box.innerHTML = `<p style="color:#c62828">${esc(e.message)}</p>`; }
+    }, 350);
+  };
+  sh.querySelectorAll('[name=pr-mode]').forEach(r => r.onchange = () => { const [ph, h] = HINT[mode()]; val.placeholder = ph; sh.querySelector('.pr-hint').textContent = h; preview(); });
+  val.oninput = preview; sh.querySelector('.pr-round').onchange = preview;
+  sh.querySelector('[data-no]').onclick = closeSheet;
+  yes.onclick = async () => {
+    yes.disabled = true;
+    try {
+      const d = await api('/api/admin/products/bulk-price', { method: 'POST', body: JSON.stringify(body()) });
+      const byId = new Map(d.changes.map(c => [c.id, c.new]));
+      products.forEach(p => { if (byId.has(p.id)) p.price = byId.get(p.id); });
+      closeSheet(); setSelecting(false); render();
+      toast(`✓ המחיר עודכן ל־${d.changed} מוצרים (בוולט מתעדכן לבד, ‎+30%)`);
+    } catch (e) { yes.disabled = false; toast('לא נשמר: ' + e.message); }
+  };
+  setTimeout(() => val.focus(), 50);
+}
 // admin: move the selected products to another category
 async function moveSheet() {
   const ids = [...selected]; if (!ids.length) return;
@@ -589,7 +642,7 @@ async function badge() {
   if (!token()) { $('need-login').hidden = false; return; }
   try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
   if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
-  $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; $('bulk-del').hidden = me.role !== 'admin'; $('bulk-move').hidden = me.role !== 'admin'; document.body.classList.toggle('is-admin', me.role === 'admin'); fitHeader();
+  $('main').hidden = false; $('admin-link').hidden = me.role !== 'admin'; $('bulk-del').hidden = me.role !== 'admin'; $('bulk-move').hidden = me.role !== 'admin'; $('bulk-price').hidden = me.role !== 'admin'; document.body.classList.toggle('is-admin', me.role === 'admin'); fitHeader();
   await firstLoad();
   if (location.hash === '#pending') { const c = $('chip-pending'); if (c && !c.hidden) c.click(); }   // from the "new product waiting" push
   badge(); setInterval(badge, 20000);
