@@ -4601,6 +4601,54 @@ def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_sta
     _audit(sess, "products_bulk_" + body.action, "product", None, {"count": len(changed), "ids": changed[:500]})
     return {"ok": True, "changed": len(changed), "selected": len(ids)}
 
+class BulkPriceBody(BaseModel):
+    ids: List[int]
+    mode: str                    # set (a new price) | percent (+/- %) | amount (+/- ₪)
+    value: float
+    round_nice: bool = True      # round up to .00 / .50 / .90, like the invoice prices
+
+def _bulk_new_price(old, mode, value, round_nice):
+    old = float(old or 0)
+    new = value if mode == "set" else old * (1 + value / 100) if mode == "percent" else old + value
+    if new <= 0:
+        return None
+    return invoice_ai.nice_round_up(new) if round_nice else round(new, 2)
+
+@app.post("/api/admin/products/bulk-price")
+def admin_products_bulk_price(body: BulkPriceBody, preview: bool = False, sess: dict = Depends(require_admin)):
+    """A new price for many products at once: one price for all, or up/down by a percent or an amount.
+    preview=true only returns what would change. Wolt gets the new prices through the usual sync (+30%)."""
+    ids = sorted({int(i) for i in body.ids if int(i) > 0})
+    if not ids:
+        raise HTTPException(status_code=400, detail="לא נבחרו מוצרים")
+    if body.mode not in ("set", "percent", "amount"):
+        raise HTTPException(status_code=400, detail="סוג שינוי לא מוכר")
+    if body.mode == "set" and body.value <= 0:
+        raise HTTPException(status_code=400, detail="המחיר צריך להיות גדול מ-0")
+    if body.mode == "percent" and not -90 <= body.value <= 500:
+        raise HTTPException(status_code=400, detail="אחוז לא הגיוני")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, name, price FROM Products WHERE id = ANY(%s) ORDER BY id;", (ids,))
+        changes, skipped = [], []
+        for pid, name, price in cur.fetchall():
+            new = _bulk_new_price(price, body.mode, body.value, body.round_nice)
+            if new is None:
+                skipped.append(name)
+            elif abs(new - float(price or 0)) >= 0.005:
+                changes.append({"id": pid, "name": name, "old": float(price or 0), "new": new})
+        if not preview and changes:
+            from psycopg2.extras import execute_values
+            execute_values(cur, "UPDATE Products p SET price = v.price FROM (VALUES %s) AS v(id, price) WHERE p.id = v.id;",
+                           [(c["id"], c["new"]) for c in changes], template="(%s, %s::numeric)")
+            conn.commit()
+    finally:
+        cur.close(); conn.close()
+    if not preview:
+        _audit(sess, "products_bulk_price", "product", None, {"mode": body.mode, "value": body.value, "count": len(changes),
+                                                               "changes": [{k: c[k] for k in ("id", "old", "new")} for c in changes[:300]]})
+    return {"changed": len(changes), "selected": len(ids), "skipped": skipped[:20], "changes": changes[:300], "preview": preview}
+
 class OrdersOpenBody(BaseModel):
     open: bool
 
