@@ -8101,6 +8101,68 @@ def wolt_gsheet_set_url(body: WoltGsheetUrl, sess: dict = Depends(require_admin)
     conn.commit(); cur.close(); conn.close()
     return {"ok": True, "title": title}
 
+def _wolt_compare_fields(p, w):
+    """What differs between a site product (row of the compare query) and its Wolt item (sheet row)."""
+    import difflib
+    out = []
+    def num(v):
+        try:
+            return float(str(v).replace(",", "").strip())
+        except (TypeError, ValueError):
+            return None
+    def digits(v):
+        v = str(v or "").strip()
+        if v.endswith(".0"):
+            v = v[:-2]
+        return "".join(ch for ch in v if ch.isdigit()).lstrip("0")
+    name, price, notes, barcode, image, weight, unit, units = p[1], p[2], p[7], p[8], p[9], p[10], p[11], p[12]
+    sim = difflib.SequenceMatcher(None, _name_key(name), _name_key(w["name"])).ratio()
+    if sim < 0.999:
+        out.append(f"שם שונה: בוולט \"{w['name']}\"")
+    wp, sp = num(w.get("price")), float(price or 0)
+    if sp > 0:
+        expected = invoice_ai.wolt_price_from_site(sp)
+        if wp is None or wp <= 0:
+            out.append(f"אין מחיר בוולט (צריך ₪{expected:.2f})")
+        elif abs(wp - expected) > 0.05:
+            out.append(f"מחיר בוולט ₪{wp:.2f}, לפי האתר צריך ₪{expected:.2f} (באתר ₪{sp:.2f})")
+    elif wp:
+        out.append(f"אין מחיר באתר (בוולט ₪{wp:.2f})")
+    sd, wd = " ".join(str(notes or "").split()), " ".join(str(w.get("description") or "").split())
+    if sd and not wd:
+        out.append("אין תיאור בוולט")
+    elif wd and not sd:
+        out.append("אין תיאור באתר")
+    elif sd and wd and difflib.SequenceMatcher(None, sd, wd).ratio() < 0.8:
+        out.append("תיאור שונה")
+    sb, wb = digits(barcode), digits(w.get("gtin"))
+    if sb and not wb:
+        out.append("אין ברקוד בוולט")
+    elif wb and not sb:
+        out.append(f"אין ברקוד באתר (בוולט {wb})")
+    elif sb and wb and sb != wb:
+        out.append(f"ברקוד שונה (באתר {sb}, בוולט {wb})")
+    has_wimg = bool(str(w.get("images") or "").strip())
+    if image and not has_wimg:
+        out.append("אין תמונה בוולט")
+    elif has_wimg and not image:
+        out.append("אין תמונה באתר")
+    wsize = num(w.get("volume_in_ml") if unit == "ml" else w.get("weight_in_grams")) or num(w.get("weight_in_grams")) or num(w.get("volume_in_ml"))
+    if weight and not wsize:
+        out.append("אין משקל/נפח בוולט")
+    elif wsize and not weight:
+        out.append(f"אין משקל/נפח באתר (בוולט {wsize:g})")
+    elif weight and wsize and abs(float(weight) - wsize) > 0.5:
+        out.append(f"משקל/נפח שונה (באתר {weight}, בוולט {wsize:g})")
+    wu = num(w.get("number_of_units"))
+    if units and units > 1 and not wu:
+        out.append("אין כמות יחידות בוולט")
+    elif wu and wu > 1 and not units:
+        out.append(f"אין כמות יחידות באתר (בוולט {wu:g})")
+    elif units and wu and int(units) != int(wu):
+        out.append(f"כמות יחידות שונה (באתר {units}, בוולט {wu:g})")
+    return out
+
 class WoltCompareBody(BaseModel):
     url: Optional[str] = None
 
@@ -8158,10 +8220,13 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
             continue                    # a row the site wrote and Wolt hasn't created yet
         wolt.append({"name": name, "sku": str(cell(r, si) or "").strip(), "pid": _pid_from_sku(cell(r, si)),
                      "cat": str(cell(r, ci) or "").strip(),
-                     "price": cell(r, pri), "enabled": str(cell(r, eni)).lower() not in ("false", "0", "no")})
+                     "price": cell(r, pri), "enabled": str(cell(r, eni)).lower() not in ("false", "0", "no"),
+                     **{k: cell(r, h.index(k)) if k in h else None
+                        for k in ("description", "gtin", "images", "weight_in_grams", "volume_in_ml", "number_of_units")}})
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("""SELECT id, name, price, stock_quantity, category_id, COALESCE(hidden, FALSE), pending_by IS NOT NULL
+        cur.execute("""SELECT id, name, price, stock_quantity, category_id, COALESCE(hidden, FALSE), pending_by IS NOT NULL,
+                              notes, barcode, image_url, weight_grams, size_unit, units_per_package
                        FROM Products;""")
         site = {r[0]: r for r in cur.fetchall()}
         chain = {}
@@ -8170,7 +8235,7 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                 chain[cat_id] = " > ".join(n for _, n in _category_chain(cur, cat_id)) if cat_id else ""
             return chain[cat_id]
         # Wolt -> site
-        wolt_only, inactive_on_site, linked = [], [], set()
+        wolt_only, inactive_on_site, linked, diffs = [], [], set(), []
         site_names = {_name_key(r[1]): pid for pid, r in site.items()}
         for w in wolt:
             p = site.get(w["pid"])
@@ -8181,6 +8246,9 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
                                          + (f". באתר יש מוצר באותו שם: BP-{same:06d}" if same else "")})
             else:
                 linked.add(p[0])
+                d = _wolt_compare_fields(p, w)
+                if d:
+                    diffs.append({"name": p[1], "sku": wolt_sku(p[0]), "why": " · ".join(d)})
                 if (p[5] or p[6]) and w["enabled"]:
                     inactive_on_site.append({"name": p[1], "sku": wolt_sku(p[0]), "why": "ממתין לאישור באתר" if p[6] else "לא פעיל באתר, פעיל בוולט"})
         # site -> Wolt, only in the site categories this sheet covers
@@ -8204,7 +8272,7 @@ def wolt_gsheet_compare(body: WoltCompareBody, sess: dict = Depends(require_admi
         cur.close(); conn.close()
     _audit(sess, "wolt_compare", "wolt", None, {"sheet": title, "wolt": len(wolt), "wolt_only": len(wolt_only), "site_only": len(site_only)})
     return {"sheet": title, "tab": tab, "wolt_count": len(wolt), "linked": len(linked), "categories": cat_names,
-            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site}
+            "wolt_only": wolt_only, "site_only": site_only, "inactive_on_site": inactive_on_site, "diffs": diffs}
 
 class WoltGsheetPrepare(BaseModel):
     force: bool = False
