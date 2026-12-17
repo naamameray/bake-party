@@ -2861,6 +2861,33 @@
                             <a href="${escHtml(d.url)}" target="_blank" rel="noopener">פתיחת הגיליון</a></p>
                             <details style="margin-top:4px;"><summary style="cursor:pointer; color:var(--muted);">החלפת הגיליון</summary>${share}${urlRow}</details>`;
                     }
+                    // Compare a Wolt sheet (the connected one, or another one, e.g. one category) with the site's products
+                    const cmp = document.createElement('details'); cmp.style.marginTop = '6px';
+                    cmp.innerHTML = `<summary style="cursor:pointer; font-weight:bold;">🔍 השוואה: מה יש בוולט ואין באתר, ומה יש באתר ואין בוולט</summary>
+                        <p style="margin:6px 0; font-size:.9em;">בלי קישור: משווה לגיליון המחובר. אפשר להדביק קישור לגיליון אחר (גם של קטגוריה אחת) ששיתפת עם הכתובת של האתר. משווים רק את הקטגוריות שבגיליון, ושום דבר לא משתנה.</p>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;"><input type="url" class="w-cmp-url" placeholder="קישור לגיליון (לא חובה)" dir="ltr" style="flex:1; min-width:200px; margin:0;">
+                        <button class="btn w-cmp-go" type="button" style="padding:6px 14px;">🔍 השוואה</button></div>
+                        <div class="w-cmp-out" style="margin-top:8px;"></div>`;
+                    box.appendChild(cmp);
+                    cmp.querySelector('.w-cmp-go').onclick = async () => {
+                        const b = cmp.querySelector('.w-cmp-go'), out = cmp.querySelector('.w-cmp-out');
+                        b.disabled = true; out.style.color = 'var(--muted)'; out.textContent = 'קורא את הגיליון ומשווה...';
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/gsheet/compare`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ url: cmp.querySelector('.w-cmp-url').value.trim() || null }) });
+                            const j = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(j.detail || 'שגיאה');
+                            const list = (title, rows, cols) => `<h4 style="margin:10px 0 4px;">${title} (${rows.length})</h4>` + (rows.length
+                                ? `<div style="max-height:320px; overflow:auto; border:1px solid var(--border, #eee); border-radius:8px;"><table style="width:100%; border-collapse:collapse; font-size:.9em;">`
+                                  + rows.map(x => `<tr style="border-top:1px solid #f0f0f0;">${cols.map(c => `<td style="padding:4px 6px;">${escHtml(x[c] == null ? '' : String(x[c]))}</td>`).join('')}</tr>`).join('') + '</table></div>'
+                                : '<div style="color:var(--ok);">✓ אין</div>');
+                            out.style.color = '';
+                            out.innerHTML = `<div>גיליון "${escHtml(j.sheet || '')}": ${j.wolt_count} פריטים בוולט, ${j.linked} מקושרים למוצרים באתר. קטגוריות באתר שנבדקו: ${escHtml(j.categories.join(' · ') || '—')}</div>`
+                                + list('🛵 בוולט ואין באתר', j.wolt_only, ['name', 'sku', 'why'])
+                                + list('🏪 באתר ואין בוולט', j.site_only, ['name', 'sku', 'category', 'why'])
+                                + list('⏸️ פעיל בוולט אבל לא פעיל באתר', j.inactive_on_site, ['name', 'sku', 'why']);
+                        } catch (e) { out.style.color = '#c62828'; out.textContent = e.message; }
+                        b.disabled = false;
+                    };
                     const msg = box.querySelector('.w-gs-msg');
                     const show = (t, ok) => { msg.style.color = ok ? 'var(--ok)' : '#c62828'; msg.textContent = t; };
                     box.querySelectorAll('.w-gs-copy').forEach(b => b.onclick = () => { navigator.clipboard.writeText(d.email).then(() => { b.textContent = '✓'; setTimeout(() => b.textContent = '📋', 1500); }); });
