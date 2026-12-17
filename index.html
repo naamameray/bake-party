@@ -2364,7 +2364,7 @@
                         </div>
                         <label class="ef-field"><span>ברקוד</span><input type="text" inputmode="numeric" dir="ltr" autocomplete="off" id="edit-detail-barcode" value="${esc(p.barcode || '')}" placeholder="המספר שמתחת לפסים"></label>
                         <div class="ef-field"><span>מלאי</span>
-                            <label class="ef-switch"><input type="checkbox" id="edit-detail-stock" ${p.in_stock ? 'checked' : ''}><i></i><b class="on">במלאי</b><b class="off">אזל מהמלאי</b></label>
+                            <label class="ef-switch"><input type="checkbox" id="edit-detail-stock" ${(p.has_stock ?? p.in_stock) ? 'checked' : ''}><i></i><b class="on">במלאי</b><b class="off">אזל מהמלאי</b></label>
                         </div>
                         <div class="ef-field"><span>מבצע</span>
                             <div class="ef-chips">
