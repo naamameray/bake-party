@@ -3131,6 +3131,7 @@ def get_product_detail(product_id: int):
         "sale_label": r[13],
         "image_credit": r[14], "barcode": r[15], "size_unit": r[17] or "g",
         "pending": bool(r[18]),     # added by an employee, waiting for the admin's approval
+        "has_stock": r[3] > 0,      # the stock itself, also for an inactive / waiting product (the edit form)
     }
 
 @app.get("/api/categories/tree")
@@ -7635,6 +7636,15 @@ _VARIANT_WORDS = {w for w in """לבן לבנה לבנים שחור שחורה �
 עגול עגולה מרובע מרובעת מלבני מלבנית לב כוכב פרח
 חלב מריר וניל תות שוקולד לימון קרמל""".split()}
 
+def _same_word(a, b):
+    """Hebrew singular/plural/construct or spelling forms of one word: פרליני/פרלינים, קופסא/קופסה, צבע/צבעים."""
+    def stem(w):
+        for suf in ("ים", "ות", "י", "ה", "א", "ת"):
+            if len(w) > 3 and w.endswith(suf):
+                return w[:-len(suf)]
+        return w
+    return stem(a) == stem(b) or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)) and abs(len(a) - len(b)) <= 2)
+
 def _distinct_variant(a, b):
     """True when the words only one name has include a color / size / shape / flavor word."""
     return bool((set(a) | set(b)) & _VARIANT_WORDS)
@@ -7691,6 +7701,11 @@ def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None,
                 if overlap < 0.5:
                     continue
                 only_site, only_wolt = toks - wt, wt - toks
+                # the same word in another form (פרליני / פרלינים, קופסא / קופסה) is not a different word
+                for a in list(only_site):
+                    b = next((b for b in only_wolt if _same_word(a, b)), None)
+                    if b is not None:
+                        only_site.discard(a); only_wolt.discard(b)
                 if _distinct_variant(only_site, only_wolt):
                     continue                       # another color / size / shape of the same line
                 score = 0.5 * overlap + 0.5 * difflib.SequenceMatcher(None, key, wkey).ratio()
