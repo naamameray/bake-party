@@ -211,6 +211,7 @@ body.selecting main{padding-bottom:170px}
       <button class="chip" data-st="in" type="button">במלאי<span class="n" id="n-in"></span></button>
       <button class="chip" data-st="out" type="button">אזל<span class="n" id="n-out"></span></button>
       <button class="chip" data-st="inactive" type="button">לא פעילים<span class="n" id="n-inactive"></span></button>
+      <button class="chip" data-st="nobarcode" type="button">בלי ברקוד<span class="n" id="n-nobarcode"></span></button>
       <button class="chip" data-st="pending" type="button" id="chip-pending" hidden>🆕 מחכים לאישור<span class="n" id="n-pending"></span></button>
       <button class="chip sel-chip" id="sel-btn" type="button">☑️ בחירה מרובה</button>
     </div>
@@ -278,10 +279,10 @@ function render() {
   const inCat = products.filter(p => (catSel === 'all' || String(p.main_id) === String(catSel)) && (!f || f(p)));
   const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
                 out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length,
-                pending: inCat.filter(p => p.pending_by).length };
+                pending: inCat.filter(p => p.pending_by).length, nobarcode: inCat.filter(p => !p.barcode).length };
   $('chip-pending').hidden = !products.some(p => p.pending_by);
   Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
-  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by));
+  const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by) || (stSel === 'nobarcode' && !p.barcode));
   visible = list; updateSelBar();
   const wrap = $('list'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
