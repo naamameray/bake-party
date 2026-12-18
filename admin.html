@@ -335,6 +335,10 @@
                     <p style="font-size:0.9em; margin:-4px 0 8px;">📚 <a href="/photos" target="_blank" rel="noopener">מאגר התמונות</a>: הצוות מעלה לשם צילומי מוצרים (הרבה ביחד), והם מסודרים לבד. בעריכת מוצר או בהוספת מוצר בוחרים מהמאגר ב"🔍 הצעות תמונה".</p>
                     <div id="auto-img-status" style="margin-bottom:8px;">טוען...</div>
                     <button class="btn" type="button" id="auto-img-btn" onclick="startAutoImages()">חיפוש תמונות לכל המוצרים בלי תמונה</button>
+                    <div id="ext-img-row" style="margin-top:14px; display:none;">
+                        <p style="font-size:0.9em; margin:0 0 8px;"><span id="ext-img-count"></span> תמונות של מוצרים נטענות משרת חיצוני (בעיקר וולט). אם הן יימחקו שם, הן ייעלמו גם מהאתר. העתקה שומרת עותק שלהן אצלך באתר.</p>
+                        <button class="btn" type="button" id="ext-img-btn" onclick="copyExternalImages()">העתקת התמונות לאתר</button>
+                    </div>
                 </div>
 
                 <!-- Wolt API connection -->
@@ -2454,6 +2458,9 @@
                 else if (d.total) html += `<br>✓ החיפוש האחרון: ${d.total} נבדקו, ${d.found} תמונות נמצאו וצורפו.`;
                 box.innerHTML = html;
                 document.getElementById('auto-img-btn').disabled = d.running || !d.without_photo_with_barcode;
+                document.getElementById('ext-img-row').style.display = d.external ? '' : 'none';
+                document.getElementById('ext-img-count').textContent = d.external || 0;
+                document.getElementById('ext-img-btn').disabled = d.running;
                 clearTimeout(autoImgTimer);
                 if (d.running) autoImgTimer = setTimeout(loadAutoImages, 4000);
             } catch (e) { box.textContent = e.message; }
@@ -2461,6 +2468,13 @@
         window.startAutoImages = async function() {
             if (!confirm('לחפש תמונות לכל המוצרים שיש להם ברקוד ואין להם תמונה? זה רץ ברקע ולוקח כשנייה למוצר.')) return;
             const res = await fetch(`${API}/api/admin/auto-images`, { method: 'POST', headers: authHeaders() });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { alert(d.detail || 'שגיאה'); return; }
+            loadAutoImages();
+        };
+        window.copyExternalImages = async function() {
+            if (!confirm('להעתיק לאתר את כל התמונות שנטענות משרת חיצוני? זה רץ ברקע ולוקח כמה דקות. התמונות באתר לא ייעלמו בזמן ההעתקה.')) return;
+            const res = await fetch(`${API}/api/admin/images/copy-external`, { method: 'POST', headers: authHeaders() });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) { alert(d.detail || 'שגיאה'); return; }
             loadAutoImages();

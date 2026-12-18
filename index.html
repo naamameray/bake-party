@@ -590,6 +590,11 @@
             .detail-info { padding: 18px; }
             .cat-dropdown { left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; width: 100% !important;
                 max-height: 60vh; border-radius: 20px 20px 0 0; }
+            /* Scrolling down on a phone: the header keeps only the logo row and the search, so products get the screen.
+               The categories stay one tap away on the "קטגוריות" button. */
+            #status-bar, .topbar .cat-menu-bar { max-height: 120px; transition: max-height .2s ease, padding .2s ease, opacity .15s ease; }
+            body.hdr-compact #status-bar, body.hdr-compact .topbar .cat-menu-bar { max-height: 0; padding-top: 0; padding-bottom: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+            body.hdr-compact .topbar-in { padding-top: 6px; padding-bottom: 8px; }
         }
         /* ========== Chosen "festive" theme: pink header, pink frames, dark footer ========== */
         :root { --bg: #FFF9F5; --ink: #4A2E35; --muted: #9B7B82; --line: #FFD1DC; --brand: #E05276; --brand-2: #FF85A2; --brand-soft: #FFE4EC; }
@@ -1257,7 +1262,8 @@
         function parseHash() {
             const params = new URLSearchParams(location.hash.slice(1));
             const p = params.get('p'); params.delete('p');
-            return { p: p ? parseInt(p) : null, base: params.toString().replace(/=(&|$)/g, '$1') };
+            const buy = params.get('buy') === '1'; params.delete('buy');
+            return { p: p ? parseInt(p) : null, buy, base: params.toString().replace(/=(&|$)/g, '$1') };
         }
         function nav(base, replace) {
             renderedBase = base;
@@ -1581,10 +1587,18 @@
                 allCategories = cats; allProducts = prods;
                 await loadCategoryMenu();
                 loadFaq();
-                updateCartBar(); loadOrdersConfig(); loadReviews();
-                const { p, base } = parseHash();
+                const ordersReady = loadOrdersConfig(); updateCartBar(); loadReviews();
+                const { p, buy, base } = parseHash();
                 applyBase(base);
                 if (p) openProductDetail(p, true);
+                // #p=55&buy=1 ("add to cart" on a product page from Google): open the product with it already in the cart
+                if (p && buy) {
+                    history.replaceState(null, '', withProduct(p));
+                    ordersReady.then(() => {
+                        const prod = productById(p);
+                        if (prod && prod.in_stock && ordersConfig.open && !cart[p] && !(currentUser && currentUser.role === 'admin')) setQty(p, 1);
+                    });
+                }
                 // /?add=1 (the "new product" button in the products app): open the add-product window
                 if (new URLSearchParams(location.search).get('add') && currentUser && ['admin', 'employee'].includes(currentUser.role)) {
                     history.replaceState(null, '', location.pathname + location.hash);
@@ -3513,6 +3527,23 @@
         scan(document);
         setInterval(() => document.querySelectorAll('select.cat-combo').forEach(x => { if (x._ccSync) x._ccSync(); }), 500);
     })();
+    </script>
+    <script>
+        // Phone header: compact once the page is scrolled down, full again near the top (with a gap so it doesn't flicker)
+        (function () {
+            const mq = window.matchMedia('(max-width: 760px)');
+            let ticking = false;
+            function update() {
+                ticking = false;
+                const y = window.scrollY, b = document.body;
+                if (!mq.matches) { b.classList.remove('hdr-compact'); return; }
+                if (y > 180) b.classList.add('hdr-compact');
+                else if (y < 30) b.classList.remove('hdr-compact');
+            }
+            window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
+            mq.addEventListener('change', update);
+            update();
+        })();
     </script>
 </body>
 </html>

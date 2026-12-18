@@ -2241,8 +2241,26 @@ def auto_images_status(sess: dict = Depends(require_admin)):
         st = {k: _auto_img[k] for k in ("running", "done", "found", "total", "last_run")}
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE COALESCE(barcode, '') <> '') FROM Products WHERE COALESCE(image_url, '') = '';")
-    r = cur.fetchone(); cur.close(); conn.close()
-    return {**st, "without_photo": r[0], "without_photo_with_barcode": r[1]}
+    r = cur.fetchone()
+    cur.execute("SELECT COUNT(*) FROM Products WHERE image_url LIKE 'http%';")
+    external = cur.fetchone()[0]
+    cur.close(); conn.close()
+    return {**st, "without_photo": r[0], "without_photo_with_barcode": r[1], "external": external}
+
+@app.post("/api/admin/images/copy-external")
+def copy_external_images(sess: dict = Depends(require_admin)):
+    """Saves a copy on the site of every product photo that is only a link to another site (mostly Wolt's
+    image servers), so a photo deleted or changed there doesn't disappear from the site. Runs in the
+    background with the automatic photos; a photo that can't be downloaded keeps its link."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, image_url FROM Products WHERE image_url LIKE 'http%' ORDER BY id;")
+    sources = {pid: url for pid, url in cur.fetchall()}
+    cur.close(); conn.close()
+    if not sources:
+        raise HTTPException(status_code=400, detail="✓ כל התמונות כבר שמורות באתר")
+    added = queue_auto_images(list(sources), sources)
+    _audit(sess, "copy_external_images", "products", None, {"queued": added})
+    return {"queued": added, **auto_images_status(sess)}
 
 # --- Photo library ---
 # Anyone on the staff can photograph products and upload them here, many at once. Each photo is cleaned
@@ -5355,7 +5373,7 @@ def product_seo_page(product_id: int):
     {f'<p class="desc" style="font-size:.75em">{_e(image_credit)}</p>' if image_credit else ''}
     <p class="desc" style="font-size:.9em"><a href="/returns">{'🔄 ניתן להחלפה בחנות תוך ' + str(RETURN_DAYS) + ' ימים, עם קבלה' if returnable else 'מוצר זה אינו ניתן להחזרה או להחלפה'}</a></p>
     <div class="actions">
-      <a class="pill" href="/#p={pid}">לצפייה בחנות האונליין</a>
+      {f'<a class="pill" href="/#p={pid}&amp;buy=1">🛒 הוספה לעגלה</a><a class="pill ghost" href="/#p={pid}">לצפייה בחנות האונליין</a>' if in_stock else f'<a class="pill" href="/#p={pid}">לצפייה בחנות האונליין</a>'}
       <a class="pill ghost" href="https://wa.me/{_e(wa)}?text={_e(_url_quote(wa_text))}" rel="noopener">הזמנה בוואטסאפ</a>
     </div>
   </div>
