@@ -137,14 +137,6 @@
             .prod-row, .prod-table-head { grid-template-columns: 40px 1fr 1fr; }
             .prod-table-head span:nth-child(4), .prod-table-head span:nth-child(5) { display:none; }
         }
-    
-        .deal-chip { background: #f5e0e8; color: #E05276; border: 2px solid #f5d0d8; border-radius: 8px;
-            padding: 4px 8px; font-size: 0.78em; font-weight: bold; cursor: pointer; font-family: inherit;
-            min-width: 40px; text-align: center; transition: 0.15s; }
-        .deal-chip:hover { background: #ffd0e0; }
-        .deal-chip.deal-active { background: #E05276; color: #fff; border-color: #E05276; }
-        .deal-chip.deal-clear { background: #eee; color: #888; border-color: #ddd; }
-        .deal-chip.deal-clear.deal-active { background: #888; color: #fff; border-color: #888; }
 
             .chip { border: 2px solid var(--pink-light); background: #fff; border-radius: 16px; padding: 6px 12px; font-family: inherit; font-weight: 600; cursor: pointer; color: var(--text-color, #4A2E35); }
         .chip.active { background: var(--pink-dark); border-color: var(--pink-dark); color: #fff; }
@@ -1580,103 +1572,6 @@
                 btn.textContent = 'שגיאה'; btn.disabled = false;
             }
         }
-
-        // --- Quick deals ---
-        let dealProducts = [];
-        async function loadDealProducts() {
-            const search = document.getElementById('deal-search').value.trim();
-            const list = document.getElementById('deal-list');
-            list.innerHTML = 'טוען...';
-            try {
-                const url = `${API}/api/admin/products?search=${encodeURIComponent(search)}&limit=50&offset=0`;
-                const res = await fetch(url, { headers: authHeaders() });
-                const data = await res.json();
-                dealProducts = data.items;
-                renderDealList();
-            } catch { list.innerHTML = 'שגיאה בטעינה'; }
-        }
-
-        function renderDealList() {
-            const list = document.getElementById('deal-list');
-            list.innerHTML = '';
-            dealProducts.forEach(p => {
-                const div = document.createElement('div');
-                div.style.cssText = 'display:flex; align-items:center; gap:6px; padding:8px 0; border-bottom:1px solid #f0e0e8; flex-wrap:wrap;';
-                const current = p.is_on_sale ? p.sale_label : '';
-                div.innerHTML = `
-                    <span style="flex:1; min-width:120px; font-size:0.9em; font-weight:bold;">${escHtml(p.name)}</span>
-                    <span style="color:var(--muted); font-size:0.85em; min-width:55px;">₪${p.price.toFixed(2)}</span>
-                    <button class="deal-chip ${current === '4 ב-₪25' ? 'deal-active' : ''}" onclick="setDeal(${p.id},'4b25',this)">4ב25</button>
-                    <button class="deal-chip ${current === '6 ב-₪55' ? 'deal-active' : ''}" onclick="setDeal(${p.id},'6b55',this)">6ב55</button>
-                    <button class="deal-chip ${current === '8 ב-₪40' ? 'deal-active' : ''}" onclick="setDeal(${p.id},'8b40',this)">8ב40</button>
-                    <button class="deal-chip deal-clear ${!p.is_on_sale ? 'deal-active' : ''}" onclick="setDeal(${p.id},'clear',this)">✕</button>
-                `;
-                list.appendChild(div);
-            });
-            if (!dealProducts.length) list.innerHTML = '<p style="color:var(--muted);">לא נמצאו מוצרים.</p>';
-        }
-
-        async function setDeal(productId, dealType, btn) {
-            const row = btn.parentElement;
-            row.querySelectorAll('.deal-chip').forEach(b => b.classList.remove('deal-active'));
-            btn.classList.add('deal-active');
-            btn.textContent = '...';
-            try {
-                const res = await fetch(`${API}/api/admin/quick-deal`, {
-                    method: 'POST', headers: authHeaders(),
-                    body: JSON.stringify({ product_ids: [productId], deal_type: dealType })
-                });
-                if (!res.ok) throw new Error();
-                const labels = {
-                    '4b25': '4ב25', '6b55': '6ב55', '8b40': '8ב40', 'clear': '✕'
-                };
-                btn.textContent = labels[dealType] || '✓';
-            } catch {
-                btn.textContent = '!'; btn.classList.remove('deal-active');
-            }
-        }
-
-        function selectAllDeals(val) {
-            document.querySelectorAll('.deal-check').forEach(cb => cb.checked = val);
-        }
-
-        async function applyDeal(dealType) {
-            const ids = [...document.querySelectorAll('.deal-check:checked')].map(cb => parseInt(cb.dataset.id));
-            if (!ids.length) { alert('סמני מוצרים קודם'); return; }
-            const msg = document.getElementById('deal-msg');
-            msg.style.color = 'var(--muted)'; msg.textContent = 'מעדכן...';
-            try {
-                const res = await fetch(`${API}/api/admin/quick-deal`, {
-                    method: 'POST', headers: authHeaders(),
-                    body: JSON.stringify({ product_ids: ids, deal_type: dealType })
-                });
-                if (!res.ok) throw new Error('שגיאה');
-                const data = await res.json();
-                msg.style.color = '#3B9E6A';
-                msg.textContent = dealType === 'clear' ? `✓ הוסר מבצע מ-${data.updated} מוצרים` : `✓ מבצע הוחל על ${data.updated} מוצרים`;
-                loadDealProducts(); // Refresh
-            } catch (e) {
-                msg.style.color = '#E05276'; msg.textContent = 'שגיאה';
-            }
-        }
-
-        async function cleanupDeals() {
-            try {
-                const res = await fetch(`${API}/api/admin/cleanup-deals`, { method: 'POST', headers: authHeaders() });
-                const data = await res.json();
-                const msg = document.getElementById('deal-msg');
-                msg.style.color = '#3B9E6A';
-                msg.textContent = data.cleaned > 0 ? `✓ נוקו מבצעים מ-${data.cleaned} מוצרים שאזלו` : '✓ אין מוצרים אזלו עם מבצע';
-                loadDealProducts();
-            } catch { }
-        }
-
-        // Load deal products when the tab opens
-        const origTabClick = document.querySelector('[data-tab="products"]')?.onclick;
-        if (document.querySelector('[data-tab="products"]')) {
-            const origHandler = document.querySelector('[data-tab="products"]').onclick;
-        }
-        setTimeout(() => { if (document.getElementById('deal-list')) loadDealProducts(); }, 2000);
 
         // ===================== AI chat log tab =====================
         // ===================== Send messages =====================
