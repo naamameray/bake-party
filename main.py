@@ -468,9 +468,12 @@ try:
     # Library photos stay exactly as photographed; the clean-up (white background) happens only when the
     # admin picks one for a product and asks for it. Photos cleaned before this change go back to the original.
     try:
+        init_cur.execute("SAVEPOINT lib_restore;")  # on a brand-new database the table doesn't exist yet: don't abort the whole setup
         init_cur.execute("UPDATE photo_library SET url = original_url WHERE used_product_id IS NULL AND original_url IS NOT NULL "
                          "AND url IS DISTINCT FROM original_url AND status = 'ready';")
+        init_cur.execute("RELEASE SAVEPOINT lib_restore;")
     except Exception as e:
+        init_cur.execute("ROLLBACK TO SAVEPOINT lib_restore;")
         print(f"[LIB] restoring original photos skipped: {e}")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_choice VARCHAR(20);")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_note TEXT;")
@@ -9252,7 +9255,8 @@ def _social_post_row(r):
             "product_ids": list(r[5] or []), "caption": r[6], "hashtags": r[7], "image_url": r[8], "note": r[9],
             "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
             "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
-            "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or ""}
+            "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or "",
+            "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error")}
 
 _SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
                            fb_link, ig_link, error, decided_at, decided_by, media, video_url, video_status, video_error,
@@ -9363,14 +9367,21 @@ def _social_start_video(post_id, product_ids, design):
         threading.Thread(target=_social_video_job, args=(post_id, list(product_ids), design, frame_url), daemon=True).start()
 
 def _social_still(paths, design):
-    """The post picture: an AI-styled scene of our products when a Google AI key is set, else our own design."""
+    """The post picture: an AI-styled scene of our products when a Google AI key is set, else our own design.
+    Returns (jpeg, why_not_ai): why_not_ai says why the simple design was used, so the admin sees it."""
     logo = os.path.join(STATIC_DIR_ROOT, "logo-web.jpg")
-    if social.gemini_key() and design.get("scene"):
+    why = None
+    if not social.gemini_key():
+        why = "אין מפתח של גוגל AI (GEMINI_API_KEY ב-Railway), אז נוצרה התמונה הפשוטה"
+    elif not design.get("scene"):
+        why = "לפוסט הזה לא נכתב תיאור סצנה לתמונת AI, אז נוצרה התמונה הפשוטה"
+    else:
         try:
-            return social.brand_still(social.ai_scene(paths, design["scene"] + _AI_KEEP, "4:5"), logo)
+            return social.brand_still(social.ai_scene(paths, design["scene"] + _AI_KEEP, "4:5"), logo), None
         except Exception as e:
             print(f"[SOCIAL] AI image failed, using our own design: {e}")
-    return social.compose_image(paths, logo, **design)
+            why = f"התמונה המעוצבת של גוגל AI לא נוצרה, אז נוצרה התמונה הפשוטה. הסיבה: {str(e)[:300]}"
+    return social.compose_image(paths, logo, **design), why
 
 def social_generate(origin="manual", note=None, replace_id=None, media=None):
     """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
@@ -9418,7 +9429,8 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None):
     post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, st["video_style"])
     by_id = {c["id"]: c for c in cands}
     paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
-    jpg = _social_still(paths, post["design"])
+    jpg, why = _social_still(paths, post["design"])
+    post["design"]["ai_error"] = why
     name = f"social-{uuid.uuid4().hex}.jpg"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
         f.write(jpg)
@@ -9662,6 +9674,31 @@ def admin_social_media(post_id: int, body: SocialMediaBody, sess: dict = Depends
     cur.execute("UPDATE social_posts SET media = %s WHERE id = %s;", (body.media, post_id))
     cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (post_id,))
     row = _social_post_row(cur.fetchone()); conn.commit(); cur.close(); conn.close()
+    return row
+
+@app.post("/api/admin/social/posts/{post_id}/image/retry")
+def admin_social_image_retry(post_id: int, sess: dict = Depends(require_admin)):
+    """Makes the post picture again with Google AI (same text and products), e.g. after it fell back to the simple design."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT status, product_ids, design FROM social_posts WHERE id = %s;", (post_id,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if not r or r[0] not in ("draft", "failed"):
+        raise HTTPException(status_code=409, detail="אפשר לשנות רק טיוטה שעוד לא פורסמה")
+    design = json.loads(r[2] or "{}")
+    paths = _social_product_paths(list(r[1] or []))
+    if not paths:
+        raise HTTPException(status_code=400, detail="למוצרים של הפוסט אין תמונות")
+    jpg, why = _social_still(paths, design)
+    design["ai_error"] = why
+    name = f"social-{uuid.uuid4().hex}.jpg"
+    with open(os.path.join(IMAGES_DIR, name), "wb") as f:
+        f.write(jpg)
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET image_url = %s, design = %s WHERE id = %s;",
+                (f"/images/{name}", json.dumps(design, ensure_ascii=False), post_id))
+    cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (post_id,))
+    row = _social_post_row(cur.fetchone()); conn.commit(); cur.close(); conn.close()
+    _audit(sess, "social_image_retry", "social_post", post_id, {"ai": not why})
     return row
 
 @app.post("/api/admin/social/posts/{post_id}/video/retry")

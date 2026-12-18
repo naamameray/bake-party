@@ -2424,6 +2424,8 @@
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
                     ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
                     ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
+                    ${p.media !== 'video' && p.ai_error ? `<div style="background:#fff4e5; border:1px solid #f0b46a; border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.85em;">⚠️ ${escHtml(p.ai_error)}</div>
+                        ${editable ? `<button class="btn" type="button" id="soc-img-retry" style="margin-top:6px; background:var(--pink-dark,#c2185b);">🎨 לנסות שוב תמונה מעוצבת (גוגל AI)</button>` : ''}` : ''}
                     ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
                     </div>
                     <div style="flex:1; min-width:240px;">
@@ -2474,6 +2476,13 @@
                 const to = p.media === 'video' ? 'image' : 'video';
                 busy(true, '');
                 try { await saveEdits(); await socCall(`/api/admin/social/posts/${p.id}/media`, 'POST', { media: to }); msg.textContent = ''; }
+                catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
+                loadSocialTab();
+            };
+            const iRetry = box.querySelector('#soc-img-retry');
+            if (iRetry) iRetry.onclick = async () => {
+                busy(true, '🎨 גוגל AI מעצב את התמונה... (עד דקה)');
+                try { await saveEdits(); const r = await socCall(`/api/admin/social/posts/${p.id}/image/retry`); msg.style.color = r.ai_error ? '#c62828' : 'var(--ok)'; msg.textContent = r.ai_error ? 'גם הפעם לא הצליח. הסיבה כתובה ליד התמונה.' : '✓ תמונה מעוצבת חדשה'; }
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
