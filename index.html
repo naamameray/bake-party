@@ -111,7 +111,6 @@
             display: inline-flex; align-items: center; gap: 6px; text-decoration: none; transition: .15s; }
         .chip:hover, .cat-menu-trigger:hover { border-color: var(--brand-2); color: var(--brand); }
         .cat-menu-item.active .cat-menu-trigger { background: var(--ink); color: #fff; border-color: var(--ink); }
-        .chip.sale { color: var(--sale); border-color: #FAD0D1; }
         .chip.wolt { color: #009DE0; border-color: #CDEFFC; }
         .cat-menu-item { position: relative; flex: 0 0 auto; }
         .cat-menu-trigger .arrow { font-size: 0.7em; opacity: .7; }
@@ -174,7 +173,6 @@
         .cat-name { font-weight: 500; font-size: 0.95em; line-height: 1.3; }
         .cat-count { font-size: 0.78em; color: var(--muted); }
         .category-circle.special .circle-img { background: linear-gradient(135deg, var(--brand-2), var(--brand)); color: #fff; }
-        .category-circle.sale .circle-img { background: linear-gradient(135deg, #FF6B6B, var(--sale)); color: #fff; }
 
         /* Products */
         .products-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
@@ -185,7 +183,6 @@
         .product-img { width: 100%; height: 100%; object-fit: contain; }
         .product-card.out .product-img { filter: grayscale(0.9); opacity: 0.55; }
         .out-tag { position: absolute; bottom: 8px; left: 8px; background: rgba(43,28,33,0.78); color: #fff; font-size: 0.75em; padding: 3px 9px; border-radius: 999px; }
-        .sale-badge { position: absolute; top: 8px; right: 8px; background: var(--sale); color: #fff; font-weight: 700; font-size: 0.75em; padding: 4px 9px; border-radius: 999px; z-index: 2; }
         .new-ribbon { position: absolute; top: 8px; left: 8px; background: var(--brand); color: #fff; font-size: 0.72em; font-weight: 700; padding: 3px 9px; border-radius: 999px; z-index: 2; }
         .price { font-size: 1.05em; color: var(--brand); font-weight: 700; }
         .product-card.out .price { color: #aaa; }
@@ -326,7 +323,6 @@
         .detail-badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 500; font-size: 0.85em; }
         .badge-ok { background: #E7F5EC; color: var(--ok); }
         .badge-out { background: #F1F1F1; color: #888; }
-        .badge-sale { background: #FDE2E3; color: var(--sale); margin-inline-start: 6px; }
         .detail-meta { list-style: none; padding: 0; margin: 12px 0; font-size: 0.95em; }
         .detail-meta li { padding: 8px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
         .detail-meta li span:first-child { color: var(--muted); }
@@ -334,10 +330,6 @@
         .detail-cta .btn { flex: 1; min-width: 150px; margin: 0; }
         .edit-input { width: 100%; padding: 8px; border: 1.5px solid var(--brand-2); border-radius: 10px; font-size: 1em; margin-bottom: 5px; background: #fff; }
         .edit-input-sm { width: 65%; padding: 6px 8px; border: 1.5px solid var(--brand-2); border-radius: 8px; font-size: 0.9em; background: #fff; }
-        .deal-pick { background: #f5e0e8; color: var(--brand); border: 2px solid #f0d0d8; border-radius: 10px; padding: 6px 12px; font-size: 0.85em; font-weight: 700; cursor: pointer; }
-        .deal-pick.deal-on { background: var(--brand); color: #fff; border-color: var(--brand); }
-        .deal-pick.deal-off { background: #eee; color: #888; border-color: #ddd; }
-        .deal-pick.deal-off.deal-on { background: #888; color: #fff; }
 
         /* AI chat */
         .ai-modal { max-width: 480px; padding: 0; display: flex; flex-direction: column; max-height: 88vh; overflow: hidden; }
@@ -489,8 +481,6 @@
         .edit-form input:focus, .edit-form textarea:focus { outline: none; border-color: var(--brand-2); }
         .ef-row3 { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 10px; }
         .ef-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-        .ef-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-        .ef-chips .deal-pick { border-radius: 999px; padding: 6px 12px; font-size: .82em; border-width: 1.5px; }
         .modal .ef-switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; width: fit-content; margin: 2px 0 0; font-size: 1em; }
         .ef-switch input { display: none; }
         .ef-switch i { display: inline-block; width: 44px; height: 24px; border-radius: 999px; background: #ccc; position: relative; transition: .2s; flex: 0 0 auto; }
@@ -600,6 +590,11 @@
             .detail-info { padding: 18px; }
             .cat-dropdown { left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; width: 100% !important;
                 max-height: 60vh; border-radius: 20px 20px 0 0; }
+            /* Scrolling down on a phone: the header keeps only the logo row and the search, so products get the screen.
+               The categories stay one tap away on the "קטגוריות" button. */
+            #status-bar, .topbar .cat-menu-bar { max-height: 120px; transition: max-height .2s ease, padding .2s ease, opacity .15s ease; }
+            body.hdr-compact #status-bar, body.hdr-compact .topbar .cat-menu-bar { max-height: 0; padding-top: 0; padding-bottom: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+            body.hdr-compact .topbar-in { padding-top: 6px; padding-bottom: 8px; }
         }
         /* ========== Chosen "festive" theme: pink header, pink frames, dark footer ========== */
         :root { --bg: #FFF9F5; --ink: #4A2E35; --muted: #9B7B82; --line: #FFD1DC; --brand: #E05276; --brand-2: #FF85A2; --brand-soft: #FFE4EC; }
@@ -618,7 +613,7 @@
         .status-pill { background: rgba(255,255,255,.18); border: none; color: #fff; }
         .chip, .cat-menu-trigger { background: rgba(255,255,255,.92); border: none; color: #4A2E35; }
         .chip:hover, .cat-menu-trigger:hover { background: #fff; color: #E05276; }
-        .chip.sale { color: #E5383B; } .chip.wolt { color: #009DE0; }
+        .chip.wolt { color: #009DE0; }
         .cat-menu-item.active .cat-menu-trigger { background: #4A2E35; color: #fff; }
         .hero { background: #fff; border: 2px dashed #FF85A2; }
         #main-title, .section-head h3, #about-section h3, #faq-section h3 { color: #E05276; }
@@ -631,7 +626,6 @@
         .btn { background: #FF85A2; } .btn:hover { background: #E05276; }
         .btn-ghost { background: #fff; color: #E05276; border: 2px solid #FF85A2; }
         .btn-ghost:hover { background: #FFE4EC; }
-        .sale-badge { background: #FF4444; }
         #cart-bar { background: #E05276; }
         footer#site-footer { background: #4A2E35; border-top: none; }
         footer#site-footer, footer#site-footer p, footer#site-footer a, footer#site-footer h4, footer#site-footer li, footer#site-footer span { color: #FFE4EC; }
@@ -671,7 +665,6 @@
         <div id="status-bar">
             <span class="status-pill"><span class="dot" id="status-dot"></span><span id="status-text">בודק אם החנות פתוחה...</span></span>
             <span class="status-pill">🛍️ הזמנה באתר לאיסוף עצמי</span>
-            <span class="status-pill">🚚 משלוחים בתיאום מעל 200 ₪</span>
         </div>
         <nav class="cat-menu-bar" id="cat-menu-bar" aria-label="קטגוריות"></nav>
     </header>
@@ -788,9 +781,9 @@
                     <p>מיום הולדת ועד חתונה: כל מה שצריך לאפייה ולעיצוב המסיבה.</p>
                 </div>
                 <div class="feature-card">
-                    <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#E05276" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11v9H3z"/><path d="M14 10h4l3 3v3h-7z"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="17.5" cy="18.5" r="1.5"/></svg></div>
-                    <h4>משלוחים עד הבית</h4>
-                    <p>להזמנות מעל 200 ₪, בתיאום טלפוני. החלוקה לאחר שעות הסגירה.</p>
+                    <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#E05276" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></div>
+                    <h4>הזמנה לאיסוף עצמי</h4>
+                    <p>מזמינים באתר, מקבלים הודעה כשההזמנה מוכנה, ואוספים מהחנות. התשלום בחנות באיסוף.</p>
                 </div>
             </div>
         </section>
@@ -1077,14 +1070,6 @@
                 <label>מחיר (₪) *</label>
                 <input type="number" step="0.1" min="0.1" id="add-p-price" required>
                 <p id="add-p-emp-note" style="display:none; margin:6px 0 0; font-size:.85em; color:var(--muted);">המוצר יופיע באתר אחרי שהמנהלת תאשר אותו.</p>
-                <label style="display:flex; gap:8px; align-items:center; margin-top:15px; color:#d9534f; font-weight:bold;">
-                    <input type="checkbox" id="add-p-sale" style="width:auto;" onchange="document.getElementById('add-sale-opts').style.display = this.checked ? 'block' : 'none'">
-                    הגדרה כמוצר במבצע 🎁
-                </label>
-                <div id="add-sale-opts" style="display:none; background:#fffafa; border:1px solid var(--line); padding:10px; border-radius:10px; margin:5px 0 15px;">
-                    <label>תווית מבצע (למשל: 4 ב-25₪)</label>
-                    <input type="text" id="add-p-sale-label">
-                </div>
                 <label>קטגוריה ראשונה</label>
                 <select id="add-p-cat-1" class="cat-combo"><option value="">ללא קטגוריה</option></select>
                 <label>קטגוריה שנייה (אופציונלי)</label>
@@ -1272,12 +1257,13 @@
         function toggleAccordion(id) { document.getElementById(id).classList.toggle('active'); }
 
         // ===================== URL routing (the phone's back button works) =====================
-        // #c=12 category, #ca=12 all products of a main category, #sale deals, #all everything, #q=... search, &p=55 open product
+        // #c=12 category, #ca=12 all products of a main category, #all everything, #q=... search, &p=55 open product
         let renderedBase = null, routing = false;
         function parseHash() {
             const params = new URLSearchParams(location.hash.slice(1));
             const p = params.get('p'); params.delete('p');
-            return { p: p ? parseInt(p) : null, base: params.toString().replace(/=(&|$)/g, '$1') };
+            const buy = params.get('buy') === '1'; params.delete('buy');
+            return { p: p ? parseInt(p) : null, buy, base: params.toString().replace(/=(&|$)/g, '$1') };
         }
         function nav(base, replace) {
             renderedBase = base;
@@ -1432,14 +1418,18 @@
             const cats = allCats.filter(c => { const n = normalize(c.name); return n.startsWith(t) || n.split(' ').some(w => w.startsWith(t)); })
                 .sort((a, b) => (normalize(b.name).startsWith(t) ? 1 : 0) - (normalize(a.name).startsWith(t) ? 1 : 0))
                 .filter((c, i, a) => a.findIndex(x => x.name === c.name) === i).slice(0, 3);
-            const prods = prefixMatches(term);
+            // Same results as the full search (typos too, e.g. "שוקלד" finds שוקולד), so the list and the results page agree
+            const full = term.length >= 2 ? searchProducts(term) : null;
+            let prods = prefixMatches(term), guessed = false;
+            if (!prods.length && full && full.length) { prods = full; guessed = true; }
+            const total = full ? Math.max(full.length, prods.length) : prods.length;
             suggestItems = [...cats.map(c => ({ type: 'cat', c })), ...prods.slice(0, SUGGEST_MAX).map(p => ({ type: 'prod', p }))];
-            if (prods.length > SUGGEST_MAX || (prods.length && term.length >= 2)) suggestItems.push({ type: 'all', n: prods.length });
-            if (!suggestItems.length) { suggestBox.innerHTML = '<li class="ss-head">לא נמצאו מוצרים שמתחילים כך</li>'; suggestBox.hidden = false; return; }
+            if (prods.length > SUGGEST_MAX || (prods.length && term.length >= 2)) suggestItems.push({ type: 'all', n: total });
+            if (!suggestItems.length) { suggestBox.innerHTML = '<li class="ss-head">לא נמצאו מוצרים. אפשר לנסות מילה אחרת</li>'; suggestBox.hidden = false; return; }
             let html = '', i = 0;
             if (cats.length) html += '<li class="ss-head" role="presentation">קטגוריות</li>';
             suggestItems.forEach(it => {
-                if (it.type === 'prod' && (i === cats.length) && cats.length) html += '<li class="ss-head" role="presentation">מוצרים</li>';
+                if (it.type === 'prod' && (i === cats.length) && (cats.length || guessed)) html += `<li class="ss-head" role="presentation">${guessed ? 'אולי התכוונת ל:' : 'מוצרים'}</li>`;
                 const id = 'ss-' + i;
                 if (it.type === 'cat') html += `<li id="${id}" data-i="${i}" role="option"><span class="ss-cat-ic">${it.c.image && it.c.image !== PLACEHOLDER ? `<img alt="" src="${esc(imgUrl(it.c.image))}">` : '📁'}</span><span class="ss-name">${highlight(it.c.name, term)}</span></li>`;
                 else if (it.type === 'prod') html += `<li id="${id}" data-i="${i}" role="option"><img alt="" loading="lazy" src="${esc(imgUrl(it.p.image))}"><span class="ss-name">${highlight(it.p.name, term)}${it.p.in_stock ? '' : ' <span class="ss-out">· אזל</span>'}</span><span class="ss-price">${money(it.p.price)}</span></li>`;
@@ -1597,10 +1587,18 @@
                 allCategories = cats; allProducts = prods;
                 await loadCategoryMenu();
                 loadFaq();
-                updateCartBar(); loadOrdersConfig(); loadReviews();
-                const { p, base } = parseHash();
+                const ordersReady = loadOrdersConfig(); updateCartBar(); loadReviews();
+                const { p, buy, base } = parseHash();
                 applyBase(base);
                 if (p) openProductDetail(p, true);
+                // #p=55&buy=1 ("add to cart" on a product page from Google): open the product with it already in the cart
+                if (p && buy) {
+                    history.replaceState(null, '', withProduct(p));
+                    ordersReady.then(() => {
+                        const prod = productById(p);
+                        if (prod && prod.in_stock && ordersConfig.open && !cart[p] && !(currentUser && currentUser.role === 'admin')) setQty(p, 1);
+                    });
+                }
                 // /?add=1 (the "new product" button in the products app): open the add-product window
                 if (new URLSearchParams(location.search).get('add') && currentUser && ['admin', 'employee'].includes(currentUser.role)) {
                     history.replaceState(null, '', location.pathname + location.hash);
@@ -1686,9 +1684,7 @@
                     addShowPhoto(url, '✓ תמונה נבחרה'); } });
             document.getElementById('add-p-cat-1').innerHTML = catOptions('');
             document.getElementById('add-p-cat-2').innerHTML = catOptions('');
-            document.getElementById('add-sale-opts').style.display = 'none';
             const isEmp = currentUser && currentUser.role === 'employee';
-            document.getElementById('add-p-sale').closest('label').style.display = isEmp ? 'none' : '';
             document.getElementById('add-p-emp-note').style.display = isEmp ? '' : 'none';
             document.getElementById('add-product-modal').classList.add('open');
         };
@@ -1872,12 +1868,12 @@
                 const cat1 = document.getElementById('add-p-cat-1').value, cat2 = document.getElementById('add-p-cat-2').value;
                 const category_ids = []; if (cat1) category_ids.push(parseInt(cat1)); if (cat2 && cat2 !== cat1) category_ids.push(parseInt(cat2));
                 const weight = document.getElementById('add-p-weight').value, units = document.getElementById('add-p-units').value;
-                const notes = document.getElementById('add-p-notes').value.trim(), saleLabel = document.getElementById('add-p-sale-label').value.trim();
+                const notes = document.getElementById('add-p-notes').value.trim();
                 const res = await fetch(`${API}/api/admin/products`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({
                     name: document.getElementById('add-p-name').value.trim(), price: parseFloat(document.getElementById('add-p-price').value),
                     category_ids, image_url: imageUrl, image_credit: imageUrl === addPendingImage ? addPendingCredit : null,
                     barcode: document.getElementById('add-p-barcode').value.trim() || null, weight_grams: weight ? parseInt(weight) : null, size_unit: document.getElementById('add-p-unit').value, units_per_package: units ? parseInt(units) : null,
-                    notes: notes || null, is_on_sale: document.getElementById('add-p-sale').checked, sale_label: saleLabel || null }) });
+                    notes: notes || null }) });
                 if (!res.ok) throw new Error('שגיאה בהוספת המוצר');
                 const created = await res.json().catch(() => ({}));
                 if (addPendingLibId && imageUrl === addPendingImage && created.product_id) {
@@ -2127,7 +2123,6 @@
             const meta = p.weight_grams ? `${p.weight_grams} ${unitLabel(p)}` : (p.units_per_package ? `${p.units_per_package} יח'` : '');
             a.innerHTML = `
                 <div class="p-img-wrap">
-                    ${p.is_on_sale && p.sale_label ? `<span class="sale-badge">${esc(p.sale_label)}</span>` : ''}
                     ${isNew ? '<span class="new-ribbon">חדש</span>' : ''}
                     <img src="${esc(imgUrl(p.image))}" alt="${esc(p.name)}" class="product-img" loading="lazy" decoding="async">
                     ${p.in_stock ? '' : '<span class="out-tag">אזל מהמלאי</span>'}
@@ -2351,7 +2346,6 @@
                 const existing = document.getElementById('edit-form');
                 if (existing && existing.dataset.pid === String(p.id)) return;
                 const opts = catOptions('');
-                const deals = ['4 ב-₪25', '6 ב-₪55', '8 ב-₪40', '10 ב-₪27'];
                 ['detail-badge', 'detail-name', 'detail-category', 'detail-price', 'detail-meta'].forEach(id => document.getElementById(id).innerHTML = '');
                 document.getElementById('detail-action').innerHTML = `
                     <form class="edit-form" id="edit-form" data-pid="${p.id}" onsubmit="event.preventDefault(); saveProductDetails(${p.id}, document.getElementById('ef-save'));">
@@ -2365,14 +2359,6 @@
                         <label class="ef-field"><span>ברקוד</span><input type="text" inputmode="numeric" dir="ltr" autocomplete="off" id="edit-detail-barcode" value="${esc(p.barcode || '')}" placeholder="המספר שמתחת לפסים"></label>
                         <div class="ef-field"><span>מלאי</span>
                             <label class="ef-switch"><input type="checkbox" id="edit-detail-stock" ${(p.has_stock ?? p.in_stock) ? 'checked' : ''}><i></i><b class="on">במלאי</b><b class="off">אזל מהמלאי</b></label>
-                        </div>
-                        <div class="ef-field"><span>מבצע</span>
-                            <div class="ef-chips">
-                                <button type="button" class="deal-pick deal-off ${!p.is_on_sale ? 'deal-on' : ''}" data-deal="">ללא</button>
-                                ${deals.map(d => `<button type="button" class="deal-pick ${p.sale_label === d ? 'deal-on' : ''}" data-deal="${d}">${d}</button>`).join('')}
-                            </div>
-                            <input type="hidden" id="edit-detail-sale" value="${p.is_on_sale ? '1' : ''}">
-                            <input type="hidden" id="edit-detail-sale-label" value="${esc(p.sale_label || '')}">
                         </div>
                         <div class="ef-row2">
                             <label class="ef-field"><span>קטגוריה</span><select id="edit-detail-cat1" class="cat-combo">${opts}</select></label>
@@ -2389,7 +2375,6 @@
                         </div>
                         <a class="ef-link" href="/product/${p.id}" target="_blank" rel="noopener">איך גוגל רואה את המוצר ↗</a>
                     </form>`;
-                document.querySelectorAll('#edit-form .deal-pick').forEach(btn => btn.onclick = () => pickDeal(btn, btn.dataset.deal));
                 const ids = p.category_ids && p.category_ids.length ? p.category_ids : (p.category_id ? [p.category_id] : []);
                 document.getElementById('edit-detail-cat1').value = ids[0] || '';
                 document.getElementById('edit-detail-cat2').value = ids[1] || '';
@@ -2453,8 +2438,7 @@
                 document.getElementById('detail-name').textContent = p.name;
                 document.getElementById('detail-category').textContent = p.category || '';
                 document.getElementById('detail-price').textContent = money(p.price);
-                document.getElementById('detail-badge').innerHTML = (p.in_stock ? '<span class="detail-badge badge-ok">✔ במלאי בחנות</span>' : '<span class="detail-badge badge-out">אזל מהמלאי</span>')
-                    + (p.is_on_sale && p.sale_label ? `<span class="detail-badge badge-sale">מבצע: ${esc(p.sale_label)}</span>` : '');
+                document.getElementById('detail-badge').innerHTML = (p.in_stock ? '<span class="detail-badge badge-ok">✔ במלאי בחנות</span>' : '<span class="detail-badge badge-out">אזל מהמלאי</span>');
                 let meta = '';
                 if (p.weight_grams) meta += `<li><span>${p.size_unit === 'ml' ? 'נפח' : 'משקל'}</span><span>${esc(p.weight_grams)} ${unitLabel(p)}</span></li>`;
                 if (p.units_per_package) meta += `<li><span>יחידות באריזה</span><span>${esc(p.units_per_package)}</span></li>`;
@@ -2638,7 +2622,6 @@
                     units_per_package: v('edit-detail-units') ? parseInt(v('edit-detail-units')) : null,
                     barcode: v('edit-detail-barcode').trim() || null,
                     category_ids, notes: v('edit-detail-notes').trim() || null,
-                    is_on_sale: v('edit-detail-sale') === '1', sale_label: v('edit-detail-sale-label').trim() || null,
                     stock_quantity: document.getElementById('edit-detail-stock').checked ? 100 : 0 };
                 if (editPendingImage) { body.image_url = editPendingImage; body.image_credit = editPendingCredit; }
                 else if (editPendingFile) { body.image_url = await uploadImage(editPendingFile, false); body.image_credit = null; }
@@ -2683,12 +2666,6 @@
                 allProducts = allProducts.filter(x => x.id !== id);
                 closeDetail(); rerenderCurrent();
             } catch (e) { alert(e.message); }
-        };
-        window.pickDeal = function(btn, label) {
-            btn.parentElement.querySelectorAll('.deal-pick').forEach(b => b.classList.remove('deal-on'));
-            btn.classList.add('deal-on');
-            document.getElementById('edit-detail-sale').value = label ? '1' : '';
-            document.getElementById('edit-detail-sale-label').value = label;
         };
 
         document.getElementById('back-button').onclick = () => {
@@ -3193,7 +3170,7 @@
             const t = cartTotals();
             foot.innerHTML = `
                 <div class="sum-row"><span>סה"כ (${t.count} פריטים)</span><span>${money(t.sum)}</span></div>
-                <p class="pay-note">🛍️ איסוף עצמי מ${esc(ordersConfig.address || 'החנות')} · 💳 התשלום בחנות בזמן האיסוף.<br>מבצעי כמות (כמו 4 ב-25) מחושבים בקופה.</p>
+                <p class="pay-note">🛍️ איסוף עצמי מ${esc(ordersConfig.address || 'החנות')} · 💳 התשלום בחנות בזמן האיסוף.</p>
                 ${ordersConfig.open ? `<button class="btn btn-block" type="button" ${t.count ? '' : 'disabled'} onclick="showCheckout()">להמשך הזמנה</button>`
                     : `<div class="info-box">כרגע לא מקבלים הזמנות באתר. אפשר להזמין בטלפון או בוואטסאפ.</div>`}`;
         }
@@ -3550,6 +3527,23 @@
         scan(document);
         setInterval(() => document.querySelectorAll('select.cat-combo').forEach(x => { if (x._ccSync) x._ccSync(); }), 500);
     })();
+    </script>
+    <script>
+        // Phone header: compact once the page is scrolled down, full again near the top (with a gap so it doesn't flicker)
+        (function () {
+            const mq = window.matchMedia('(max-width: 760px)');
+            let ticking = false;
+            function update() {
+                ticking = false;
+                const y = window.scrollY, b = document.body;
+                if (!mq.matches) { b.classList.remove('hdr-compact'); return; }
+                if (y > 180) b.classList.add('hdr-compact');
+                else if (y < 30) b.classList.remove('hdr-compact');
+            }
+            window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
+            mq.addEventListener('change', update);
+            update();
+        })();
     </script>
 </body>
 </html>

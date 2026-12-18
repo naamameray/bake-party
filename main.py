@@ -392,7 +392,7 @@ try:
          "כרגע אין באתר מערכת הזמנות עצמאית — האתר מציג לכם מוצרים, מחירים ושעות פתיחה, ואת ההזמנה עצמה סוגרים בשיחת טלפון או הודעת וואטסאפ. אפשר גם להזמין דרך אפליקציית Wolt.",
          True, 1),
         ("delivery", "יש לכם משלוחים? מעל כמה סכום?",
-         "כן, יש משלוחים בתיאום טלפוני או בוואטסאפ, החל מהזמנות מעל 200 ₪. המשלוח מחולק אצלכם לאחר שעות הסגירה.",
+         "כרגע אין משלוחים עד הבית. אפשר להזמין באתר ולאסוף מהחנות (התשלום בחנות באיסוף), או להזמין משלוח דרך וולט.",
          True, 2),
         ("hours", "מה שעות הפעילות שלכם?",
          "השעות המעודכנות תמיד מופיעות בתפריט הצדדי באתר (☰ ← \"שעות פעילות\") — כולל הסטטוס המדויק אם אנחנו פתוחים עכשיו, כי לפעמים יש ימים מיוחדים עם שעות שונות.",
@@ -404,7 +404,7 @@ try:
          "בהחלט — יש לנו עוזר/ת AI בצ'אט שיכול/ה להמליץ מה מתאים ולאיזו קטגוריה בחנות לפנות (זמין למשתמשים רשומים, מהתפריט הצדדי ← \"שאל/י את ה-AI שלנו\"). אפשר גם פשוט להתקשר או לשלוח הודעה ונשמח לעזור באופן אישי.",
          True, 5),
         ("sugar_sheets", "יש אפשרות לבדוק גודל דף סוכר לפני שמדפיסים?",
-         "כלי כזה נמצא כרגע בפיתוח ויתווסף לאתר בקרוב. בינתיים אפשר לפנות אלינו ישירות ונעזור עם המידע הדרוש.",
+         "כן, פנו אלינו בטלפון או בוואטסאפ עם התמונה והגודל של העוגה, ונעזור לבדוק את הגודל המתאים לפני ההדפסה.",
          True, 6),
         # These three are not shown yet; they go live once they've been asked about enough times in the chat
         ("prices", "איך אפשר לדעת מחירים? יש מחירון?",
@@ -496,6 +496,16 @@ try:
     init_cur.execute("""UPDATE faq_items SET question = 'איך מזמינים? אפשר להזמין דרך האתר?',
         answer = 'כן! מוסיפים מוצרים לעגלה באתר ושולחים הזמנה לאיסוף עצמי מהחנות. כשההזמנה מוכנה נעדכן אתכם, והתשלום בחנות בזמן האיסוף. אפשר להזמין גם בטלפון, בוואטסאפ או בוולט.',
         updated_at = NOW() WHERE topic_key = 'ordering' AND answer LIKE 'כרגע אין באתר מערכת הזמנות%';""")
+
+    # No home delivery for now (pickup only): update the delivery and sugar-sheet answers unless they were edited by hand
+    init_cur.execute("""UPDATE faq_items SET answer = 'כרגע אין משלוחים עד הבית. אפשר להזמין באתר ולאסוף מהחנות (התשלום בחנות באיסוף), או להזמין משלוח דרך וולט.',
+        updated_at = NOW() WHERE topic_key = 'delivery' AND answer LIKE 'כן, יש משלוחים בתיאום%';""")
+    init_cur.execute("""UPDATE faq_items SET answer = 'כן, פנו אלינו בטלפון או בוואטסאפ עם התמונה והגודל של העוגה, ונעזור לבדוק את הגודל המתאים לפני ההדפסה.',
+        updated_at = NOW() WHERE topic_key = 'sugar_sheets' AND answer LIKE 'כלי כזה נמצא כרגע בפיתוח%';""")
+    # The store has no deals any more: clear every old deal label
+    init_cur.execute("UPDATE Products SET is_on_sale = FALSE, sale_label = NULL, sale_price = NULL WHERE is_on_sale OR sale_label IS NOT NULL OR sale_price IS NOT NULL;")
+    # Product names: no double spaces and no spaces at the ends ("שטראוס |  וניל" -> "שטראוס | וניל")
+    init_cur.execute(r"UPDATE Products SET name = btrim(regexp_replace(name, '\s{2,}', ' ', 'g')) WHERE name ~ '\s{2,}' OR name <> btrim(name);")
 
     # --- Reviews: shown only after admin approval. Replies are published immediately (admins can delete them) ---
     init_cur.execute("""
@@ -2231,8 +2241,26 @@ def auto_images_status(sess: dict = Depends(require_admin)):
         st = {k: _auto_img[k] for k in ("running", "done", "found", "total", "last_run")}
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE COALESCE(barcode, '') <> '') FROM Products WHERE COALESCE(image_url, '') = '';")
-    r = cur.fetchone(); cur.close(); conn.close()
-    return {**st, "without_photo": r[0], "without_photo_with_barcode": r[1]}
+    r = cur.fetchone()
+    cur.execute("SELECT COUNT(*) FROM Products WHERE image_url LIKE 'http%';")
+    external = cur.fetchone()[0]
+    cur.close(); conn.close()
+    return {**st, "without_photo": r[0], "without_photo_with_barcode": r[1], "external": external}
+
+@app.post("/api/admin/images/copy-external")
+def copy_external_images(sess: dict = Depends(require_admin)):
+    """Saves a copy on the site of every product photo that is only a link to another site (mostly Wolt's
+    image servers), so a photo deleted or changed there doesn't disappear from the site. Runs in the
+    background with the automatic photos; a photo that can't be downloaded keeps its link."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, image_url FROM Products WHERE image_url LIKE 'http%' ORDER BY id;")
+    sources = {pid: url for pid, url in cur.fetchall()}
+    cur.close(); conn.close()
+    if not sources:
+        raise HTTPException(status_code=400, detail="✓ כל התמונות כבר שמורות באתר")
+    added = queue_auto_images(list(sources), sources)
+    _audit(sess, "copy_external_images", "products", None, {"queued": added})
+    return {"queued": added, **auto_images_status(sess)}
 
 # --- Photo library ---
 # Anyone on the staff can photograph products and upload them here, many at once. Each photo is cleaned
@@ -2892,8 +2920,6 @@ class ProductUpdateBody(BaseModel):
     image_credit: Optional[str] = None
     barcode: Optional[str] = None
     notes: Optional[str] = None
-    is_on_sale: Optional[bool] = None
-    sale_label: Optional[str] = None
 
 
 @app.get("/api/admin/products")
@@ -2949,6 +2975,8 @@ def admin_update_product(product_id: int, body: ProductUpdateBody, sess: dict = 
 
     if cat_ids is not None:
         fields["category_id"] = cat_ids[0] if cat_ids else None
+    if fields.get("name"):
+        fields["name"] = " ".join(fields["name"].split())   # no double spaces in product names
     if "size_unit" in fields:
         fields["size_unit"] = "ml" if fields["size_unit"] == "ml" else "g"
     if "barcode" in fields:
@@ -2979,8 +3007,6 @@ class ProductCreateBody(BaseModel):
     image_credit: Optional[str] = None
     barcode: Optional[str] = None
     notes: Optional[str] = None
-    is_on_sale: Optional[bool] = False
-    sale_label: Optional[str] = None
 
 @app.post("/api/admin/products")
 def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_staff)):
@@ -3003,8 +3029,8 @@ def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_s
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """,
-        (body.name.strip(), primary_cat, body.price, body.stock_quantity, body.weight_grams, body.units_per_package, body.image_url, body.notes,
-         body.is_on_sale and not by_employee, body.sale_label if not by_employee else None, body.image_credit,
+        (" ".join(body.name.split()), primary_cat, body.price, body.stock_quantity, body.weight_grams, body.units_per_package, body.image_url, body.notes,
+         False, None, body.image_credit,
          "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None,
          body.size_unit if body.size_unit in ("g", "ml") else _unit_from_name(body.name),
          by_employee, employee_name)
@@ -3081,22 +3107,6 @@ def admin_duplicate_product(product_id: int, sess: dict = Depends(require_admin)
 
     conn.commit(); cur.close(); conn.close()
     return {"ok": True, "product_id": new_id}
-
-@app.get("/api/products/on-sale")
-def get_products_on_sale():
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("""
-        SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
-               p.category_id, p.weight_grams, p.units_per_package, p.notes,
-               (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
-        FROM Products p 
-        LEFT JOIN Categories c ON p.category_id = c.id 
-        WHERE p.is_on_sale = TRUE AND p.category_id IS NOT NULL AND NOT p.hidden
-        ORDER BY p.id;
-    """)
-    data = _serialize_products(cur.fetchall()); cur.close(); conn.close()
-    return data
 
 @app.get("/api/products/{product_id}")
 def get_product_detail(product_id: int):
@@ -5107,37 +5117,6 @@ async def admin_import_wolt(
     return result
 
 
-# --- Quick assignment of a preset deal ---
-class QuickDealBody(BaseModel):
-    product_ids: List[int]
-    deal_type: str  # "6b55" | "4b25" | "8b40" | "clear"
-
-DEAL_MAP = {
-    "6b55": ("6 ב-₪55", None),
-    "4b25": ("4 ב-₪25", None),
-    "8b40": ("8 ב-₪40", None),
-    "10b27": ("10 ב-₪27", None),
-}
-
-@app.post("/api/admin/quick-deal")
-def admin_quick_deal(body: QuickDealBody, sess: dict = Depends(require_admin)):
-    conn = get_conn(); cur = conn.cursor()
-    if body.deal_type == "clear":
-        for pid in body.product_ids:
-            cur.execute("UPDATE Products SET is_on_sale = FALSE, sale_label = NULL, sale_price = NULL WHERE id = %s;", (pid,))
-    elif body.deal_type in DEAL_MAP:
-        label, sale_price = DEAL_MAP[body.deal_type]
-        for pid in body.product_ids:
-            cur.execute("UPDATE Products SET is_on_sale = TRUE, sale_label = %s, sale_price = %s WHERE id = %s;", (label, sale_price, pid))
-    else:
-        raise HTTPException(status_code=400, detail="סוג מבצע לא מוכר")
-    conn.commit(); cur.close(); conn.close()
-    return {"ok": True, "updated": len(body.product_ids)}
-
-
-
-
-
 # --- SEO: crawlable product and category pages, sitemap and store information ---
 # All database text goes through html.escape, and JSON-LD is built with json.dumps, so a name with quotes
 # (e.g. 22*17 cm written with a Hebrew gershayim) can't break the page or the structured data.
@@ -5394,7 +5373,7 @@ def product_seo_page(product_id: int):
     {f'<p class="desc" style="font-size:.75em">{_e(image_credit)}</p>' if image_credit else ''}
     <p class="desc" style="font-size:.9em"><a href="/returns">{'🔄 ניתן להחלפה בחנות תוך ' + str(RETURN_DAYS) + ' ימים, עם קבלה' if returnable else 'מוצר זה אינו ניתן להחזרה או להחלפה'}</a></p>
     <div class="actions">
-      <a class="pill" href="/#p={pid}">לצפייה בחנות האונליין</a>
+      {f'<a class="pill" href="/#p={pid}&amp;buy=1">🛒 הוספה לעגלה</a><a class="pill ghost" href="/#p={pid}">לצפייה בחנות האונליין</a>' if in_stock else f'<a class="pill" href="/#p={pid}">לצפייה בחנות האונליין</a>'}
       <a class="pill ghost" href="https://wa.me/{_e(wa)}?text={_e(_url_quote(wa_text))}" rel="noopener">הזמנה בוואטסאפ</a>
     </div>
   </div>
@@ -5690,9 +5669,10 @@ AI_SYSTEM_PROMPT = """את/ה העוזר/ת החכם/ה והחמוד/ה של "Ba
 - ענה/י בעברית, בחום, בקצרה ולעניין. אפשר אימוג'י פה ושם, לא להגזים.
 - הסתמך/י אך ורק על נתוני החנות שמצורפים בהמשך. אל תמציא/י מוצרים, מחירים או מלאי שלא מופיעים בנתונים.
 - אם מוצר לא מופיע בנתונים שקיבלת — אל תבטיח/י שיש אותו. אמור/י שאינך בטוח/ה, והצע/י ליצור קשר טלפוני/וואטסאפ או לבדוק בוולט (הפרטים בהקשר).
-- הזמנות: אפשר להזמין דרך האתר לאיסוף עצמי מהחנות (מוסיפים לעגלה ושולחים). התשלום בחנות בזמן האיסוף, ומקבלים עדכון כשההזמנה מוכנה. משלוחים עדיין רק בתיאום טלפוני/וואטסאפ מעל 200 ₪.
-- אם שואלים על "דפי סוכר" — ספר/י שהכלי לבדיקת גודל דף סוכר לפני הדפסה נמצא בפיתוח ויתווסף בקרוב 🙂
+- הזמנות: אפשר להזמין דרך האתר לאיסוף עצמי מהחנות (מוסיפים לעגלה ושולחים). התשלום בחנות בזמן האיסוף, ומקבלים עדכון כשההזמנה מוכנה. כרגע אין משלוחים עד הבית, רק איסוף עצמי מהחנות (או הזמנה בוולט).
+- אם שואלים על "דפי סוכר" — הציעי לפנות אלינו בטלפון או בוואטסאפ, ונעזור לבדוק את הגודל המתאים לפני ההדפסה 🙂
 - אם מנהל/ת שואל/ת על השוואת מלאי מול וולט — הפנה/י לכלי הייעודי בפאנל הניהול (admin.html), שם אפשר להעלות את קובץ האקסל של וולט ולקבל השוואה מדויקת. לא בצ'אט.
+- אין באתר מבצעים או הנחות כמות. אל תציע/י מבצעים.
 - אל תמציא/י כתובות אתר. השתמש/י רק בקישורים שמופיעים בהקשר.
 - סיים/י כל תשובה במשפט קצר אחד שמזמין את הצעד הבא.
 

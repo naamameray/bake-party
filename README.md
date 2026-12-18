@@ -31,7 +31,7 @@ Customers browse 2,000+ products, order for in-store pickup, track their order l
 - Time clock with monthly hours and estimated pay
 
 **For the owner**
-- Admin panel: products, categories, deals, opening hours, staff and roles, pay, reviews, FAQ, customer messaging
+- Admin panel: products, categories, opening hours, staff and roles, pay, reviews, FAQ, customer messaging
 - **Supplier invoice import:** upload a PDF or phone photo; Claude reads the lines (structured JSON output), lines are matched to products by barcode / supplier code / name, prices are proposed by the shop's formula and nothing changes until approved
 - **Photo studio:** phone photos are cut out (on-device ML model), straightened, centred on white, with a 16:9 copy for Wolt; photo suggestions by barcode from Open Food Facts
 - Wolt integration: OAuth 2.0 (self-service onboarding) with rotating single-use refresh tokens, HMAC-verified order webhook, plus import from a Wolt export and stock comparison
