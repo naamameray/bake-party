@@ -505,6 +505,13 @@ def pick_models(tier="lite"):
     return image, None
 
 
+def image_models():
+    """Image models to try, best first: the chosen one, then the next newest ones (a new or preview model can fail)."""
+    first, _ = pick_models()
+    rest = [m for m in sorted(_model_cache.get("img") or [], key=_version_key, reverse=True) if m != first]
+    return ([first] if first else []) + rest[:2]
+
+
 def _b64(data):
     import base64
     return base64.b64encode(data).decode()
@@ -532,8 +539,8 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
     """A styled photo of OUR products in a scene (Gemini image model, the products given as reference).
     Returns JPEG bytes."""
     import base64
-    image_model, _ = pick_models()
-    if not image_model:
+    models = image_models()
+    if not models:
         raise SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
     parts = [{"text": prompt}]
     for p in photo_paths[:3]:
@@ -543,13 +550,21 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
         parts.append({"inline_data": {"mime_type": mime, "data": _b64(data)}})
     body = {"contents": [{"parts": parts}],
             "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": aspect}}}
-    r = _gem("POST", f"models/{image_model}:generateContent", body, timeout=180)
-    inline = None
-    for c in r.get("candidates") or []:
-        for part in (c.get("content") or {}).get("parts") or []:
-            inline = part.get("inlineData") or part.get("inline_data") or inline
+    inline, errors = None, []
+    for model in models:
+        try:
+            r = _gem("POST", f"models/{model}:generateContent", body, timeout=180)
+        except Exception as e:                     # e.g. a model that's gone or needs billing: try the next one
+            errors.append(f"{model}: {e}")
+            continue
+        for c in r.get("candidates") or []:
+            for part in (c.get("content") or {}).get("parts") or []:
+                inline = part.get("inlineData") or part.get("inline_data") or inline
+        if inline and inline.get("data"):
+            break
+        errors.append(f"{model}: לא החזיר תמונה (אולי חסם את הבקשה)")
     if not inline or not inline.get("data"):
-        raise SocialError("גוגל AI לא החזיר תמונה (אולי חסם את הבקשה). נסו \"צור חדש\".")
+        raise SocialError("גוגל AI לא יצר תמונה. " + " | ".join(errors)[:400])
     from PIL import Image
     im = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
     buf = io.BytesIO(); im.save(buf, "JPEG", quality=92)
