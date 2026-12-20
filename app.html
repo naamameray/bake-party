@@ -180,6 +180,10 @@ body.selecting main{padding-bottom:170px}
 @keyframes invspin{to{transform:rotate(360deg)}}
 .sheet .soft-out{background:#FFF3DF!important;color:#B86E00!important}
 .sheet .soft-in{background:#E3F4EA!important;color:#1F6B41!important}
+.ccolors{margin:8px 0 4px}.ccolors .lbl{font-weight:700;margin-bottom:6px}
+.ccolors .chips{display:flex;flex-wrap:wrap;gap:6px}
+.sheet .ccolors button.cchip{width:auto;margin:0;padding:8px 12px;border-radius:999px;font-size:.92em;background:#E3F4EA;color:#1F6B41;border:1.5px solid #BFE3CC}
+.sheet .ccolors button.cchip.out{background:#FFF3DF;color:#B86E00;border-color:#F3D3A0;text-decoration:line-through}
 </style>
 </head>
 <body>
@@ -335,8 +339,16 @@ function row(p) {
 async function setStock(p, on, fromCard) {
   if ((!p.active && !fromCard) || on === p.in_stock) return;
   const was = p.in_stock; p.in_stock = on; render(); if (fromCard) actions(p);
-  try { await api(`/api/staff/products/${p.id}/stock`, { method: 'POST', body: JSON.stringify({ in_stock: on }) }); toast(on ? `✓ ${p.name}: במלאי` : `✓ ${p.name}: אזל`); }
+  try { await api(`/api/staff/products/${p.id}/stock`, { method: 'POST', body: JSON.stringify({ in_stock: on }) }); if (on) p.colors_out = []; toast(on ? `✓ ${p.name}: במלאי` : `✓ ${p.name}: אזל`); }
   catch (e) { p.in_stock = was; render(); if (fromCard) actions(p); toast('לא נשמר: ' + e.message); }
+}
+async function setColorStock(p, c) {
+  const wasOut = (p.colors_out || []).includes(c), before = { out: p.colors_out || [], st: p.in_stock };
+  try {
+    const d = await api(`/api/staff/products/${p.id}/stock`, { method: 'POST', body: JSON.stringify({ in_stock: wasOut, color: c }) });
+    p.colors_out = d.colors_out || []; p.in_stock = d.in_stock; render(); actions(p);
+    toast(wasOut ? `✓ ${c}: במלאי` : `✓ ${c}: אזל`);
+  } catch (e) { p.colors_out = before.out; p.in_stock = before.st; toast('לא נשמר: ' + e.message); }
 }
 function sheet(html) { $('sheet').innerHTML = html; $('veil').classList.add('open'); }
 function closeSheet() { $('veil').classList.remove('open'); }
@@ -349,12 +361,15 @@ function actions(p) {
     ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך (גם התמונה) לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
       : p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
     ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
+    ${(p.colors || []).length ? `<div class="ccolors"><div class="lbl">מלאי לפי צבע (לחיצה מחליפה במלאי / אזל):</div><div class="chips">${
+      p.colors.map(c => `<button type="button" class="cchip${(p.colors_out || []).includes(c) ? ' out' : ''}" data-c="${esc(c)}">${(p.colors_out || []).includes(c) ? '⛔' : '✓'} ${esc(c)}</button>`).join('')}</div></div>` : ''}
     ${me.role === 'employee' ? `<button type="button" data-a="photo">📸 ${p.image ? 'תמונה חדשה למוצר' : 'צילום תמונה למוצר'} (תחכה לאישור המנהלת)</button>` : ''}
     ${me.role === 'admin' ? '<button type="button" class="danger" data-a="delete">🗑️ מחיקת המוצר</button>' : ''}
     <button type="button" data-a="close">סגירה</button>`);
   $('sheet').querySelector('h3').textContent = p.name;
   const pi = $('sheet').querySelector('.pcard-img');
   if (pi) { pi.onerror = () => pi.remove(); pi.onclick = () => { closeSheet(); openZoom(p); }; }
+  $('sheet').querySelectorAll('.cchip').forEach(b => b.onclick = () => setColorStock(p, b.dataset.c));
   $('sheet').querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
     const a = b.dataset.a;
     if (a === 'close') return closeSheet();
