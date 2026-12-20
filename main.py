@@ -11453,7 +11453,7 @@ def _pc_wolt_lines(p):
     return lines
 
 def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None, whatsapp=True):
-    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up.
+    """Push, and WhatsApp with the Wolt-sized photo when it's set up (email only when WhatsApp isn't).
     waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
@@ -11491,7 +11491,8 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
             attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
     except OSError:
         pass
-    for to in emails:
+    # WhatsApp (or the bot's own reply to her) already carries the details and the Wolt photo: no email then
+    for to in ([] if whatsapp_admin_number() else emails):
         _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp and whatsapp_admin_number():
@@ -12077,7 +12078,7 @@ def _pc_notify_update(pid, who, what, wide_url=None):
             attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
     except OSError:
         pass
-    for to in emails:
+    for to in ([] if whatsapp_admin_number() else emails):          # WhatsApp carries it: no email then
         _send_order_email(to, f"תמונה חדשה: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp_admin_number():
