@@ -912,16 +912,16 @@ function wireAdmin() {
 // =====================================================================
 const PAGE_W = 210, PAGE_H = 297;
 const ST_KEY = 'sugar_sheet_studio_st';
-// One entry per sticker sheet. Sizes are in mm:
-//   w, h   = the die-cut sticker; bleed = how far the picture runs past the cut on each side
-//   cols, rows, px, py = grid and distance from one sticker to the next (centre to centre)
-//   x0, y0 = top-left corner of the top-left sticker (omit to centre the grid on the page)
+// One entry per sticker sheet. Sizes are in mm, from the supplier's own designer (design.hagavia-israel.co.il):
+//   w, h   = the die-cut sticker; bx, by = how far the picture runs past the cut (left/right, top/bottom)
+//          (w + 2·bx by h + 2·by is the picture box the supplier's designer prints)
+//   cols, rows; gx, gy = the gap between two cuts; top, right = from the page edge to the first cut
 const TPL = [
-  { id: 'c50', name: 'עיגול 50 מ״מ', sub: '15 בגיליון', shape: 'circle', w: 50, h: 50, bleed: 1.5, cols: 3, rows: 5, px: 60, py: 55 },
-  { id: 'c40', name: 'עיגול 40 מ״מ', sub: '24 בגיליון', shape: 'circle', w: 40, h: 40, bleed: 1.5, cols: 4, rows: 6, px: 47, py: 45 },
-  { id: 'c35', name: 'עיגול 35 מ״מ', sub: '35 בגיליון', shape: 'circle', w: 35, h: 35, bleed: 1.5, cols: 5, rows: 7, px: 38.5, py: 38 },
-  { id: 'bottle', name: 'מיתוג בקבוקים', sub: '6 בגיליון', shape: 'rect', w: 200, h: 40, bleed: 1.5, cols: 1, rows: 6, px: 0, py: 45 },
-  { id: 'bubbles', name: 'בועות סבון', sub: '8 בגיליון', shape: 'rect', w: 99, h: 65, bleed: 0, cols: 2, rows: 4, px: 101, py: 67 },
+  { id: 'c50', name: 'עיגול 50 מ״מ', sub: '15 בגיליון', shape: 'circle', w: 50, h: 50, bx: 1.75, by: 1.75, cols: 3, rows: 5, gx: 8, gy: 8, top: 7.25, right: 21.75 },
+  { id: 'c40', name: 'עיגול 40 מ״מ', sub: '24 בגיליון', shape: 'circle', w: 40, h: 40, bx: 1.75, by: 1.75, cols: 4, rows: 6, gx: 8, gy: 8, top: 7.75, right: 12.75 },
+  { id: 'c35', name: 'עיגול 35 מ״מ', sub: '35 בגיליון', shape: 'circle', w: 35, h: 35, bx: 1.5, by: 1.5, cols: 5, rows: 7, gx: 4, gy: 4, top: 13.5, right: 9.25 },
+  { id: 'bottle', name: 'מיתוג בקבוקים', sub: '6 בגיליון', shape: 'rect', w: 200, h: 40, bx: 6, by: 3, cols: 1, rows: 6, gx: 0, gy: 10, top: 4, right: 5 },
+  { id: 'bubbles', name: 'בועות סבון', sub: '8 בגיליון', shape: 'rect', w: 99, h: 65, bx: 2.25, by: 0.25, cols: 2, rows: 4, gx: 8, gy: 4.5, top: 9.75, right: 1.75 },
 ];
 const ST_COLORS = ['#7a1f3d', '#000000', '#ffffff', '#e0457b', '#b98a2e', '#1d5fa8', '#2e7d32'];
 const ST_FONTS = [['Arial', 'רגיל'], ['David', 'דוד'], ['FrankRuehl', 'פרנק-ריהל'], ['Gisha', 'גישה'], ['Segoe UI', 'מודרני']];
@@ -938,23 +938,19 @@ function stLoad() {
 // The admin can enter the measured layout of a sheet (stored in state.s as g_<id>_t / _r / _gx / _gy).
 function tplBase(id) { return TPL.find(t => t.id === (id || st.tpl)) || TPL[0]; }
 function tplGeom(t) {   // the four numbers the admin measures, from the built-in layout
-  const x0 = t.x0 != null ? t.x0 : (PAGE_W - ((t.cols - 1) * t.px + t.w)) / 2;
-  const y0 = t.y0 != null ? t.y0 : (PAGE_H - ((t.rows - 1) * t.py + t.h)) / 2;
-  return { t: y0, r: PAGE_W - x0 - ((t.cols - 1) * t.px + t.w), gx: t.cols > 1 ? t.px - t.w : 0, gy: t.rows > 1 ? t.py - t.h : 0 };
+  return { t: t.top, r: t.right, gx: t.cols > 1 ? t.gx : 0, gy: t.rows > 1 ? t.gy : 0 };
 }
 function tplOf(id) {
-  const b = tplBase(id), g = tplGeom(b), S = state.s, k = 'g_' + b.id + '_';
+  const b = tplBase(id), g = tplGeom(b), S = state.s, k = 'g2_' + b.id + '_';
   const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
   const top = num(S[k + 't'], g.t), right = num(S[k + 'r'], g.r), gx = num(S[k + 'gx'], g.gx), gy = num(S[k + 'gy'], g.gy);
   const px = b.w + gx, py = b.h + gy;
   return { ...b, px, py, y0: top, x0: PAGE_W - right - ((b.cols - 1) * px + b.w) };
 }
-function bleedSize(t) { return [t.w + 2 * t.bleed, t.h + 2 * t.bleed]; }
+function bleedSize(t) { return [t.w + 2 * t.bx, t.h + 2 * t.by]; }
 // top-left corner of every sticker's cut, numbered from the top right, row by row (Hebrew order)
 function tplCells(t) {
-  const x0 = t.x0 != null ? t.x0 : (PAGE_W - ((t.cols - 1) * t.px + t.w)) / 2;
-  const y0 = t.y0 != null ? t.y0 : (PAGE_H - ((t.rows - 1) * t.py + t.h)) / 2;
-  const cells = [];
+  const x0 = t.x0, y0 = t.y0, cells = [];
   for (let r = 0; r < t.rows; r++) for (let c = 0; c < t.cols; c++) cells.push({ x: x0 + (t.cols - 1 - c) * t.px, y: y0 + r * t.py });
   return cells;
 }
@@ -1004,7 +1000,7 @@ function stTextSvg(t) {
     if (w > avail) fs *= avail / w;
     style(fs);
     text.setAttribute('x', cx);
-    text.setAttribute('y', st.place === 'top' ? t.bleed + m + fs * 0.8 : t.bleed + t.h - m - fs * 0.22);
+    text.setAttribute('y', st.place === 'top' ? t.by + m + fs * 0.8 : t.by + t.h - m - fs * 0.22);
     text.textContent = txt; svg.appendChild(text);
   }
   return svg;
@@ -1032,7 +1028,7 @@ function stBuildSheet(mode) {   // 'print' | 'preview'
     const used = i >= R.from && i < R.to;
     if (used && (mode !== 'print' || st.images.length || st.text.trim())) {
       const I = st.images.length ? st.images[(i - R.from) % st.images.length] : null, d = stItem(t, I, mode);
-      d.style.left = (c.x - t.bleed + ox) + 'mm'; d.style.top = (c.y - t.bleed + oy) + 'mm';
+      d.style.left = (c.x - t.bx + ox) + 'mm'; d.style.top = (c.y - t.by + oy) + 'mm';
       sheet.appendChild(d);
     }
     if (mode === 'preview') {
@@ -1062,7 +1058,7 @@ function stTestSheet() {
 let kE = 1, stRaf = 0;
 function stRenderSoon() { if (!stRaf) stRaf = requestAnimationFrame(() => { stRaf = 0; stRender(); }); }
 function miniSheet(t) {
-  const cells = tplCells(t);
+  const cells = tplCells(tplOf(t.id));
   const shapes = cells.map(c => t.shape === 'circle'
     ? `<circle cx="${c.x + t.w / 2}" cy="${c.y + t.h / 2}" r="${t.w / 2}" fill="#f3c6d5"/>`
     : `<rect x="${c.x}" y="${c.y}" width="${t.w}" height="${t.h}" rx="3" fill="#f3c6d5"/>`).join('');
@@ -1084,7 +1080,7 @@ function stSync() {
   $('stTestTpl').value = t.id;
   { const g = tplGeom(t), r1 = v => Math.round(v * 10) / 10; $('gT').value = r1(g.t); $('gR').value = r1(g.r); $('gGX').value = r1(g.gx); $('gGY').value = r1(g.gy);
     $('gGX').disabled = t.cols < 2; $('gGY').disabled = t.rows < 2;
-    [['gT', 't'], ['gR', 'r'], ['gGX', 'gx'], ['gGY', 'gy']].forEach(([id, s]) => { const key = 'g_' + t.id + '_' + s; $(id).classList.toggle('changed', committed && state.s[key] !== committed[key]); }); }
+    [['gT', 't'], ['gR', 'r'], ['gGX', 'gx'], ['gGY', 'gy']].forEach(([id, s]) => { const key = 'g2_' + t.id + '_' + s; $(id).classList.toggle('changed', committed && state.s[key] !== committed[key]); }); }
   $('stCount').value = R.count; $('stCount').max = R.n - R.from; $('stStart').value = R.from + 1; $('stStart').max = R.n;
 }
 function stRender() {
@@ -1101,7 +1097,7 @@ function stRender() {
   kE = Math.min((ed.clientWidth - 60) / (bw * MM), (ed.clientHeight - 80) / (bh * MM));
   const wrap = el('div', 'edWrap', { position: 'absolute', left: '50%', top: '50%', width: bw + 'mm', height: bh + 'mm', transform: `translate(-50%,-50%) scale(${kE})` });
   const it = stItem(t, st.images[0] || null, 'preview'); it.style.left = '0'; it.style.top = '0';
-  wrap.append(it, cutEl(t, t.bleed, t.bleed, 'ed'));
+  wrap.append(it, cutEl(t, t.bx, t.by, 'ed'));
   ed.insertBefore(wrap, ed.firstChild);
 
   // the whole sheet, small
@@ -1209,8 +1205,8 @@ function wireStickers() {
   $('stTestTpl').addEventListener('change', e => { st.tpl = e.target.value; stSave(); stSync(); stRender(); });
   [['gT', 't'], ['gR', 'r'], ['gGX', 'gx'], ['gGY', 'gy']].forEach(([id, k]) => $(id).addEventListener('input', e => {
     const v = parseFloat(e.target.value); if (isNaN(v)) return;
-    state.s['g_' + st.tpl + '_' + k] = v; stRender();
-    $(id).classList.toggle('changed', state.s['g_' + st.tpl + '_' + k] !== committed['g_' + st.tpl + '_' + k]);
+    state.s['g2_' + st.tpl + '_' + k] = v; stRender();
+    $(id).classList.toggle('changed', state.s['g2_' + st.tpl + '_' + k] !== committed['g2_' + st.tpl + '_' + k]);
   }));
 }
 
