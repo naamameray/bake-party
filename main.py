@@ -142,7 +142,9 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_credit TEXT;")
     # JSON list of colours the customer picks from (edible pens, sugar paste...); NULL = no choice
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS color_options TEXT;")
-    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")   # JSON: the colours that ran out
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")
+    # The owner's weekly second look at what employees added: when she marked it checked
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS staff_reviewed_at TIMESTAMPTZ;")   # JSON: the colours that ran out
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON Products(barcode);")
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -4653,9 +4655,19 @@ def staff_products(sess: dict = Depends(require_staff)):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
-    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out FROM Products
+    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out,
+                          staff_reviewed_at IS NOT NULL FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
-    rows = cur.fetchall(); cur.close(); conn.close()
+    rows = cur.fetchall()
+    uploads = {}
+    if sess.get("role") == "admin":
+        # Who added it in the product chat (employees only) and when: the owner's weekly check
+        cur.execute("""SELECT DISTINCT ON (d.product_id) d.product_id, u.name, d.created_at
+                       FROM product_chat_drafts d JOIN users u ON u.id = d.user_id
+                       WHERE d.created_new AND d.product_id IS NOT NULL AND u.role <> 'admin'
+                       ORDER BY d.product_id, d.id;""")
+        uploads = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    cur.close(); conn.close()
     def main_of(cid):
         seen = set()
         while cid in cats and cats[cid]["parent"] and cid not in seen:
@@ -4665,7 +4677,9 @@ def staff_products(sess: dict = Depends(require_staff)):
     out = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
             "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
             "active": not r[6], "barcode": r[7], "pending_by": r[8],
-            "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9])} for r in rows]
+            "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9]),
+            **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat(), "reviewed": bool(r[11])}
+               if r[0] in uploads else {})} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
@@ -4742,11 +4756,13 @@ def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_sta
            "inactive": "UPDATE Products SET hidden = TRUE WHERE id = ANY(%s) RETURNING id;",
            "in_stock": "UPDATE Products SET stock_quantity = 100 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) <= 0 RETURNING id;",
            "out_of_stock": "UPDATE Products SET stock_quantity = 0 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) > 0 RETURNING id;",
-           "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;"}.get(body.action)
+           "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;",
+           "reviewed": "UPDATE Products SET staff_reviewed_at = NOW() WHERE id = ANY(%s) RETURNING id;",
+           "unreviewed": "UPDATE Products SET staff_reviewed_at = NULL WHERE id = ANY(%s) RETURNING id;"}.get(body.action)
     if not sql:
         raise HTTPException(status_code=400, detail="פעולה לא מוכרת")
-    if body.action == "delete" and sess.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="רק המנהלת יכולה למחוק מוצרים")
+    if body.action in ("delete", "reviewed", "unreviewed") and sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="רק המנהלת יכולה למחוק מוצרים" if body.action == "delete" else "רק למנהלת")
     conn = get_conn(); cur = conn.cursor()
     cur.execute(sql, (ids,))
     changed = [r[0] for r in cur.fetchall()]
