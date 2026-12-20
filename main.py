@@ -10668,9 +10668,12 @@ def _pc_process(draft_id, user, channel):
         weight = int(round(ai["size_amount"])) if unit in ("g", "ml") and ai.get("size_amount") else None
         cat_ids = [c for c in (ai.get("category_id"), ai.get("second_category_id")) if c]
         is_admin = user.get("role") == "admin"
-        needs_review = not is_admin or not cat_ids
         who = (user.get("name") or "צ'אט")[:100]
         conn = get_conn(); cur = conn.cursor()
+        _m, _how, cands = _match_line({"suggested_name": name}, _load_catalog(cur), {}, {})
+        maybe = cands[0] if cands and cands[0]["score"] >= 0.7 else None
+        review_reasons = _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin)
+        needs_review = bool(review_reasons)
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
                                              barcode, size_unit, hidden, pending_by)
                        VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
@@ -10680,15 +10683,14 @@ def _pc_process(draft_id, user, channel):
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
-        catalog = [p for p in _load_catalog(cur) if p["id"] != pid]
-        _m, _how, cands = _match_line({"suggested_name": name}, catalog, {}, {})
-        maybe = cands[0] if cands and cands[0]["score"] >= 0.7 else None
         cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = TRUE, updated_at = NOW() WHERE id = %s;",
                     (pid, draft_id))
         conn.commit()
         p = _pc_product_info(cur, pid)
         cur.close(); conn.close()
-        _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence")})
+        _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence"),
+                                                              "auto_approved": not is_admin and not needs_review,
+                                                              "review_reasons": review_reasons})
         head = ("✅ נוסף לאתר!" if not needs_review else
                 "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר." if cat_ids else
                 "✅ נשמר, אבל לא מצאתי קטגוריה מתאימה. המנהלת תבחר אחת ואז הוא יופיע באתר.")
@@ -10699,7 +10701,8 @@ def _pc_process(draft_id, user, channel):
             msg += f"\n\n⚠️ אולי זה אותו מוצר כמו \"{maybe['name']}\" שכבר באתר?"
         msg += "\n\nמשהו לא נכון? כתוב לי מה לתקן (למשל \"המשקל 500 גרם\"). \"בטל\" מוריד אותו מהאתר."
         _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
-        threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe), daemon=True).start()
+        threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
+                         kwargs={"reasons": review_reasons, "auto": not is_admin and not needs_review}, daemon=True).start()
     except Exception as e:
         print(f"[PRODUCT-CHAT] draft {draft_id} failed: {e}")
         conn = get_conn(); cur = conn.cursor()
@@ -10707,6 +10710,32 @@ def _pc_process(draft_id, user, channel):
         conn.commit(); cur.close(); conn.close()
         reason = str(e) if isinstance(e, RuntimeError) else "תקלה זמנית"
         _pc_say(uid, f"❌ לא הצלחתי להוסיף את המוצר ({reason}). אפשר לשלוח את התמונות והמחיר שוב.", channel=channel)
+
+PC_AUTO_APPROVE = os.environ.get("PRODUCT_CHAT_AUTO_APPROVE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+def _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin):
+    """Why a product from the chat should wait for the owner. Empty = it goes live right away.
+    An admin's products always go live when they have a category; an employee's go live only when
+    the automatic check finds nothing to look at (and auto-approve is on)."""
+    reasons = []
+    if not cat_ids:
+        reasons.append("לא מצאתי קטגוריה מתאימה")
+    if is_admin:
+        return reasons
+    if not PC_AUTO_APPROVE:
+        return reasons + ["אישור אוטומטי כבוי"]
+    if ai.get("confidence") != "high":
+        reasons.append("ה-AI לא היה בטוח בכל הפרטים")
+    if ai.get("note"):
+        reasons.append(f"הערת ה-AI: {ai['note']}")
+    if not name or name == "מוצר חדש":
+        reasons.append("לא זוהה שם למוצר")
+    if not (1 <= price <= 1500):
+        reasons.append(f"מחיר חריג (₪{price:.2f})")
+    # Same name with another barcode is fine (another colour or flavour); without a barcode we can't tell.
+    if maybe and not barcode:
+        reasons.append(f"אולי כפילות של \"{maybe['name']}\" (אין ברקוד להשוואה)")
+    return reasons
 
 def _pc_wolt_lines(p):
     sku = wolt_sku(p["id"])
@@ -10721,7 +10750,7 @@ def _pc_wolt_lines(p):
         lines.append(f"גודל: {_pc_size_text(p)}")
     return lines
 
-def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None):
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False):
     """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
@@ -10738,6 +10767,10 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None):
     lines = _pc_wolt_lines(p)
     if p["pending"]:
         lines.insert(1, "⏳ המוצר מחכה לאישור שלך באפליקציית המוצרים לפני שהוא מופיע באתר.")
+        for i, r in enumerate(reasons or []):
+            lines.insert(2 + i, f"• למה לבדוק: {r}")
+    elif auto:
+        lines.insert(1, "✔️ הבדיקה האוטומטית עברה והמוצר כבר באתר.")
     if note:
         lines.append(f"הערה: {note}")
     if maybe:
