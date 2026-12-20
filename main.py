@@ -10350,6 +10350,15 @@ def _pc_schedule(user, channel):
         _pc_check(user, channel)
     threading.Thread(target=later, daemon=True).start()
 
+# Simple mode (the default): every 2 photos + price become a new product. The bot doesn't look for the product
+# in the shop (by barcode or name) and doesn't send the owner's questions; duplicates are checked later by the
+# owner. PRODUCT_CHAT_MATCH_EXISTING=1 / PRODUCT_CHAT_QUESTIONS=1 turn those back on.
+def _pc_flag(name):
+    return os.environ.get(name, "0").strip().lower() in ("1", "true", "yes", "on")
+
+PC_MATCH_EXISTING = _pc_flag("PRODUCT_CHAT_MATCH_EXISTING")
+PC_QUESTIONS = _pc_flag("PRODUCT_CHAT_QUESTIONS")
+
 def _pc_check(user, channel):
     uid = user["user_id"]
     conn = get_conn(); cur = conn.cursor()
@@ -10361,7 +10370,7 @@ def _pc_check(user, channel):
             msg = "קיבלתי את המחיר 👍 עכשיו שלח תמונה של המוצר 📷" if d["price"] else None
         elif d["price"] is None and not d["barcode"] and len(d["photos"]) < 2 and not d["no_barcode"]:
             msg = "קיבלתי 👍 עכשיו צלם את הברקוד 🔢 וכתוב את המחיר באתר (למשל 24.90)"
-        elif d["price"] is None and os.environ.get("ANTHROPIC_API_KEY") and _pc_mark_looked_up(cur, d["id"]):
+        elif d["price"] is None and PC_MATCH_EXISTING and os.environ.get("ANTHROPIC_API_KEY") and _pc_mark_looked_up(cur, d["id"]):
             # Photos without a price: first check if it's already in the shop (when photographing the whole
             # store to add barcodes, most products are). Found: the barcode is added to it. Not found: price.
             conn.commit()
@@ -10461,7 +10470,7 @@ def _pc_handle_photo(user, data, channel="web"):
             conn.commit()
             _pc_say(user["user_id"], "יש כבר מספיק תמונות למוצר הזה. כתוב את המחיר, או \"בטל\" כדי להתחיל מחדש.", channel=channel)
             return
-        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None)
+        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None) if PC_MATCH_EXISTING else None
         if existing:
             # Already in the shop: answer right away. The photos stay with the draft, so "להוסיף" can still add it
             # (another colour or flavour may share the barcode).
@@ -10775,7 +10784,7 @@ def _pc_process(draft_id, user, channel):
         for u in json.loads(photos_json or "[]"):
             with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
                 photos.append(f.read())
-        existing = None if force_new else _pc_find_barcode(cur, barcode)
+        existing = None if force_new or not PC_MATCH_EXISTING else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10791,7 +10800,7 @@ def _pc_process(draft_id, user, channel):
         ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
-        existing = None if force_new else _pc_find_barcode(cur, barcode)
+        existing = None if force_new or not PC_MATCH_EXISTING else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10804,7 +10813,7 @@ def _pc_process(draft_id, user, channel):
         who = (user.get("name") or "צ'אט")[:100]
         conn = get_conn(); cur = conn.cursor()
         _m, _how, cands = _match_line({"suggested_name": name}, _load_catalog(cur), {}, {})
-        if _m and barcode and not _m.get("barcode") and not force_new:
+        if PC_MATCH_EXISTING and _m and barcode and not _m.get("barcode") and not force_new:
             # The same product is already in the shop without a barcode: add the barcode to it, not a copy
             cur.close(); conn.close()
             _pc_attach(user, draft_id, _m["id"], barcode, json.loads(photos_json or "[]"), channel)
@@ -10812,7 +10821,7 @@ def _pc_process(draft_id, user, channel):
                 _pc_actions[uid].update(type="update_price", price=price, at=time_module.time())
                 _pc_say(uid, f"באתר הוא ב-₪{_m['price']:.2f}. לעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\"", product_id=_m["id"], channel=channel)
             return
-        maybe = cands[0] if cands and cands[0]["score"] >= 0.7 else None
+        maybe = cands[0] if PC_MATCH_EXISTING and cands and cands[0]["score"] >= 0.7 else None
         review_reasons = _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin)
         needs_review = bool(review_reasons)
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
@@ -11090,6 +11099,8 @@ def _pc_update_act(uid):
     if act and act["type"] in ("update", "update_pick", "update_ask") and time_module.time() - act["at"] < PC_UPDATE_MINUTES * 60:
         return act
     # An open question from the owner keeps its product "being updated" until he answers ("סיום" / "דלג")
+    if not PC_QUESTIONS:
+        return None
     conn = get_conn(); cur = conn.cursor()
     cur.execute("""SELECT id, product_id FROM product_chat_questions WHERE user_id = %s AND status = 'asked'
                      AND asked_at > NOW() - make_interval(mins => %s) ORDER BY asked_at DESC LIMIT 1;""", (uid, PC_UPDATE_MINUTES))
@@ -11128,7 +11139,7 @@ PC_RESUME_WORDS = {"שאלה", "שאלות", "המשך", "להמשיך", "מה �
 
 def _pc_question_resume(user, low, channel):
     """"שאלה": sends again the question he left open (or the next one), so his next photo or text answers it."""
-    if low not in PC_RESUME_WORDS:
+    if not PC_QUESTIONS or low not in PC_RESUME_WORDS:
         return False
     uid = user["user_id"]
     conn = get_conn(); cur = conn.cursor()
@@ -11164,6 +11175,17 @@ async def _pc_questions_loop():
 @app.on_event("startup")
 async def _start_pc_questions():
     import asyncio
+    if not PC_QUESTIONS:
+        # Off: questions still waiting are cancelled, so nothing is sent later by surprise
+        try:
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE product_chat_questions SET status = 'skipped', done_at = NOW() WHERE status IN ('waiting', 'asked');")
+            if cur.rowcount:
+                print(f"[PRODUCT-CHAT] questions off: cancelled {cur.rowcount}")
+            conn.commit(); cur.close(); conn.close()
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] cancelling questions: {e}")
+        return
     asyncio.create_task(_pc_questions_loop())
 
 def _pc_busy(cur, uid):
@@ -11184,9 +11206,11 @@ def _pc_question_done(uid, question_id, status="done"):
 def _pc_ask_next(uid, force=False):
     """Sends the open question, or the next one. The product it is about becomes "being updated" for the next
     10 minutes (longer while he keeps answering), so a photo, a barcode photo, a price or a new name he sends
-    goes to that product. Nothing is sent while he's busy adding something else; a question he left
+    goes to that product. Only when PRODUCT_CHAT_QUESTIONS is on. Nothing is sent while he's busy adding something else; a question he left
     unanswered is sent again only once he's back (wrote in the last hour) and at most every 30 minutes.
     The loop below retries every 2 minutes."""
+    if not PC_QUESTIONS:
+        return
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT 1 FROM product_chat_questions WHERE user_id = %s AND status = 'asked' AND asked_at > NOW() - make_interval(mins => %s);",
                 (uid, PC_UPDATE_MINUTES))
@@ -11648,6 +11672,8 @@ class ProductChatQuestions(BaseModel):
 def product_chat_questions(body: ProductChatQuestions, sess: dict = Depends(require_admin)):
     """The owner's questions about products already in the shop (a missing barcode, a name that isn't clear).
     Each goes to whoever added the product in the chat, one at a time: the next is sent after "סיום" or "דלג"."""
+    if not PC_QUESTIONS:
+        raise HTTPException(status_code=400, detail="שאלות לעובדים כבויות (PRODUCT_CHAT_QUESTIONS)")
     if not body.items or len(body.items) > 100:
         raise HTTPException(status_code=400, detail="צריך בין שאלה אחת ל-100")
     conn = get_conn(); cur = conn.cursor()
