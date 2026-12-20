@@ -7921,12 +7921,14 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
                     headers={"Content-Disposition": 'attachment; filename="bake-party-new-products-for-wolt.zip"',
                              "X-Summary": json.dumps(summary), "Access-Control-Expose-Headers": "X-Summary", "Cache-Control": "no-store"})
 
-# --- Weekly "new products for Wolt" agent ---
-# Wolt doesn't let the API add items: new items go to Wolt's platform team as a file. Every Sunday morning the
-# site checks what's on Wolt, builds that file for the products added since (price = site price + 30%, rounded
-# up to .00/.50/.90) and emails it to the admins, ready to forward. Nothing is sent to Wolt by the site.
+# --- "New products for Wolt" agent ---
+# Wolt doesn't let the API add items: new items go to Wolt's platform team as a file. Whenever products are
+# added to the site (after a 30-minute quiet period, so an editing session becomes one email), the site checks
+# what's on Wolt, builds that file (price = site price + 30%, rounded up to .00/.50/.90) and emails it to the
+# admins, or straight to Wolt's saved address with a copy to the admins.
 WOLT_WEEKLY_KEY, WOLT_WEEKLY_LAST_KEY = "wolt_weekly_enabled", "wolt_weekly_last"
-WOLT_WEEKLY_DAY, WOLT_WEEKLY_HOURS = 6, (9, 14)        # Sunday (Mon=0), between 9:00 and 14:00 Israel time
+WOLT_AGENT_SEEN_KEY = "wolt_agent_seen"                # candidates already checked against Wolt (not re-read for them)
+WOLT_AGENT_HOURS = (8, 22)                             # emails only between 8:00 and 22:00 Israel time, not on Saturday
 WOLT_WEEKLY_MAX_PRODUCTS = 150                         # more means the site doesn't see what's on Wolt: don't send
 
 WOLT_WEEKLY_TO_KEY = "wolt_weekly_to"                  # Wolt's platform team address (optional; else the admins forward it)
@@ -7964,28 +7966,43 @@ def _wolt_menu_for_agent():
     return _wolt_known()
 
 def run_wolt_weekly_new_products(now=None, force=False):
-    """The weekly run. Returns a result dict (for the admin's "send now" and for tests)."""
+    """One run of the agent (every few minutes, and the admin's "send now"). Returns a result dict."""
     now = now or datetime.now(ISRAEL_TZ)
     conn = get_conn(); cur = conn.cursor()
     try:
-        if not force:
-            if not _wolt_weekly_enabled(cur):
-                return {"skipped": "off"}
-            if now.weekday() != WOLT_WEEKLY_DAY or not (WOLT_WEEKLY_HOURS[0] <= now.hour < WOLT_WEEKLY_HOURS[1]):
-                return {"skipped": "not_now"}
-            if _setting_get(cur, WOLT_WEEKLY_LAST_KEY) == now.date().isoformat():
-                return {"skipped": "done_today"}
-            # Claim this week's run first, so two server instances don't both send
-            _setting_set(cur, WOLT_WEEKLY_LAST_KEY, now.date().isoformat()); conn.commit()
+        if not force and not _wolt_weekly_enabled(cur):
+            return {"skipped": "off"}
+        if not force and (now.weekday() == 5 or not (WOLT_AGENT_HOURS[0] <= now.hour < WOLT_AGENT_HOURS[1])):
+            return {"skipped": "quiet_hours"}
         if not _email_configured():
             return {"skipped": "email_not_configured"}
         # Same default as the manual export: products added to the site since the shop connected to Wolt
         cur.execute("SELECT MIN(connected_at) FROM wolt_connection WHERE status = 'active';")
         since = cur.fetchone()[0]
+        if since is None:
+            return {"skipped": "not_connected"}
+        # Cheap check first (no call to Wolt): listed products not sent yet, added since then, none in the last
+        # 30 minutes (still being edited), and not all of them already checked against Wolt in an earlier run
+        cur.execute("""SELECT id, created_at FROM Products WHERE wolt_exported_at IS NULL AND created_at >= %s
+                         AND NOT COALESCE(hidden, FALSE) AND pending_by IS NULL AND category_id IS NOT NULL;""",
+                    (since.astimezone(ISRAEL_TZ).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0),))
+        cands = cur.fetchall()
+        seen = set(json.loads(_setting_get(cur, WOLT_AGENT_SEEN_KEY) or "[]"))
+        if not force:
+            fresh = [r for r in cands if r[0] not in seen]
+            if not fresh:
+                return {"skipped": "nothing_new"}
+            cur.execute("SELECT MAX(created_at) > NOW()::timestamp - INTERVAL '30 minutes' FROM Products;")
+            if cur.fetchone()[0]:
+                return {"skipped": "still_editing"}
+            # Claim this run first, so two server instances don't both send
+            cur.execute("SELECT value FROM settings WHERE key = %s FOR UPDATE;", (WOLT_WEEKLY_LAST_KEY,))
+            last = cur.fetchone()
+            if last and last[0] and (datetime.now(timezone.utc) - datetime.fromisoformat(last[0])).total_seconds() < 300:
+                conn.rollback(); return {"skipped": "running"}
+        _setting_set(cur, WOLT_WEEKLY_LAST_KEY, datetime.now(timezone.utc).isoformat()); conn.commit()
     finally:
         cur.close(); conn.close()
-    if since is None:
-        return {"skipped": "not_connected"}
     known = _wolt_menu_for_agent()
     if not known:
         return {"skipped": "wolt_menu_unknown"}
@@ -7998,6 +8015,11 @@ def run_wolt_weekly_new_products(now=None, force=False):
         admins = [r[0] for r in cur.fetchall()]
     finally:
         cur.close(); conn.close()
+    # Remember what was checked, so products that turned out to be on Wolt (or look like a Wolt item)
+    # don't make the agent read Wolt's menu again every few minutes
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, WOLT_AGENT_SEEN_KEY, json.dumps(sorted(seen | {r[0] for r in cands})[-5000:])); conn.commit()
+    cur.close(); conn.close()
     if not rows:
         return {"skipped": "nothing_new", "maybe": len(maybe)}
     if len(rows) > WOLT_WEEKLY_MAX_PRODUCTS:
@@ -8008,7 +8030,7 @@ def run_wolt_weekly_new_products(now=None, force=False):
     if len(blob) > _BACKUP_EMAIL_MAX:
         blob, no_image = _wolt_new_products_zip(rows, maybe, with_images=False)
         photos_note = "התמונות גדולות מדי למייל ולכן לא צורפו. אפשר להוריד אותן מהעוזר לוולט באתר."
-    lines = [f"השבוע נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט. הקובץ המצורף מוכן לשליחה להדסה מוולט.",
+    lines = [(f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + " הקובץ המצורף מוכן לשליחה להדסה מוולט.",
              "המחיר בקובץ הוא המחיר באתר ועוד 30%, מעוגל למעלה (ל-.00, ל-.50 או ל-.90).",
              "מה לעשות: להעביר את המייל הזה (עם הקובץ) לצוות הפלטפורמה של וולט."]
     if no_image:
@@ -8017,7 +8039,7 @@ def run_wolt_weekly_new_products(now=None, force=False):
         lines.append(photos_note)
     if maybe:
         lines.append(f"{len(maybe)} מוצרים לא נכנסו כי יש בוולט מוצר בשם דומה מאוד. הם בקובץ \"לבדיקה\" בתוך ה-ZIP, לא לשליחה.")
-    lines.append("מוצר שנשלח כאן לא יישלח שוב בשבוע הבא. כשוולט יוסיפו אותו, המחיר והמלאי שלו יתעדכנו מהאתר לבד.")
+    lines.append("מוצר שנשלח כאן לא יישלח שוב. כשוולט יוסיפו אותו, המחיר והמלאי שלו יתעדכנו מהאתר לבד.")
     name = f"bake-party-new-products-for-wolt-{now:%Y-%m-%d}.zip"
     sent = 0
     wolt_to = (_wolt_weekly_to() or "").strip()
@@ -8030,10 +8052,10 @@ def run_wolt_weekly_new_products(now=None, force=False):
                                SITE_URL.rstrip("/"), button="לאתר של Bake & Party", attachments=[(name, blob)])
         if not ok:
             return {"skipped": "email_failed", "products": len(rows)}
-        lines[0] = f"השבוע נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט. הקובץ נשלח ישר אל {wolt_to}, וזה העותק שלך."
+        lines[0] = (f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + f" הקובץ נשלח ישר אל {wolt_to}, וזה העותק שלך."
         lines[2] = "אין צורך לעשות כלום."
     for to in admins:
-        if _send_order_email(to, f"🛵 {len(rows)} מוצרים חדשים לוולט – Bake & Party", lines,
+        if _send_order_email(to, (f"🛵 מוצר חדש לוולט: {rows[0]['name']}" if len(rows) == 1 else f"🛵 {len(rows)} מוצרים חדשים לוולט – Bake & Party"), lines,
                              SITE_URL.rstrip("/") + "/wolt-helper", button="לעוזר וולט באתר", attachments=[(name, blob)]):
             sent += 1
     if not sent and not wolt_to:
@@ -8053,7 +8075,7 @@ async def _wolt_weekly_loop():
             await asyncio.get_event_loop().run_in_executor(None, run_wolt_weekly_new_products)
         except Exception as e:
             print(f"[WOLT] weekly new products error: {e}")
-        await asyncio.sleep(1800)
+        await asyncio.sleep(300)
 
 class WoltWeeklyBody(BaseModel):
     enabled: Optional[bool] = None
