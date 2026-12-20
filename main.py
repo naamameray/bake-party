@@ -748,6 +748,7 @@ try:
         );
         CREATE INDEX IF NOT EXISTS product_chat_drafts_user ON product_chat_drafts (user_id, status);
         ALTER TABLE product_chat_drafts ADD COLUMN IF NOT EXISTS force_new BOOLEAN NOT NULL DEFAULT FALSE;  -- he said it's another product
+        ALTER TABLE product_chat_drafts ADD COLUMN IF NOT EXISTS review TEXT;  -- JSON: what he still has to fill in before it goes live
     """)
     # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
     init_cur.execute("""
@@ -10489,6 +10490,8 @@ def _pc_handle_text(user, text, channel="web"):
     low = text.lower().strip(" .!")
     if _pc_update_text(user, text, low, channel):
         return
+    if _pc_review_text(user, text, low, channel):
+        return
     conn = get_conn(); cur = conn.cursor()
     try:
         d = _pc_draft(cur, uid, channel, create=False)
@@ -10720,26 +10723,35 @@ def _pc_process(draft_id, user, channel):
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
-        cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = TRUE, updated_at = NOW() WHERE id = %s;",
-                    (pid, draft_id))
+        asks = [r["ask"] for r in review_reasons if r.get("ask")]
+        he_answers = bool(asks) and all(r.get("ask") for r in review_reasons)   # he can fill it all in himself
+        cur.execute("""UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = TRUE, review = %s, updated_at = NOW()
+                       WHERE id = %s;""", (pid, json.dumps(review_reasons, ensure_ascii=False) if asks else None, draft_id))
         conn.commit()
         p = _pc_product_info(cur, pid)
         cur.close(); conn.close()
+        texts = [r["text"] for r in review_reasons]
         _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence"),
                                                               "auto_approved": not is_admin and not needs_review,
-                                                              "review_reasons": review_reasons})
-        head = ("✅ נוסף לאתר!" if not needs_review else
-                "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר." if cat_ids else
-                "✅ נשמר, אבל לא מצאתי קטגוריה מתאימה. המנהלת תבחר אחת ואז הוא יופיע באתר.")
-        msg = head + "\n" + _pc_card(p)
-        if ai.get("note"):
-            msg += f"\n\n📝 {ai['note']}"
-        if maybe:
-            msg += f"\n\n⚠️ אולי זה אותו מוצר כמו \"{maybe['name']}\" שכבר באתר?"
-        msg += "\n\nמשהו לא נכון? כתוב לי מה לתקן (למשל \"המשקל 500 גרם\"). \"בטל\" מוריד אותו מהאתר."
+                                                              "review_reasons": texts})
+        if not needs_review:
+            msg = "✅ נוסף לאתר!\n" + _pc_card(p)
+            if ai.get("note"):
+                msg += f"\n\n📝 {ai['note']}"
+            msg += "\n\nמשהו לא נכון? כתוב לי מה לתקן (למשל \"המשקל 500 גרם\"). \"בטל\" מוריד אותו מהאתר."
+        elif asks:
+            msg = ("⏸️ שמרתי, אבל המוצר עוד לא באתר. צריך ממך עוד פרט" + ("ים" if len(asks) > 1 else "") + ":\n" + _pc_card(p)
+                   + "\n\n" + "\n\n".join(asks) + "\n\nכשתשלים, הוא יעלה לאתר לבד. \"בטל\" מוחק אותו.")
+        else:
+            msg = "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר.\n" + _pc_card(p)
         _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
-        threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
-                         kwargs={"reasons": review_reasons, "auto": not is_admin and not needs_review}, daemon=True).start()
+        if he_answers:
+            # The owner hears about it once it's complete (or sees it waiting in the app)
+            threading.Thread(target=push_to_admins, args=("⏳ מוצר מהצ'אט מחכה לפרטים", f"{who}: {name[:50]} · {texts[0][:60]}", "/app#pending"),
+                             daemon=True).start()
+        else:
+            threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
+                             kwargs={"reasons": texts, "auto": not is_admin and not needs_review}, daemon=True).start()
     except Exception as e:
         print(f"[PRODUCT-CHAT] draft {draft_id} failed: {e}")
         conn = get_conn(); cur = conn.cursor()
@@ -10751,28 +10763,116 @@ def _pc_process(draft_id, user, channel):
 PC_AUTO_APPROVE = os.environ.get("PRODUCT_CHAT_AUTO_APPROVE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 def _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin):
-    """Why a product from the chat should wait for the owner. Empty = it goes live right away.
-    An admin's products always go live when they have a category; an employee's go live only when
-    the automatic check finds nothing to look at (and auto-approve is on)."""
+    """What has to be checked before a product from the chat goes live: [{"code", "text", "ask"}].
+    Empty = it goes live right away. An admin's products go live when they have a category; an employee's
+    only when the automatic check finds nothing (and auto-approve is on). "ask" is the question the bot sends
+    him; once he answers all of them the product goes live by itself. Codes without "ask" wait for the owner."""
     reasons = []
     if not cat_ids:
-        reasons.append("לא מצאתי קטגוריה מתאימה")
+        reasons.append({"code": "category", "text": "לא מצאתי קטגוריה מתאימה",
+                        "ask": "🗂 לא מצאתי לו קטגוריה. לאיזו קטגוריה הוא שייך? (למשל \"קטגוריה: סוכריות\")"})
     if is_admin:
         return reasons
     if not PC_AUTO_APPROVE:
-        return reasons + ["אישור אוטומטי כבוי"]
-    if ai.get("confidence") != "high":
-        reasons.append("ה-AI לא היה בטוח בכל הפרטים")
-    if ai.get("needs_review"):
-        reasons.append(f"ה-AI ביקש לבדוק: {ai.get('note') or 'חלק מהפרטים לא ודאיים'}")
+        return reasons + [{"code": "off", "text": "אישור אוטומטי כבוי", "ask": None}]
+    if ai.get("confidence") != "high" or ai.get("needs_review"):
+        what = ai.get("note") or "חלק מהפרטים לא היו ברורים לי בתמונה"
+        reasons.append({"code": "ai", "text": f"ה-AI לא היה בטוח: {what}",
+                        "ask": f"🔎 {what}\nכתוב לי את הפרטים הנכונים (למשל \"השם: ...\", \"משקל 200 גרם\"), או \"נכון\" אם הכול בסדר."})
     if not name or name == "מוצר חדש":
-        reasons.append("לא זוהה שם למוצר")
+        reasons.append({"code": "name", "text": "לא זוהה שם למוצר", "ask": "📝 לא הצלחתי לקרוא את שם המוצר. איך קוראים לו? (למשל \"השם: ...\")"})
     if not (1 <= price <= 1500):
-        reasons.append(f"מחיר חריג (₪{price:.2f})")
+        reasons.append({"code": "price", "text": f"מחיר חריג (₪{price:.2f})",
+                        "ask": f"💰 המחיר ₪{price:.2f} נראה לי חריג. הוא נכון? כתוב \"נכון\" או את המחיר הנכון."})
     # Same name with another barcode is fine (another colour or flavour); without a barcode we can't tell.
     if maybe and not barcode:
-        reasons.append(f"אולי כפילות של \"{maybe['name']}\" (אין ברקוד להשוואה)")
+        reasons.append({"code": "dup", "text": f"אולי כפילות של \"{maybe['name']}\" (אין ברקוד להשוואה)",
+                        "ask": f"👀 יש כבר באתר מוצר דומה: \"{maybe['name']}\". זה מוצר אחר? כתוב \"מוצר אחר\". אם זה אותו מוצר, כתוב \"בטל\"."})
     return reasons
+
+PC_OTHER_WORDS = ("מוצר אחר", "זה אחר", "זה מוצר אחר", "לא אותו", "שונה", "אחר")
+PC_OK_WORDS = {"נכון", "בסדר", "הכל בסדר", "הכול בסדר", "תקין", "הכל נכון", "הכול נכון", "כן", "כן נכון", "אישור", "מאשר", "👍"}
+
+def _pc_open_review(cur, uid):
+    """The product of his that waits for his answers: (draft id, product id, reasons), or None."""
+    cur.execute("""SELECT d.id, d.product_id, d.review FROM product_chat_drafts d JOIN Products p ON p.id = d.product_id
+                   WHERE d.user_id = %s AND d.status = 'done' AND d.created_new AND d.review IS NOT NULL
+                     AND p.pending_by IS NOT NULL AND d.updated_at > NOW() - INTERVAL '2 days'
+                   ORDER BY d.id DESC LIMIT 1;""", (uid,))
+    r = cur.fetchone()
+    return (r[0], r[1], json.loads(r[2])) if r else None
+
+def _pc_review_text(user, text, low, channel):
+    """His answer about a product that waits for details. False = not about it."""
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    open_ = _pc_open_review(cur, uid)
+    d = _pc_draft(cur, uid, channel, create=False)
+    cur.close(); conn.close()
+    if not open_ or (d and (d["photos"] or d["price"] is not None)) or low in PC_CANCEL_WORDS:
+        return False
+    draft_id, pid, reasons = open_
+    codes = {r["code"] for r in reasons}
+    if _pc_price(text) is not None and "price" not in codes and not re.search(r"[א-ת]{3,}", re.sub(r"מחיר|שקלים|שקל", "", text)):
+        return False                               # a bare price starts the next product
+    resolved = set()
+    if any(w == low or low.startswith(w) for w in PC_OTHER_WORDS):
+        resolved.add("dup")
+    if low in PC_OK_WORDS:
+        resolved |= {"price", "ai"}
+    if resolved:
+        _pc_review_update(user, draft_id, pid, reasons, resolved, channel)
+        return True
+    def correct_then_check():
+        conn = get_conn(); cur = conn.cursor()
+        before = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        changed = _pc_correct(user, pid, text, channel)
+        if not changed:
+            return
+        conn = get_conn(); cur = conn.cursor()
+        after = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        done = {"ai"}
+        if after["category_id"]:
+            done.add("category")
+        if after["name"] != before["name"] and after["name"] not in ("", "מוצר חדש"):
+            done.add("name")
+        if after["price"] != before["price"] and 1 <= after["price"] <= 1500:
+            done.add("price")
+        _pc_review_update(user, draft_id, pid, reasons, done, channel)
+    threading.Thread(target=correct_then_check, daemon=True).start()
+    return True
+
+def _pc_review_update(user, draft_id, pid, reasons, resolved, channel):
+    """Drops what he answered; when nothing he can answer is left, the product goes live."""
+    uid = user["user_id"]
+    left = [r for r in reasons if r["code"] not in resolved]
+    conn = get_conn(); cur = conn.cursor()
+    live = not left
+    if live:
+        cur.execute("UPDATE Products SET hidden = FALSE, pending_by = NULL WHERE id = %s AND pending_by IS NOT NULL RETURNING image_url;", (pid,))
+        r = cur.fetchone()
+        live = bool(r)
+        cur.execute("UPDATE product_chat_drafts SET review = NULL, updated_at = NOW() WHERE id = %s;", (draft_id,))
+    else:
+        cur.execute("UPDATE product_chat_drafts SET review = %s, updated_at = NOW() WHERE id = %s;", (json.dumps(left, ensure_ascii=False), draft_id))
+    conn.commit()
+    p = _pc_product_info(cur, pid)
+    cur.close(); conn.close()
+    if live:
+        _audit(user, "product_chat_completed", "product", pid, {"name": p["name"]})
+        _pc_say(uid, "✅ תודה! עכשיו הכול ברור והמוצר עלה לאתר:\n" + _pc_card(p), image_url=p["image"], product_id=pid, channel=channel)
+        wide = (p["image"] or "")[:-4] + "-wide.jpg" if p["image"] else None
+        threading.Thread(target=_pc_notify_owner, args=(pid, user.get("name") or "", wide),
+                         kwargs={"reasons": [], "auto": True}, daemon=True).start()
+        return
+    asks = [r["ask"] for r in left if r.get("ask")]
+    if asks:
+        _pc_say(uid, ("תודה 👍 עוד דבר אחד לפני שהמוצר עולה:\n" if len(asks) == 1 else "תודה 👍 עוד כמה דברים לפני שהמוצר עולה:\n")
+                + "\n\n".join(asks), product_id=pid, channel=channel)
+    else:
+        _pc_say(uid, "תודה 👍 המוצר יעלה לאתר אחרי שהמנהלת תאשר.", product_id=pid, channel=channel)
 
 def _pc_wolt_lines(p):
     sku = wolt_sku(p["id"])
@@ -10833,11 +10933,13 @@ def _pc_correct(user, pid, text, channel, notify=False):
         cur.close(); conn.close()
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if not p or not api_key:
-            return _pc_say(uid, PC_HELP, channel=channel)
+            _pc_say(uid, PC_HELP, channel=channel)
+            return False
         out = product_chat.correction({k: p[k] for k in ("name", "price", "category", "weight", "unit", "units", "description", "barcode")},
                                       text, _flat_categories(), api_key)
         if not out.get("is_correction"):
-            return _pc_say(uid, out.get("reply") or PC_HELP, channel=channel)
+            _pc_say(uid, out.get("reply") or PC_HELP, channel=channel)
+            return False
         sets, vals = [], []
         if out.get("name"):
             sets.append("name = %s"); vals.append(" ".join(out["name"].split())[:300])
@@ -10865,12 +10967,16 @@ def _pc_correct(user, pid, text, channel, notify=False):
         p = _pc_product_info(cur, pid)
         cur.close(); conn.close()
         _audit(user, "product_chat_fix", "product", pid, {"text": text[:200]})
-        _pc_say(uid, (out.get("reply") or "תיקנתי ✅") + "\n" + _pc_card(p), product_id=pid, channel=channel)
+        _pc_say(uid, (out.get("reply") or "תיקנתי ✅") + "\n" + _pc_card(p)
+                + ("\n\nהכול תקין? כתוב \"סיום\". אפשר גם לשלוח עוד שינוי." if notify else ""), product_id=pid, channel=channel)
+        changed = bool(sets) or bool(out.get("category_id"))
         if notify and sets:
             threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", f"\"{text[:80]}\""), daemon=True).start()
+        return changed
     except Exception as e:
         print(f"[PRODUCT-CHAT] correction failed: {e}")
         _pc_say(uid, "❌ לא הצלחתי לתקן כרגע. אפשר לכתוב שוב בעוד רגע.", channel=channel)
+        return False
 
 # --- Updating a product that is already in the shop: "לעדכן <name or barcode>", then a new photo or what to change ---
 PC_UPDATE_RE = re.compile(r"^(?:ל?עדכן|תעדכן|עדכון)(?=\s|:|$)(?:\s+(?:את\s+)?ה?מוצר(?=\s|:|$))?\s*[:\-]?\s*(.*)$", re.S)
@@ -10938,7 +11044,7 @@ def _pc_begin_update(user, pid, channel):
         if d["hint"]:
             threading.Thread(target=_pc_correct, args=(user, pid, d["hint"], channel, True), daemon=True).start()
         return
-    _pc_say(uid, "✏️ מעדכנים את המוצר:\n" + _pc_card(p) +
+    _pc_say(uid, "✏️ זה עדכון של מוצר שכבר באתר. מצאתי אותו:\n" + _pc_card(p) +
             "\n\nמה לעדכן? שלח תמונה חדשה 📷, או כתוב מה לשנות (למשל \"השם: ...\", \"המחיר 24.90\", \"משקל 500 גרם\")."
             "\nכשתסיים כתוב \"סיום\". \"בטל\" מחזיר את המוצר למה שהיה.", image_url=p["image"], product_id=pid, channel=channel)
 
@@ -10947,7 +11053,14 @@ def _pc_set_price(user, pid, price, old, channel):
     cur.execute("UPDATE Products SET price = %s WHERE id = %s RETURNING name;", (price, pid))
     r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
     _audit(user, "product_chat_price", "product", pid, {"price": price, "old": old})
-    _pc_say(user["user_id"], f"💰 עדכנתי את המחיר ל-₪{price:.2f} (היה ₪{old:.2f}) ✅", product_id=pid, channel=channel)
+    msg = f"💰 עדכנתי את המחיר ל-₪{price:.2f} (היה ₪{old:.2f}) ✅"
+    act = _pc_actions.get(user["user_id"])
+    if act and act.get("type") == "update" and act.get("product_id") == pid:
+        conn = get_conn(); cur = conn.cursor()
+        p = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        msg += "\n" + _pc_card(p) + "\n\nהכול תקין? כתוב \"סיום\". אפשר גם לשלוח עוד שינוי."
+    _pc_say(user["user_id"], msg, product_id=pid, channel=channel)
     threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", f"מחיר ₪{old:.2f} ← ₪{price:.2f}"), daemon=True).start()
 
 def _pc_update_photo(user, url, codes, channel):
@@ -11013,7 +11126,11 @@ def _pc_apply_update_photos(user, pid, channel):
             cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, pid))
             conn.commit(); cur.close(); conn.close()
             _audit(user, "product_chat_photo", "product", pid, {"image": url})
-            _pc_say(uid, "\n".join(["📷 החלפתי את התמונה ✅"] + notes + ["אפשר לשלוח עוד שינוי, או \"סיום\"."]),
+            conn = get_conn(); cur = conn.cursor()
+            p = _pc_product_info(cur, pid)
+            cur.close(); conn.close()
+            _pc_say(uid, "\n".join(["📷 החלפתי את התמונה ✅"] + notes + ["כך המוצר נראה עכשיו:", _pc_card(p), "",
+                                     "הכול תקין? כתוב \"סיום\". אפשר גם לשלוח עוד שינוי."]),
                     image_url=url, product_id=pid, channel=channel)
             threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", "תמונה חדשה", wide), daemon=True).start()
         elif notes:
@@ -11087,7 +11204,8 @@ def _pc_update_text(user, text, low, channel):
         conn = get_conn(); cur = conn.cursor()
         p = _pc_product_info(cur, act["product_id"])
         cur.close(); conn.close()
-        _pc_say(uid, "סיימנו ✅ כך המוצר נראה עכשיו:\n" + _pc_card(p), image_url=p["image"], product_id=p["id"], channel=channel)
+        _pc_say(uid, "✅ העדכון נשמר באתר. כך המוצר נראה עכשיו:\n" + _pc_card(p) + "\n\nמשהו לא נכון? כתוב \"לעדכן\" ואת שם המוצר שוב.",
+                image_url=p["image"], product_id=p["id"], channel=channel)
         return True
     if low in PC_CANCEL_WORDS:
         _pc_actions.pop(uid, None)
@@ -11120,7 +11238,7 @@ def _pc_pick_update(user, query, channel):
         _pc_say(uid, f"איזה מהם לעדכן? כתוב את המספר:\n{lines}\n\nאם זה אף אחד מהם, כתוב שם אחר או את הברקוד.", channel=channel)
         return True
     _pc_actions[uid] = {"type": "update_ask", "at": time_module.time()}
-    _pc_say(uid, f"לא מצאתי מוצר בשם \"{query[:60]}\". נסה שם אחר, או כתוב את מספר הברקוד.", channel=channel)
+    _pc_say(uid, f"🔍 לא מצאתי באתר מוצר בשם \"{query[:60]}\".\nשלח לי את שם המוצר כמו שכתוב על האריזה, או את מספר הברקוד, ואחפש שוב.", channel=channel)
     return True
 
 def _pc_notify_update(pid, who, what, wide_url=None):
