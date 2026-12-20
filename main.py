@@ -10459,6 +10459,8 @@ def _pc_flag(name):
 
 PC_MATCH_EXISTING = _pc_flag("PRODUCT_CHAT_MATCH_EXISTING")
 PC_QUESTIONS = _pc_flag("PRODUCT_CHAT_QUESTIONS")
+# Look the barcode up on the web (Claude web search) before naming the product. PRODUCT_CHAT_WEB_LOOKUP=0 turns it off.
+PC_WEB_LOOKUP = os.environ.get("PRODUCT_CHAT_WEB_LOOKUP", "1").strip().lower() not in ("0", "false", "no", "off")
 
 def _pc_match(user):
     """Look for the product in the shop (by barcode or name) before adding it: always for the owner (an admin
@@ -10910,7 +10912,14 @@ def _pc_process(draft_id, user, channel):
         examples = [f"{n} — {c}" for n, c in cur.fetchall()]
         cur.close(); conn.close()
         categories = _flat_categories()
-        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
+        web = None
+        if barcode and PC_WEB_LOOKUP:
+            # The name stores use for this barcode, so customers who search for it find it
+            try:
+                web = product_chat.web_lookup(barcode, api_key)
+            except Exception as e:
+                print(f"[PRODUCT-CHAT] web lookup failed: {e}")
+        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key, web=web)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
         existing = None if force_new or not _pc_match(user) else _pc_find_barcode(cur, barcode)

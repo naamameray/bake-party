@@ -65,12 +65,24 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
   sure what the product is, the name or size you wrote is a guess, or the photo doesn't show the product.
   A remark that is only about the category choice, or a barcode you could not read fully (leave it null), is a
   note, not a reason for review: false.
+- When "Found on the web for this barcode" is given, it is how stores list this exact barcode: use it for the
+  name (in the shop's Hebrew style above, with the brand and size), so customers who search for it find it. If it
+  clearly is a different product from the one in the photos, ignore it and say so in note.
 - colors: when the photos show the SAME consumable product in several colours that are each sold separately, so a
   customer would pick a colour (e.g. edible markers / food pens, food colouring gels or powders, sprinkles,
   chocolate melts, edible glitter, candles in several colours), list every colour you can see, in short Hebrew
   ("אדום", "כחול", "זהב"), one per item, no duplicates. Then the name should not include a single colour.
   Empty list for everything else: one colour only, a mixed-colour pack sold as one item, tools, trays, pans,
   moulds, cutters, plates, and sugar paste / fondant (it is sold by numbers and letters, handled separately)."""
+
+
+LOOKUP_PROMPT = """You look up a retail product by its barcode (EAN / UPC) for Bake & Party, a baking and party supply
+shop in Israel, so it gets the name customers know and search for.
+Search the web for the exact barcode digits (Israeli shops and Hebrew pages count too, e.g. "7290001234563").
+Trust only a page that shows this exact barcode next to the product. If no page does, the product is not found.
+Answer with one JSON object and nothing else:
+{"found": true or false, "name": "the product name as sellers list it, in Hebrew when Israeli sellers list it in Hebrew",
+ "brand": "brand or null", "size": "net weight / volume / count as printed, or null", "source": "URL of a page showing this barcode, or null"}"""
 
 
 CORRECTION_SCHEMA = {
@@ -135,7 +147,44 @@ def _call(content, schema, api_key, effort="medium", system=None):
         raise RuntimeError("ה-AI החזיר תשובה לא תקינה. נסו שוב.")
 
 
-def analyze(photos, price, hint, categories, examples, api_key=None):
+def web_lookup(barcode, api_key=None):
+    """What the web knows about this barcode: {"found", "name", "brand", "size", "source"}, or None when nothing
+    reliable was found. Uses Claude's web search (a few searches per product)."""
+    import anthropic, re
+    client = _client(api_key)
+    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}]
+    messages = [{"role": "user", "content": f"Barcode: {barcode}"}]
+    container = None
+    msg = None
+    for _ in range(4):               # the server may pause a long search turn; resume it as it is
+        kwargs = dict(model=MODEL, max_tokens=4000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                      output_config={"effort": "low"}, system=LOOKUP_PROMPT, tools=tools, messages=messages)
+        if container:
+            kwargs["container"] = container
+        try:
+            msg = client.beta.messages.create(**kwargs)
+        except anthropic.APIError as e:
+            print(f"[PRODUCT-CHAT] web lookup failed: {e}")
+            return None
+        if getattr(msg, "container", None):
+            container = msg.container.id
+        if msg.stop_reason != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": msg.content})
+    if not msg or msg.stop_reason in ("pause_turn", "refusal"):
+        return None
+    text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        out = json.loads(m.group(0)) if m else None
+    except ValueError:
+        out = None
+    if not isinstance(out, dict) or not out.get("found") or not str(out.get("name") or "").strip():
+        return None
+    return {k: (str(out.get(k)).strip()[:300] if out.get(k) else None) for k in ("name", "brand", "size", "source")}
+
+
+def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
     """photos: [bytes]; price: float; hint: free text he wrote (may be empty);
     categories: [(id, "parent > name")]; examples: ["name — category", ...] products already in the shop.
     Returns the dict of ANALYZE_SCHEMA, with category ids checked against the list."""
@@ -147,6 +196,7 @@ def analyze(photos, price, hint, categories, examples, api_key=None):
     content.append({"type": "text", "text": (
         f"Price on the site: {price} ₪\n"
         + (f"He also wrote: {hint}\n" if hint else "")
+        + ("Found on the web for this barcode: " + json.dumps(web, ensure_ascii=False) + "\n" if web else "")
         + "\nCategory list (id: name):\n" + cat_text
         + ("\n\nSome product names already in the shop (name — category), for the naming style:\n" + "\n".join(examples)
            if examples else "")
