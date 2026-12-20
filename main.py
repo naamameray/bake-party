@@ -10350,7 +10350,7 @@ def _pc_schedule(user, channel):
         _pc_check(user, channel)
     threading.Thread(target=later, daemon=True).start()
 
-# Simple mode (the default): every 2 photos + price become a new product. The bot doesn't look for the product
+# Simple mode (the default for employees): every 2 photos + price become a new product. The bot doesn't look for the product
 # in the shop (by barcode or name) and doesn't send the owner's questions; duplicates are checked later by the
 # owner. PRODUCT_CHAT_MATCH_EXISTING=1 / PRODUCT_CHAT_QUESTIONS=1 turn those back on.
 def _pc_flag(name):
@@ -10358,6 +10358,16 @@ def _pc_flag(name):
 
 PC_MATCH_EXISTING = _pc_flag("PRODUCT_CHAT_MATCH_EXISTING")
 PC_QUESTIONS = _pc_flag("PRODUCT_CHAT_QUESTIONS")
+
+def _pc_match(user):
+    """Look for the product in the shop (by barcode or name) before adding it: always for the owner (an admin
+    account, or whoever writes from the WHATSAPP_NOTIFY_TO number), for employees only when
+    PRODUCT_CHAT_MATCH_EXISTING is on."""
+    user = user or {}
+    if PC_MATCH_EXISTING or user.get("role") == "admin":
+        return True
+    owner = whatsapp_admin_number()
+    return bool(owner and _wa_number(user.get("phone")) == owner)
 
 def _pc_check(user, channel):
     uid = user["user_id"]
@@ -10370,7 +10380,7 @@ def _pc_check(user, channel):
             msg = "קיבלתי את המחיר 👍 עכשיו שלח תמונה של המוצר 📷" if d["price"] else None
         elif d["price"] is None and not d["barcode"] and len(d["photos"]) < 2 and not d["no_barcode"]:
             msg = "קיבלתי 👍 עכשיו צלם את הברקוד 🔢 וכתוב את המחיר באתר (למשל 24.90)"
-        elif d["price"] is None and PC_MATCH_EXISTING and os.environ.get("ANTHROPIC_API_KEY") and _pc_mark_looked_up(cur, d["id"]):
+        elif d["price"] is None and _pc_match(user) and os.environ.get("ANTHROPIC_API_KEY") and _pc_mark_looked_up(cur, d["id"]):
             # Photos without a price: first check if it's already in the shop (when photographing the whole
             # store to add barcodes, most products are). Found: the barcode is added to it. Not found: price.
             conn.commit()
@@ -10470,7 +10480,7 @@ def _pc_handle_photo(user, data, channel="web"):
             conn.commit()
             _pc_say(user["user_id"], "יש כבר מספיק תמונות למוצר הזה. כתוב את המחיר, או \"בטל\" כדי להתחיל מחדש.", channel=channel)
             return
-        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None) if PC_MATCH_EXISTING else None
+        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None) if _pc_match(user) else None
         if existing:
             # Already in the shop: answer right away. The photos stay with the draft, so "להוסיף" can still add it
             # (another colour or flavour may share the barcode).
@@ -10784,7 +10794,7 @@ def _pc_process(draft_id, user, channel):
         for u in json.loads(photos_json or "[]"):
             with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
                 photos.append(f.read())
-        existing = None if force_new or not PC_MATCH_EXISTING else _pc_find_barcode(cur, barcode)
+        existing = None if force_new or not _pc_match(user) else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10800,7 +10810,7 @@ def _pc_process(draft_id, user, channel):
         ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
-        existing = None if force_new or not PC_MATCH_EXISTING else _pc_find_barcode(cur, barcode)
+        existing = None if force_new or not _pc_match(user) else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10813,7 +10823,7 @@ def _pc_process(draft_id, user, channel):
         who = (user.get("name") or "צ'אט")[:100]
         conn = get_conn(); cur = conn.cursor()
         _m, _how, cands = _match_line({"suggested_name": name}, _load_catalog(cur), {}, {})
-        if PC_MATCH_EXISTING and _m and barcode and not _m.get("barcode") and not force_new:
+        if _pc_match(user) and _m and barcode and not _m.get("barcode") and not force_new:
             # The same product is already in the shop without a barcode: add the barcode to it, not a copy
             cur.close(); conn.close()
             _pc_attach(user, draft_id, _m["id"], barcode, json.loads(photos_json or "[]"), channel)
@@ -10821,7 +10831,7 @@ def _pc_process(draft_id, user, channel):
                 _pc_actions[uid].update(type="update_price", price=price, at=time_module.time())
                 _pc_say(uid, f"באתר הוא ב-₪{_m['price']:.2f}. לעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\"", product_id=_m["id"], channel=channel)
             return
-        maybe = cands[0] if PC_MATCH_EXISTING and cands and cands[0]["score"] >= 0.7 else None
+        maybe = cands[0] if _pc_match(user) and cands and cands[0]["score"] >= 0.7 else None
         review_reasons = _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin)
         needs_review = bool(review_reasons)
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
@@ -11813,7 +11823,7 @@ def _wa_user_for(number):
     rows = cur.fetchall(); cur.close(); conn.close()
     for uid, role, name, phone in rows:
         if _wa_number(phone) == number:
-            return {"user_id": uid, "role": role, "name": name}
+            return {"user_id": uid, "role": role, "name": name, "phone": phone}
     return None
 
 def _wa_handle(msg):
