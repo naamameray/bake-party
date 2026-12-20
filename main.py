@@ -140,6 +140,8 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS supplier_sku VARCHAR(60);")
     # Credit line for a photo taken from an open source (e.g. Open Food Facts, CC BY-SA)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_credit TEXT;")
+    # JSON list of colours the customer picks from (edible pens, sugar paste...); NULL = no choice
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS color_options TEXT;")
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON Products(barcode);")
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -477,6 +479,7 @@ try:
         print(f"[LIB] restoring original photos skipped: {e}")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_choice VARCHAR(20);")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customer_note TEXT;")
+    init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS color VARCHAR(60);")
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS added_by_staff BOOLEAN NOT NULL DEFAULT FALSE;")
     # Substitute the customer picked: points to the missing item it replaces
     init_cur.execute("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS substitute_for INTEGER;")
@@ -2844,6 +2847,32 @@ async def identify_photo(file: UploadFile = File(...), sess: dict = Depends(requ
 
 # --- Products & Categories ---
 
+COLOR_NOTE = "ננסה לדאוג שתקבלו את הצבע שבחרתם, בהתאם לזמינות במלאי."
+
+def _colors(raw):
+    """Products.color_options (JSON list) -> clean list of colour names; [] when there's no choice."""
+    try:
+        vals = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except ValueError:
+        return []
+    out = []
+    for v in vals if isinstance(vals, list) else []:
+        v = " ".join(str(v or "").split())[:40]
+        if v and v not in out:
+            out.append(v)
+    return out[:30] if len(out) > 1 else []
+
+def _colors_json(vals):
+    c = _colors(vals if isinstance(vals, list) else [])
+    return json.dumps(c, ensure_ascii=False) if c else None
+
+def _with_color_note(notes, colors):
+    """The availability line is always added to a product's description when it has colours."""
+    notes = (notes or "").strip()
+    if not colors or COLOR_NOTE in notes:
+        return notes or None
+    return (notes + "\n" if notes else "") + COLOR_NOTE
+
 def _serialize_products(rows):
     data = []
     for p in rows:
@@ -2866,6 +2895,7 @@ def _serialize_products(rows):
             "image_credit": p[14] if len(p) > 14 else None,
             "barcode": p[15] if len(p) > 15 else None,
             "size_unit": (p[16] if len(p) > 16 else None) or "g",
+            "colors": _colors(p[17]) if len(p) > 17 else [],
         })
     return data
 
@@ -2911,7 +2941,7 @@ def get_products():
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2929,7 +2959,7 @@ def get_new_products(limit: int = 8):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
         FROM Products p
         LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2954,7 +2984,7 @@ def get_category_products(category_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IN (SELECT id FROM subtree) 
@@ -2981,6 +3011,7 @@ class ProductUpdateBody(BaseModel):
     image_credit: Optional[str] = None
     barcode: Optional[str] = None
     notes: Optional[str] = None
+    colors: Optional[List[str]] = None       # [] removes the colour choice
 
 
 @app.get("/api/admin/products")
@@ -3043,6 +3074,14 @@ def admin_update_product(product_id: int, body: ProductUpdateBody, sess: dict = 
     if "barcode" in fields:
         # Digits only (spaces or dashes typed by hand would stop the barcode search from finding it)
         fields["barcode"] = "".join(ch for ch in str(fields["barcode"] or "") if ch.isdigit())[:40] or None
+    if "colors" in fields:
+        fields["color_options"] = _colors_json(fields.pop("colors") or [])
+        if fields["color_options"]:
+            if "notes" not in fields:
+                cur.execute("SELECT notes FROM Products WHERE id = %s;", (product_id,))
+                r = cur.fetchone()
+                fields["notes"] = r[0] if r else None
+            fields["notes"] = _with_color_note(fields["notes"], [1, 2])
 
     if fields:
         sets = ", ".join(f"{k} = %s" for k in fields)
@@ -3178,7 +3217,7 @@ def get_product_detail(product_id: int):
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit,
-               p.pending_by IS NOT NULL
+               p.pending_by IS NOT NULL, p.color_options
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -3205,6 +3244,7 @@ def get_product_detail(product_id: int):
         "sale_label": r[13],
         "image_credit": r[14], "barcode": r[15], "size_unit": r[17] or "g",
         "pending": bool(r[18]),     # added by an employee, waiting for the admin's approval
+        "colors": _colors(r[19]),   # the customer picks one when ordering
         "has_stock": r[3] > 0,      # the stock itself, also for an inactive / waiting product (the edit form)
     }
 
@@ -4057,6 +4097,7 @@ def _recalc_total(cur, order_id):
 class OrderItemIn(BaseModel):
     product_id: int
     quantity: int = 1
+    color: Optional[str] = None      # one of the product's colours, when it has a choice
 
 class OrderCreateBody(BaseModel):
     items: List[OrderItemIn]
@@ -4109,11 +4150,13 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
         raise HTTPException(status_code=400, detail="מספר הטלפון לא נראה תקין")
     if email and ("@" not in email or "." not in email.split("@")[-1]):
         raise HTTPException(status_code=400, detail="כתובת המייל לא תקינה")
-    qty = {}
+    qty, line_qty = {}, {}         # per product (stock check) / per product + colour (the order lines)
     for it in body.items:
         if it.quantity < 1 or it.quantity > ORDER_MAX_QTY:
             raise HTTPException(status_code=400, detail="כמות לא תקינה")
         qty[it.product_id] = min(ORDER_MAX_QTY, qty.get(it.product_id, 0) + it.quantity)
+        key = (it.product_id, " ".join(str(it.color or "").split())[:40] or None)
+        line_qty[key] = min(ORDER_MAX_QTY, line_qty.get(key, 0) + it.quantity)
     if not qty:
         raise HTTPException(status_code=400, detail="העגלה ריקה")
     if len(qty) > ORDER_MAX_ITEMS:
@@ -4129,7 +4172,7 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
     try:
         if not _orders_open(cur):
             raise HTTPException(status_code=409, detail="כרגע לא מקבלים הזמנות באתר. אפשר להתקשר או לשלוח וואטסאפ.")
-        cur.execute("SELECT id, name, price, stock_quantity, image_url FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL AND NOT hidden;",
+        cur.execute("SELECT id, name, price, stock_quantity, image_url, color_options FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL AND NOT hidden;",
                     (list(qty.keys()),))
         found = {r[0]: r for r in cur.fetchall()}
         missing = [pid for pid in qty if pid not in found]
@@ -4159,10 +4202,11 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
                     "VALUES (%s,%s,%s,%s,%s,%s,'new',%s) RETURNING id;",
                     (token, user_id, name, phone, email, (body.note or "").strip()[:500] or None, total))
         order_id = cur.fetchone()[0]
-        for pid, q in qty.items():
-            _, pname, price, _, img = found[pid]
-            cur.execute("INSERT INTO order_items (order_id, product_id, name, unit_price, quantity, image_url) VALUES (%s,%s,%s,%s,%s,%s);",
-                        (order_id, pid, pname, price, q, img))
+        for (pid, color), q in line_qty.items():
+            _, pname, price, _, img, colors = found[pid]
+            color = color if color in _colors(colors) else None    # a colour the product no longer has is dropped
+            cur.execute("INSERT INTO order_items (order_id, product_id, name, unit_price, quantity, image_url, color) VALUES (%s,%s,%s,%s,%s,%s,%s);",
+                        (order_id, pid, pname + (f" · צבע: {color}" if color else ""), price, q, img, color))
         conn.commit()
     except HTTPException:
         conn.rollback(); raise
@@ -10714,7 +10758,7 @@ def _pc_handle_text(user, text, channel="web"):
 
 def _pc_product_info(cur, pid):
     cur.execute("""SELECT p.id, p.name, p.price, p.category_id, p.weight_grams, p.size_unit, p.units_per_package,
-                          p.notes, p.barcode, p.image_url, p.hidden, p.pending_by
+                          p.notes, p.barcode, p.image_url, p.hidden, p.pending_by, p.color_options
                    FROM Products p WHERE p.id = %s;""", (pid,))
     r = cur.fetchone()
     if not r:
@@ -10722,7 +10766,7 @@ def _pc_product_info(cur, pid):
     chain = _category_chain(cur, r[3]) if r[3] else []
     return {"id": r[0], "name": r[1], "price": float(r[2]), "category_id": r[3], "category": " > ".join(n for _, n in chain) or None,
             "weight": r[4], "unit": r[5] or "g", "units": r[6], "description": r[7] or "", "barcode": r[8],
-            "image": r[9], "hidden": bool(r[10]), "pending": bool(r[11])}
+            "image": r[9], "hidden": bool(r[10]), "pending": bool(r[11]), "colors": _colors(r[12])}
 
 def _pc_size_text(p):
     parts = []
@@ -10741,6 +10785,8 @@ def _pc_card(p):
              f"🗂 {p['category'] or 'בלי קטגוריה (צריך לבחור)'}"]
     if _pc_size_text(p):
         lines.append(f"⚖️ {_pc_size_text(p)}")
+    if p.get("colors"):
+        lines.append(f"🎨 צבעים לבחירה: {', '.join(p['colors'])}")
     lines.append(f"🔢 ברקוד: {p['barcode'] or 'לא נקרא'}")
     return "\n".join(lines)
 
@@ -10834,12 +10880,14 @@ def _pc_process(draft_id, user, channel):
         maybe = cands[0] if _pc_match(user) and cands and cands[0]["score"] >= 0.7 else None
         review_reasons = _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin)
         needs_review = bool(review_reasons)
+        colors = _colors(ai.get("colors") or [])
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
-                                             barcode, size_unit, hidden, pending_by)
-                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                                             barcode, size_unit, hidden, pending_by, color_options)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
                     (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
-                     (ai.get("description") or "").strip()[:1000] or None, barcode,
-                     unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None))
+                     _with_color_note((ai.get("description") or "").strip()[:900], colors), barcode,
+                     unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None,
+                     _colors_json(colors)))
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
@@ -11055,7 +11103,7 @@ def _pc_correct(user, pid, text, channel, notify=False):
         if not p or not api_key:
             _pc_say(uid, PC_HELP, channel=channel)
             return False
-        out = product_chat.correction({k: p[k] for k in ("name", "price", "category", "weight", "unit", "units", "description", "barcode")},
+        out = product_chat.correction({k: p[k] for k in ("name", "price", "category", "weight", "unit", "units", "description", "barcode", "colors")},
                                       text, _flat_categories(), api_key)
         if not out.get("is_correction"):
             _pc_say(uid, out.get("reply") or PC_HELP, channel=channel)
@@ -11073,8 +11121,11 @@ def _pc_correct(user, pid, text, channel, notify=False):
                 sets.append("size_unit = %s"); vals.append(out["size_unit"])
         if out.get("units_per_package"):
             sets.append("units_per_package = %s"); vals.append(int(out["units_per_package"]))
-        if out.get("description"):
-            sets.append("notes = %s"); vals.append(out["description"].strip()[:1000])
+        new_colors = _colors(out["colors"]) if isinstance(out.get("colors"), list) else None
+        if out.get("description") or new_colors:
+            sets.append("notes = %s"); vals.append(_with_color_note((out.get("description") or p["description"]).strip()[:900], new_colors))
+        if new_colors is not None:
+            sets.append("color_options = %s"); vals.append(_colors_json(new_colors))
         if out.get("category_id"):
             sets.append("category_id = %s"); vals.append(out["category_id"])
         conn = get_conn(); cur = conn.cursor()
@@ -11102,7 +11153,8 @@ def _pc_correct(user, pid, text, channel, notify=False):
 PC_UPDATE_RE = re.compile(r"^(?:ל?עדכן|תעדכן|עדכון)(?=\s|:|$)(?:\s+(?:את\s+)?ה?מוצר(?=\s|:|$))?\s*[:\-]?\s*(.*)$", re.S)
 PC_DONE_WORDS = {"סיום", "סיימתי", "זהו", "זה הכל", "זה הכול", "תודה", "סגור", "סיימנו"}
 PC_UPDATE_MINUTES = 10
-_PC_SNAP_COLS = ("name", "price", "image_url", "barcode", "weight_grams", "size_unit", "units_per_package", "notes", "category_id")
+_PC_SNAP_COLS = ("name", "price", "image_url", "barcode", "weight_grams", "size_unit", "units_per_package", "notes", "category_id",
+                 "color_options")
 
 def _pc_update_act(uid):
     act = _pc_actions.get(uid)

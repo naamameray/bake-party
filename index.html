@@ -392,6 +392,13 @@
         .cart-line .nm { font-size: .92em; line-height: 1.35; }
         .cart-line .pr { color: var(--brand); font-weight: 700; font-size: .92em; margin-top: 2px; }
         .cart-line.bad { opacity: .55; }
+        .color-tag { display: inline-block; font-size: .85em; color: var(--brand); white-space: nowrap; }
+        .color-pick { margin: 6px 0 10px; }
+        .color-lbl { font-weight: 700; margin-bottom: 6px; }
+        .color-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+        .color-chip { border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: .92em; cursor: pointer; }
+        .color-chip.on { border-color: var(--brand); background: var(--brand); color: #fff; }
+        .color-incart { font-size: .85em; color: var(--muted); margin-top: 6px; }
         .cart-line .qty { box-shadow: none; border: 1px solid var(--line); }
         .cart-line .qty button { width: 30px; height: 30px; font-size: 1em; }
         .sum-row { display: flex; justify-content: space-between; font-size: 1.1em; font-weight: 700; margin-bottom: 4px; }
@@ -1596,7 +1603,7 @@
                     history.replaceState(null, '', withProduct(p));
                     ordersReady.then(() => {
                         const prod = productById(p);
-                        if (prod && prod.in_stock && ordersConfig.open && !cart[p] && !(currentUser && currentUser.role === 'admin')) setQty(p, 1);
+                        if (prod && !hasColors(prod) && prod.in_stock && ordersConfig.open && !cart[p] && !(currentUser && currentUser.role === 'admin')) setQty(p, 1);
                     });
                 }
                 // /?add=1 (the "new product" button in the products app): open the add-product window
@@ -3071,32 +3078,44 @@
         let lastOrder = null;
         function saveCart() { ls(CART_KEY, JSON.stringify(cart)); updateCartBar(); }
         function productById(id) { return allProducts.find(p => p.id === Number(id)); }
+        // A cart key is the product id, or "id|colour" for a product the customer picks a colour of
+        function splitKey(k) { k = String(k); const i = k.indexOf('|'); return i < 0 ? { id: Number(k), color: null } : { id: Number(k.slice(0, i)), color: k.slice(i + 1) }; }
+        function hasColors(p) { return !!(p && Array.isArray(p.colors) && p.colors.length > 1); }
         function cartLines() {
-            return Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty, p: productById(id) }));
+            return Object.entries(cart).map(([k, qty]) => { const s = splitKey(k); return { key: k, id: s.id, color: s.color, qty, p: productById(s.id) }; });
         }
+        function productCartCount(id) { return cartLines().filter(l => l.id === Number(id)).reduce((a, l) => a + l.qty, 0); }
         function cartTotals() {
             let count = 0, sum = 0;
             cartLines().forEach(l => { if (l.p && l.p.in_stock) { count += l.qty; sum += l.p.price * l.qty; } });
             return { count, sum: Math.round(sum * 100) / 100 };
         }
-        function setQty(id, qty) {
+        function setQty(key, qty) {
             qty = Math.max(0, Math.min(99, qty));
-            if (qty) cart[id] = qty; else delete cart[id];
+            if (qty) cart[key] = qty; else delete cart[key];
             saveCart();
+            const id = splitKey(key).id;
             document.querySelectorAll(`.product-card[data-pid="${id}"]`).forEach(card => { const p = productById(id); if (p) renderCardControl(card, p); });
             const dp = document.getElementById('detail-buy'); if (dp && Number(dp.dataset.pid) === Number(id)) renderDetailBuy(productById(id));
             if (document.getElementById('cart-modal').classList.contains('open') && cartStep === 'cart') renderCart();
         }
         function qtyHtml(qty) { return `<button type="button" data-d="-1" aria-label="הפחתה">−</button><span>${qty}</span><button type="button" data-d="1" aria-label="הוספה">+</button>`; }
-        function bindQty(el, id) {
-            el.querySelectorAll('button[data-d]').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); setQty(id, (cart[id] || 0) + Number(b.dataset.d)); });
+        function bindQty(el, key) {
+            el.querySelectorAll('button[data-d]').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); setQty(key, (cart[key] || 0) + Number(b.dataset.d)); });
         }
         function renderCardControl(card, p) {
             const wrap = card.querySelector('.p-img-wrap');
             wrap.querySelectorAll('.add-btn, .qty').forEach(x => x.remove());
-            card.classList.toggle('in-cart', !!cart[p.id]);
+            card.classList.toggle('in-cart', productCartCount(p.id) > 0);
             if (!p.in_stock || !ordersConfig.open || (currentUser && currentUser.role === 'admin')) return;
-            if (cart[p.id]) {
+            if (hasColors(p)) {
+                // The colour is picked on the product page
+                const n = productCartCount(p.id);
+                const b = document.createElement('button'); b.type = 'button'; b.className = 'add-btn'; b.textContent = n ? '🎨' + n : '+';
+                b.setAttribute('aria-label', 'בחירת צבע והוספה לעגלה: ' + p.name);
+                b.onclick = e => { e.preventDefault(); e.stopPropagation(); openProductDetail(p.id); };
+                wrap.appendChild(b);
+            } else if (cart[p.id]) {
                 const q = document.createElement('div'); q.className = 'qty'; q.innerHTML = qtyHtml(cart[p.id]);
                 q.onclick = e => { e.preventDefault(); e.stopPropagation(); };
                 bindQty(q, p.id); wrap.appendChild(q);
@@ -3112,6 +3131,7 @@
             box.dataset.pid = p.id;
             if (!ordersConfig.open) { box.innerHTML = '<div class="info-box">כרגע לא מקבלים הזמנות באתר. אפשר להזמין בטלפון או בוואטסאפ.</div>'; return; }
             if (!p.in_stock) { box.innerHTML = '<div class="info-box">המוצר אזל כרגע ולכן אי אפשר להזמין אותו.</div>'; return; }
+            if (hasColors(p)) return renderColorBuy(box, p);
             if (cart[p.id]) {
                 box.innerHTML = `<div class="detail-buy"><div class="qty">${qtyHtml(cart[p.id])}</div><button class="btn" type="button">לעגלה (${money(p.price * cart[p.id])})</button></div>`;
                 bindQty(box.querySelector('.qty'), p.id);
@@ -3120,6 +3140,23 @@
                 box.innerHTML = `<div class="detail-buy"><button class="btn" type="button">🛒 הוספה לעגלה · ${money(p.price)}</button></div>`;
                 box.querySelector('.btn').onclick = () => setQty(p.id, 1);
             }
+        }
+        function renderColorBuy(box, p) {
+            if (box.dataset.colorPid !== String(p.id) || !p.colors.includes(box.dataset.color)) box.dataset.color = '';
+            box.dataset.colorPid = p.id;
+            const sel = box.dataset.color, key = sel ? p.id + '|' + sel : '';
+            const inCart = cartLines().filter(l => l.id === p.id && l.color);
+            box.innerHTML = `<div class="color-pick"><div class="color-lbl">בחירת צבע:</div><div class="color-chips">${
+                    p.colors.map(c => `<button type="button" class="color-chip${c === sel ? ' on' : ''}" data-c="${esc(c)}" aria-pressed="${c === sel}">${esc(c)}${cart[p.id + '|' + c] ? ` ×${cart[p.id + '|' + c]}` : ''}</button>`).join('')
+                }</div></div>
+                <div class="detail-buy">${!sel ? `<button class="btn" type="button" disabled>בחרו צבע</button>`
+                    : cart[key] ? `<div class="qty">${qtyHtml(cart[key])}</div><button class="btn" type="button" data-go="1">לעגלה</button>`
+                    : `<button class="btn" type="button" data-add="1">🛒 הוספה לעגלה · ${money(p.price)}</button>`}</div>
+                ${inCart.length ? `<div class="color-incart">בעגלה: ${inCart.map(l => esc(l.color) + ' ×' + l.qty).join(', ')}</div>` : ''}`;
+            box.querySelectorAll('.color-chip').forEach(b => b.onclick = () => { box.dataset.color = b.dataset.c; renderColorBuy(box, p); });
+            const q = box.querySelector('.qty'); if (q) bindQty(q, key);
+            const add = box.querySelector('[data-add]'); if (add) add.onclick = () => setQty(key, 1);
+            const go = box.querySelector('[data-go]'); if (go) go.onclick = () => { closeDetailQuiet(); openCart(); };
         }
         function updateCartBar() {
             const t = cartTotals();
@@ -3157,16 +3194,16 @@
                 lines.map(l => {
                     const p = l.p;
                     if (!p) return `<div class="cart-line bad"><img src="${PLACEHOLDER}" alt=""><div><div class="nm">מוצר שכבר לא קיים באתר</div></div>
-                        <button class="btn btn-ghost btn-sm" type="button" data-rm="${l.id}">הסרה</button></div>`;
-                    return `<div class="cart-line${p.in_stock ? '' : ' bad'}" data-id="${p.id}">
+                        <button class="btn btn-ghost btn-sm" type="button" data-rm="${esc(l.key)}">הסרה</button></div>`;
+                    return `<div class="cart-line${p.in_stock ? '' : ' bad'}" data-key="${esc(l.key)}">
                         <img src="${esc(imgUrl(p.image))}" alt="" loading="lazy">
-                        <div><div class="nm">${esc(p.name)}</div><div class="pr">${p.in_stock ? money(p.price * l.qty) + (l.qty > 1 ? ` <span style="color:var(--muted);font-weight:400">(${money(p.price)} ליח')</span>` : '') : 'אזל מהמלאי'}</div></div>
-                        ${p.in_stock ? `<div class="qty">${qtyHtml(l.qty)}</div>` : `<button class="btn btn-ghost btn-sm" type="button" data-rm="${p.id}">הסרה</button>`}
+                        <div><div class="nm">${esc(p.name)}${l.color ? ` <span class="color-tag">🎨 ${esc(l.color)}</span>` : ''}</div><div class="pr">${p.in_stock ? money(p.price * l.qty) + (l.qty > 1 ? ` <span style="color:var(--muted);font-weight:400">(${money(p.price)} ליח')</span>` : '') : 'אזל מהמלאי'}</div></div>
+                        ${p.in_stock ? `<div class="qty">${qtyHtml(l.qty)}</div>` : `<button class="btn btn-ghost btn-sm" type="button" data-rm="${esc(l.key)}">הסרה</button>`}
                     </div>`;
                 }).join('');
             body.querySelectorAll('.cart-line img').forEach(i => i.onerror = function () { this.onerror = null; this.src = PLACEHOLDER; });
-            body.querySelectorAll('.cart-line[data-id] .qty').forEach(q => bindQty(q, Number(q.closest('.cart-line').dataset.id)));
-            body.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => setQty(Number(b.dataset.rm), 0));
+            body.querySelectorAll('.cart-line[data-key] .qty').forEach(q => bindQty(q, q.closest('.cart-line').dataset.key));
+            body.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => setQty(b.dataset.rm, 0));
             const t = cartTotals();
             foot.innerHTML = `
                 <div class="sum-row"><span>סה"כ (${t.count} פריטים)</span><span>${money(t.sum)}</span></div>
@@ -3215,7 +3252,7 @@
             const v = id => (document.getElementById(id) || {}).value || '';
             const acct = !!(document.getElementById('co-acct') && document.getElementById('co-acct').checked);
             const notify = !!(document.getElementById('co-notify') && document.getElementById('co-notify').checked);
-            const items = cartLines().filter(l => l.p && l.p.in_stock).map(l => ({ product_id: l.id, quantity: l.qty }));
+            const items = cartLines().filter(l => l.p && l.p.in_stock).map(l => ({ product_id: l.id, quantity: l.qty, color: l.color }));
             if (!items.length) { msg.textContent = 'אין בעגלה מוצרים שאפשר להזמין.'; return; }
             const body = { items, name: v('co-name').trim(), phone: v('co-phone').trim(), email: v('co-email').trim() || null,
                 note: v('co-note').trim() || null, create_account: acct, password: acct ? v('co-pass') : null, notify: acct && notify };
