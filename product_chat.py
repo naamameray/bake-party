@@ -124,10 +124,11 @@ CORRECTION_SCHEMA = {
         "units_per_package": _nullable("integer"),
         "description": _nullable("string"),
         "colors": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]},
+        "barcode": _nullable("string"),
         "reply": {"type": "string"},
     },
     "required": ["is_correction", "name", "category_id", "price", "size_amount", "size_unit",
-                 "units_per_package", "description", "colors", "reply"],
+                 "units_per_package", "description", "colors", "barcode", "reply"],
     "additionalProperties": False,
 }
 
@@ -136,7 +137,8 @@ A product was just added (details below). He wrote a message. If it asks to chan
 set is_correction true and fill ONLY the fields that change (everything else null):
 name, category_id (only an id from the list), price (in shekels), size_amount + size_unit (g / ml / none),
 units_per_package, description, colors (the full new list of colours the customer chooses from; [] removes the
-choice; null if he didn't talk about colours).
+choice; null if he didn't talk about colours), barcode (the digits he wrote when he gives the right barcode, e.g.
+"הברקוד 7290115254969" or just a long number).
 reply: one short, warm Hebrew sentence that says what you changed, or, if the message isn't a correction,
 a short Hebrew answer that reminds him how to add a product (photo of the product, photo of the barcode, price)."""
 
