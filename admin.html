@@ -2627,6 +2627,12 @@
                 html += `<div style="background:#E6F6FD; border-radius:12px; padding:8px 12px; margin:8px 0; font-size:0.9em;"><b>🛵 הוספת מוצרים חדשים לוולט</b><br>
                     <span style="color:var(--muted);">כל מוצר חדש מהאתר שעוד אין בוולט, עם כל השדות מוכנים להעתקה לטופס "יצירה" בוולט, והתמונה בהורדה.</span><br>
                     <a class="btn" href="/wolt-helper" target="_blank" rel="noopener" style="display:inline-block; padding:6px 12px; margin-top:6px; text-decoration:none;">פתיחת העוזר</a></div>`;
+                html += `<div class="w-weekly" style="background:#FFF4E5; border-radius:12px; padding:8px 12px; margin:8px 0; font-size:0.9em;"><b>🤖 קובץ שבועי לוולט</b><br>
+                    <span style="color:var(--muted);">בכל יום ראשון בבוקר האתר בודק אילו מוצרים חדשים עוד אין בוולט, מכין את הקובץ (המחיר באתר ועוד 30%, מעוגל למעלה) ושולח לך במייל, או ישר להדסה מוולט אם שמרת כאן את המייל שלה. מוצר שנשלח לא נשלח שוב.</span>
+                    <label style="display:flex; gap:6px; align-items:center; margin:6px 0 0; font-weight:400;"><input type="checkbox" class="w-weekly-on" style="width:auto; margin:0;"> לשלוח לי כל יום ראשון</label>
+                    <label style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 0; font-weight:400;">לשלוח ישר לוולט (המייל של הדסה, לא חובה): <input type="email" class="w-weekly-to" placeholder="ריק = רק אליי" style="width:auto; min-width:200px; margin:0;" dir="ltr"> <button class="btn w-weekly-save" type="button" style="padding:4px 10px;">שמירה</button></label>
+                    <button class="btn w-weekly-run" type="button" style="padding:6px 12px; margin-top:6px;">לשלוח עכשיו</button>
+                    <p class="w-weekly-msg" style="font-weight:bold; margin:6px 0 0;"></p></div>`;
                 html += `<details style="font-size:0.9em; margin:8px 0;"><summary style="cursor:pointer; font-weight:bold;">📦 ייצוא מוצרים חדשים לוולט</summary>
                     <p style="color:var(--muted); margin:6px 0;">מוצרים <b>חדשים</b> שנוספו לאתר ואין בוולט, בקובץ ZIP בתבנית של וולט: אקסל (עם SKU, כדי שהמחיר והמלאי יתעדכנו מהיום הראשון) ותיקיית תמונות. את ה-ZIP שולחים לוולט.
                     מוצר שכבר יצא בקובץ קודם לא נכלל שוב.</p>
@@ -2888,6 +2894,40 @@
                             + (sum.maybe_on_wolt ? `. ${sum.maybe_on_wolt} לא נכנסו כי יש בוולט מוצר בשם דומה מאוד: ` + sum.maybe.map(m => `${m.name} (בוולט: ${m.wolt_name})`).join(' · ') : '') + '.';
                     } catch (e) { msg.style.color = e.message.startsWith('✓') ? 'var(--ok)' : '#c62828'; msg.textContent = e.message; }
                 };
+                (async () => {
+                    const on = wrap.querySelector('.w-weekly-on'), msg = wrap.querySelector('.w-weekly-msg'), run = wrap.querySelector('.w-weekly-run');
+                    const say = (t, ok) => { msg.style.color = ok ? 'var(--ok)' : '#c62828'; msg.textContent = t; };
+                    try {
+                        const d = await (await fetch(`${API}/api/admin/wolt/weekly`, { headers: authHeaders() })).json();
+                        on.checked = !!d.enabled; wrap.querySelector('.w-weekly-to').value = d.to || '';
+                        if (d.last) { msg.style.color = 'var(--muted)'; msg.textContent = `בדיקה אחרונה: ${new Date(d.last).toLocaleDateString('he-IL')}`; }
+                    } catch (e) {}
+                    on.onchange = async () => {
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/weekly`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: on.checked }) });
+                            if (!r.ok) throw new Error();
+                            say(on.checked ? '✓ הקובץ יישלח כל יום ראשון' : '✓ השליחה השבועית כבויה', true);
+                        } catch (e) { on.checked = !on.checked; say('השמירה נכשלה'); }
+                    };
+                    wrap.querySelector('.w-weekly-save').onclick = async () => {
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/weekly`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ to: wrap.querySelector('.w-weekly-to').value }) });
+                            const j = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(j.detail || 'השמירה נכשלה');
+                            say(j.to ? `✓ הקובץ יישלח ישר אל ${j.to}, עם עותק אלייך` : '✓ הקובץ יישלח רק אלייך', true);
+                        } catch (e) { say(e.message); }
+                    };
+                    run.onclick = async () => {
+                        run.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = 'בודק מה יש בוולט ומכין את הקובץ...';
+                        try {
+                            const r = await fetch(`${API}/api/admin/wolt/weekly/run`, { method: 'POST', headers: authHeaders() });
+                            const j = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(j.detail || 'שגיאה');
+                            say(j.text, j.ok);
+                        } catch (e) { say(e.message); }
+                        run.disabled = false;
+                    };
+                })();
                 wrap.querySelector('.w-new-btn').onclick = async () => {
                     const f = wrap.querySelector('.w-new-file').files[0], msg = wrap.querySelector('.w-new-msg');
                     msg.style.color = 'var(--muted)'; msg.textContent = 'מכין את הקובץ...';
