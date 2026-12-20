@@ -10678,7 +10678,8 @@ def _pc_extra_photo(user, url, data, channel, codes=()):
     cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND photos <> '[]';", (uid,))
     collecting = cur.fetchone()
     cur.execute("""SELECT d.id, COALESCE(d.barcode, p.barcode) FROM product_chat_drafts d LEFT JOIN Products p ON p.id = d.product_id
-                   WHERE d.user_id = %s AND (d.status = 'processing' OR (d.status = 'done' AND d.created_new))
+                   WHERE d.user_id = %s AND ((d.status = 'processing' AND d.updated_at > NOW() - INTERVAL '2 minutes')
+                                             OR (d.status = 'done' AND d.created_new))
                    AND d.created_at > NOW() - (%s || ' minutes')::interval ORDER BY d.id DESC LIMIT 1;""",
                 (uid, str(PC_EXTRA_PHOTO_MINUTES)))
     r = cur.fetchone(); cur.close(); conn.close()
@@ -10698,9 +10699,13 @@ def _pc_extra_photo_apply(user, draft_id, url, data, channel):
     pid = None
     for _ in range(60):                       # the product may still be on its way (about half a minute)
         conn = get_conn(); cur = conn.cursor()
-        cur.execute("SELECT status, product_id FROM product_chat_drafts WHERE id = %s;", (draft_id,))
-        st, pid = cur.fetchone() or (None, None); cur.close(); conn.close()
+        cur.execute("""SELECT status, product_id, updated_at < NOW() - INTERVAL '2 minutes'
+                       FROM product_chat_drafts WHERE id = %s;""", (draft_id,))
+        st, pid, stale = cur.fetchone() or (None, None, True); cur.close(); conn.close()
         if st != "processing":
+            break
+        if stale:                             # stuck (e.g. the server restarted mid-way): don't hold the photo
+            pid = None
             break
         time_module.sleep(2)
     def as_new():
