@@ -75,6 +75,25 @@
         .faq-admin-item.pending { border-color: #e0a800; background: #fffbf0; }
         .faq-admin-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
         .faq-admin-badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .au-tiles { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+        .au-tile { flex: 1; min-width: 110px; border-radius: 12px; padding: 10px 12px; background: #fffafa; border: 1px solid var(--pink-light); }
+        .au-tile b { display: block; font-size: 1.6em; }
+        .au-tile.fault { background: #fdecee; border-color: #f5c2c7; } .au-tile.fault b { color: #b02a37; }
+        .au-tile.check { background: #fff8e1; border-color: #ffe08a; } .au-tile.check b { color: #8a6d00; }
+        .au-group { border: 1px solid var(--pink-light); border-radius: 12px; margin-bottom: 10px; background: #fff; }
+        .au-group > summary { cursor: pointer; padding: 10px 14px; font-weight: bold; list-style: none; display: flex; gap: 8px; align-items: center; }
+        .au-group > summary::-webkit-details-marker { display: none; }
+        .au-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+        .au-dot.fault { background: #dc3545; } .au-dot.check { background: #f0ad4e; } .au-dot.info { background: #adb5bd; }
+        .au-issue { border-top: 1px solid #f3e5e8; padding: 10px 14px; }
+        .au-issue.ignored { opacity: .55; }
+        .au-issue .au-title { font-weight: 600; }
+        .au-issue .au-fix { color: var(--muted); font-size: .85em; margin-top: 4px; }
+        .au-items { margin: 6px 0 0; padding: 0; list-style: none; font-size: .9em; }
+        .au-items li { padding: 2px 0; }
+        .au-items a { color: var(--pink-dark); }
+        .au-new { background: #0d6efd; color: #fff; font-size: .7em; padding: 2px 7px; border-radius: 8px; margin-inline-start: 6px; }
+        .au-issue button { width: auto; font-size: .8em; padding: 4px 10px; margin-top: 6px; }
         .faq-badge { font-size: 0.75em; font-weight: bold; padding: 3px 9px; border-radius: 10px; white-space: nowrap; }
         .faq-badge.published { background: #e6f5ec; color: var(--ok); }
         .faq-badge.pending { background: #fff3cd; color: #856404; }
@@ -255,6 +274,7 @@
             <button class="tab-btn" type="button" id="tab-btn-pay" onclick="switchTab('pay')">⏱️ שעות ושכר</button>
             <button class="tab-btn" type="button" id="tab-btn-ailog" onclick="switchTab('ailog')">🤖 שיחות עם ה-AI</button>
             <button class="tab-btn" type="button" id="tab-btn-social" onclick="switchTab('social')">📸 רשתות חברתיות <span id="soc-badge"></span></button>
+            <button class="tab-btn" type="button" id="tab-btn-audit" onclick="switchTab('audit')">🩺 בדיקת קטלוג <span id="au-badge"></span></button>
         </div>
 
         <div class="container">
@@ -635,6 +655,38 @@
                 </div>
             </div>
 
+            <div class="tab-page" id="tab-page-audit">
+                <div class="card">
+                    <h2>🩺 בדיקת קטלוג: האתר והוולט</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">
+                        כל בוקר עוברים על כל המוצרים באתר ועל כל הפריטים בוולט, ומסמנים מה נראה לא תקין: מוצרים כפולים או דומים,
+                        משקל שלא מתאים לשם, גרם במקום מ"ל, מחיר, תמונות, קטגוריות, ברקודים, והבדלים בין האתר לוולט.
+                        <b>שום דבר לא משתנה לבד</b>, זו רק רשימה. כשמשהו בסדר (למשל שני מוצרים דומים שהם באמת שונים) לוחצים "לא בעיה", והוא לא יופיע שוב.
+                    </p>
+                    <div id="au-head">טוען...</div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px;">
+                        <button class="btn" type="button" id="au-run" style="width:auto;">▶️ לבדוק עכשיו</button>
+                        <button class="btn ghost" type="button" id="au-file" style="width:auto;">📥 הורדה לאקסל</button>
+                        <label style="display:flex; gap:6px; align-items:center; margin:0; font-weight:normal;">
+                            <input type="checkbox" id="au-enabled" style="width:auto; margin:0;"> בדיקה אוטומטית כל בוקר בשעה</label>
+                        <select id="au-hour" style="width:auto; margin:0;"></select>
+                    </div>
+                    <p id="au-msg" style="font-weight:bold; margin:6px 0 0;"></p>
+                </div>
+                <div class="card">
+                    <div id="au-filters" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px;">
+                        <button class="chip active" type="button" data-f="open">הכל</button>
+                        <button class="chip" type="button" data-f="fault">🔴 תקלות</button>
+                        <button class="chip" type="button" data-f="check">🟡 לבדוק</button>
+                        <button class="chip" type="button" data-f="info">⚪ לידיעה</button>
+                        <button class="chip" type="button" data-f="new">🆕 חדשים</button>
+                        <button class="chip" type="button" data-f="ignored">✔️ סומנו "לא בעיה"</button>
+                    </div>
+                    <input id="au-q" placeholder="חיפוש לפי שם מוצר או מספר" style="margin-bottom:12px;">
+                    <div id="au-list"></div>
+                </div>
+            </div>
+
             <div class="tab-page" id="tab-page-reviews">
                 <div class="card">
                     <h2>⭐ ביקורות</h2>
@@ -905,6 +957,9 @@
             document.getElementById('tab-btn-social').classList.toggle('active', name === 'social');
             document.getElementById('tab-page-social').classList.toggle('active', name === 'social');
             if (name === 'social') loadSocialTab();
+            document.getElementById('tab-btn-audit').classList.toggle('active', name === 'audit');
+            document.getElementById('tab-page-audit').classList.toggle('active', name === 'audit');
+            if (name === 'audit') loadAuditTab();
             if (name === 'staff') loadStorage();
         };
 
@@ -3108,6 +3163,136 @@
         function escHtml(s) {
             return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
+        // --- Catalog check tab (🩺) ---
+        let auData = null, auFilter = 'open', auPoll = null;
+        const auShowMax = {};
+        const auWhen = iso => iso ? new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        (function auInit() {
+            const hour = document.getElementById('au-hour');
+            for (let h = 5; h <= 22; h++) hour.insertAdjacentHTML('beforeend', `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`);
+            document.querySelectorAll('#au-filters .chip').forEach(b => b.onclick = () => {
+                document.querySelectorAll('#au-filters .chip').forEach(x => x.classList.toggle('active', x === b));
+                auFilter = b.dataset.f; renderAuditList();
+            });
+            document.getElementById('au-q').oninput = () => renderAuditList();
+            document.getElementById('au-run').onclick = async () => {
+                const msg = document.getElementById('au-msg');
+                msg.style.color = ''; msg.textContent = 'בודקים... (עם קריאת התפריט מוולט זה יכול לקחת כמה דקות)';
+                const r = await fetch(`${API}/api/admin/catalog-audit/run`, { method: 'POST', headers: authHeaders() });
+                if (!r.ok) { msg.style.color = '#b00020'; msg.textContent = 'הבדיקה לא התחילה. נסי שוב.'; return; }
+                auWait();
+            };
+            document.getElementById('au-file').onclick = async () => {
+                const r = await fetch(`${API}/api/admin/catalog-audit/file`, { headers: authHeaders() });
+                if (!r.ok) { alert('עוד לא הייתה בדיקה'); return; }
+                const name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+                const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
+                a.download = name ? name[1] : 'bake-party-catalog-check.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+            };
+            const saveSettings = async () => {
+                const msg = document.getElementById('au-msg');
+                const r = await fetch(`${API}/api/admin/catalog-audit/settings`, { method: 'POST', headers: authHeaders(),
+                    body: JSON.stringify({ enabled: document.getElementById('au-enabled').checked, hour: +document.getElementById('au-hour').value }) });
+                msg.style.color = r.ok ? '' : '#b00020'; msg.textContent = r.ok ? '✔️ נשמר' : 'השמירה נכשלה';
+            };
+            document.getElementById('au-enabled').onchange = saveSettings;
+            hour.onchange = saveSettings;
+        })();
+
+        function auWait() {
+            clearTimeout(auPoll);
+            auPoll = setTimeout(async () => {
+                const d = await (await fetch(`${API}/api/admin/catalog-audit`, { headers: authHeaders() })).json().catch(() => null);
+                if (d && d.state === 'running') { auWait(); return; }
+                const msg = document.getElementById('au-msg');
+                msg.style.color = d && d.state === 'error' ? '#b00020' : '';
+                msg.textContent = d && d.state === 'error' ? 'הבדיקה נכשלה: ' + (d.error || '') : '✔️ הבדיקה הסתיימה';
+                if (d) { auData = d; renderAudit(); }
+            }, 4000);
+        }
+
+        async function loadAuditTab() {
+            try {
+                const r = await fetch(`${API}/api/admin/catalog-audit`, { headers: authHeaders() });
+                if (!r.ok) throw new Error();
+                auData = await r.json();
+            } catch (e) { document.getElementById('au-head').textContent = 'הטעינה נכשלה'; return; }
+            document.getElementById('au-enabled').checked = auData.settings.enabled;
+            document.getElementById('au-hour').value = auData.settings.hour;
+            if (auData.state === 'running') { document.getElementById('au-msg').textContent = 'בודקים...'; auWait(); }
+            renderAudit();
+        }
+
+        function renderAudit() {
+            const head = document.getElementById('au-head');
+            const rep = auData.report;
+            if (!rep) { head.innerHTML = '<p>עוד לא הייתה בדיקה. לחצי "לבדוק עכשיו".</p>'; document.getElementById('au-list').innerHTML = ''; return; }
+            const open = rep.issues.filter(i => !i.ignored);
+            const n = lv => open.filter(i => i.level === lv).length;
+            const s = rep.summary;
+            const newCount = open.filter(i => i.new).length;
+            document.getElementById('au-badge').textContent = n('fault') ? `(${n('fault')})` : '';
+            head.innerHTML = `<div style="font-size:.9em; color:var(--muted);">בדיקה אחרונה: ${auWhen(rep.at)} · ${s.products} מוצרים באתר`
+                + (s.wolt_items != null ? ` · ${s.wolt_items} פריטים בוולט (התפריט נקרא ${auWhen(s.wolt_read_at)})` : '') + `</div>`
+                + (s.wolt_note ? `<div style="color:#8a6d00; font-size:.9em; margin-top:4px;">⚠️ ${escHtml(s.wolt_note)}</div>` : '')
+                + `<div class="au-tiles">
+                    <div class="au-tile fault"><b>${n('fault')}</b>תקלות לתקן</div>
+                    <div class="au-tile check"><b>${n('check')}</b>לבדוק</div>
+                    <div class="au-tile"><b>${n('info')}</b>לידיעה</div>
+                    <div class="au-tile"><b>${newCount}</b>חדשים מהבדיקה הקודמת</div></div>`;
+            renderAuditList();
+        }
+
+        function renderAuditList() {
+            const wrap = document.getElementById('au-list');
+            if (!auData || !auData.report) { wrap.innerHTML = ''; return; }
+            const q = document.getElementById('au-q').value.trim().toLowerCase();
+            const list = auData.report.issues.filter(i => {
+                if (auFilter === 'ignored') { if (!i.ignored) return false; }
+                else if (i.ignored) return false;
+                if (['fault', 'check', 'info'].includes(auFilter) && i.level !== auFilter) return false;
+                if (auFilter === 'new' && !i.new) return false;
+                if (q && !i.items.some(it => String(it.name || '').toLowerCase().includes(q) || String(it.pid) === q) && !i.title.toLowerCase().includes(q)) return false;
+                return true;
+            });
+            if (!list.length) { wrap.innerHTML = '<p style="color:var(--muted);">אין כאן כלום 🎉</p>'; return; }
+            const groups = {};
+            list.forEach(i => (groups[i.check] = groups[i.check] || []).push(i));
+            wrap.innerHTML = Object.keys(auData.checks).filter(c => groups[c]).map(c => {
+                const meta = auData.checks[c], rows = groups[c], max = auShowMax[c] || 30;
+                const body = rows.slice(0, max).map(i => {
+                    const items = i.items.slice(0, 40).map(it => {
+                        const where = it.where === 'wolt' ? '🛵 וולט' : '🏪 אתר';
+                        const name = it.pid != null && it.where !== 'wolt'
+                            ? `<a href="/#p=${it.pid}" target="_blank" rel="noopener">${escHtml(it.name || '')}</a> <span style="color:var(--muted)">#${it.pid}</span>`
+                            : `${escHtml(it.name || '')}${it.pid != null ? ` <span style="color:var(--muted)">(SKU #${it.pid})</span>` : ''}`;
+                        return `<li>${where} · ${name}${it.price != null ? ` · ${it.price} ₪` : ''}${it.extra ? ` · <span style="color:var(--muted)">${escHtml(it.extra)}</span>` : ''}</li>`;
+                    }).join('') + (i.items.length > 40 ? `<li style="color:var(--muted)">ועוד ${i.items.length - 40} (הרשימה המלאה באקסל)</li>` : '');
+                    return `<div class="au-issue${i.ignored ? ' ignored' : ''}">
+                        <div class="au-title">${escHtml(i.title)}${i.new ? '<span class="au-new">חדש</span>' : ''}</div>
+                        <ul class="au-items">${items}</ul>
+                        <div class="au-fix">💡 ${escHtml(i.fix)}</div>
+                        <button class="btn ghost" type="button" data-key="${escHtml(i.key)}" data-ign="${i.ignored ? 0 : 1}">${i.ignored ? '↩️ להחזיר לרשימה' : '✔️ לא בעיה'}</button>
+                    </div>`;
+                }).join('') + (rows.length > max ? `<div class="au-issue"><button class="btn ghost" type="button" data-more="${c}">להציג עוד ${Math.min(30, rows.length - max)} מתוך ${rows.length - max}</button></div>` : '');
+                return `<details class="au-group" ${meta.level === 'fault' || Object.keys(groups).length <= 3 ? 'open' : ''}>
+                    <summary><span class="au-dot ${meta.level}"></span>${escHtml(meta.name)} (${rows.length})</summary>${body}</details>`;
+            }).join('');
+            wrap.querySelectorAll('button[data-more]').forEach(b => b.onclick = () => { auShowMax[b.dataset.more] = (auShowMax[b.dataset.more] || 30) + 30; renderAuditList(); });
+            wrap.querySelectorAll('button[data-key]').forEach(b => b.onclick = async () => {
+                const ignored = b.dataset.ign === '1';
+                b.disabled = true;
+                const r = await fetch(`${API}/api/admin/catalog-audit/ignore`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ key: b.dataset.key, ignored }) });
+                b.disabled = false;
+                if (!r.ok) { alert('לא נשמר. נסי שוב.'); return; }
+                const it = auData.report.issues.find(x => x.key === b.dataset.key);
+                if (it) it.ignored = ignored;
+                const open = new Set([...wrap.querySelectorAll('details[open] > summary')].map(s => s.textContent));
+                renderAudit();
+                wrap.querySelectorAll('details > summary').forEach(s => { if ([...open].some(t => t.split(' (')[0] === s.textContent.split(' (')[0])) s.parentElement.open = true; });
+            });
+        }
+
         async function loadAiLogTab() {
             const wrap = document.getElementById('ailog-list');
             const sum = document.getElementById('ailog-summary');
