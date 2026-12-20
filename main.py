@@ -10516,6 +10516,12 @@ PC_QUESTIONS = _pc_flag("PRODUCT_CHAT_QUESTIONS")
 # Look the barcode up on the web (Claude web search) before naming the product. PRODUCT_CHAT_WEB_LOOKUP=0 turns it off.
 PC_WEB_LOOKUP = os.environ.get("PRODUCT_CHAT_WEB_LOOKUP", "1").strip().lower() not in ("0", "false", "no", "off")
 
+def _pc_is_owner_phone(user):
+    """The owner herself writes to the bot (from the WHATSAPP_NOTIFY_TO number): the bot's own answer already
+    reaches her there, so the separate owner WhatsApp about the same product isn't sent again."""
+    owner = whatsapp_admin_number()
+    return bool(owner and _wa_number((user or {}).get("phone")) == owner)
+
 def _pc_match(user):
     """Look for the product in the shop (by barcode or name) before adding it: always for the owner (an admin
     account, or whoever writes from the WHATSAPP_NOTIFY_TO number), for employees only when
@@ -11171,6 +11177,7 @@ def _pc_process(draft_id, user, channel):
         p = _pc_product_info(cur, pid)
         cur.close(); conn.close()
         texts = [r["text"] for r in review_reasons]
+        self_owner = channel == "whatsapp" and _pc_is_owner_phone(user)
         _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence"),
                                                               "auto_approved": not is_admin and not needs_review,
                                                               "review_reasons": texts})
@@ -11179,19 +11186,23 @@ def _pc_process(draft_id, user, channel):
             if ai.get("note"):
                 msg += f"\n\n📝 {ai['note']}"
             msg += "\n\nמשהו לא נכון? כתוב לי מה לתקן (למשל \"המשקל 500 גרם\"). \"בטל\" מוריד אותו מהאתר."
+            if self_owner:
+                # one message for her instead of two: the Wolt details go in the bot's answer
+                msg += "\n\n" + "\n".join(["לוולט:"] + _pc_wolt_lines(p)[2:])
         elif asks:
             msg = ("⏸️ שמרתי, אבל המוצר עוד לא באתר. צריך ממך עוד פרט" + ("ים" if len(asks) > 1 else "") + ":\n" + _pc_card(p)
                    + "\n\n" + "\n\n".join(asks) + "\n\nכשתשלים, הוא יעלה לאתר לבד. \"בטל\" מוחק אותו.")
         else:
             msg = "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר.\n" + _pc_card(p)
-        _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
+        _pc_say(uid, msg, image_url=wide if self_owner and not needs_review else url, product_id=pid, channel=channel)
         if he_answers:
             # The owner hears why it's waiting (WhatsApp + email), and again once he completes it
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
-                             kwargs={"reasons": texts, "waiting_for": who}, daemon=True).start()
+                             kwargs={"reasons": texts, "waiting_for": who, "whatsapp": not self_owner}, daemon=True).start()
         else:
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
-                             kwargs={"reasons": texts, "auto": not is_admin and not needs_review}, daemon=True).start()
+                             kwargs={"reasons": texts, "auto": not is_admin and not needs_review, "whatsapp": not self_owner},
+                             daemon=True).start()
     except Exception as e:
         print(f"[PRODUCT-CHAT] draft {draft_id} failed: {e}")
         conn = get_conn(); cur = conn.cursor()
@@ -11327,7 +11338,7 @@ def _pc_wolt_lines(p):
         lines.append(f"גודל: {_pc_size_text(p)}")
     return lines
 
-def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None):
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None, whatsapp=True):
     """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up.
     waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
     conn = get_conn(); cur = conn.cursor()
@@ -11369,7 +11380,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     for to in emails:
         _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
-    if whatsapp_admin_number():
+    if whatsapp and whatsapp_admin_number():
         send_whatsapp(whatsapp_admin_number(), "\n".join(lines[:-1]), wide_url)
 
 def _pc_correct(user, pid, text, channel, notify=False):
