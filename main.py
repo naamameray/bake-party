@@ -3726,6 +3726,7 @@ async def _start_background_jobs():
     asyncio.create_task(_backup_loop())
     asyncio.create_task(_wolt_maintenance_loop())
     asyncio.create_task(_wolt_items_loop())
+    asyncio.create_task(_wolt_weekly_loop())
     asyncio.create_task(_social_loop())
     _lib_kick()     # read the names of library photos that weren't read yet
 
@@ -7792,6 +7793,70 @@ def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None,
                      "created": created})
     return rows, maybe, {"no_category": no_category, "same_barcode": by_barcode, "older": old, "sent_before": sent_before}
 
+def _wolt_new_products_zip(rows, maybe, with_images=True):
+    """The ZIP for Wolt's platform team: Wolt's new-items Excel (price = site price + 30%, rounded up) and an
+    images/ folder (16:9 on white, named <sku>.jpg), plus a "to check" file for names that look like a Wolt item.
+    Returns (bytes, how many rows have no photo)."""
+    import io, zipfile
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    zbuf = io.BytesIO()
+    no_image = 0
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
+        # Exactly Wolt's template for new items (columns and order as in the file Wolt sent)
+        wb = Workbook(); ws = wb.active; ws.title = "Sheet1"; ws.sheet_view.rightToLeft = True
+        ws.append(["מק״ט", "שם קטגוריה", "שם פריט", "תיאור פריט", "מחיר פריט", "משקל פריט", "נפח פריט", "אחוזי אלכוהול", "הערות"])
+        for r in rows:
+            img_file = None
+            path = str(r["image"] or "")
+            if with_images and path.startswith("/images/"):
+                base = os.path.basename(path)
+                stem, ext = os.path.splitext(base)
+                wide = os.path.join(IMAGES_DIR, f"{stem}-wide.jpg")   # Wolt wants 16:9 on white
+                src = wide if os.path.exists(wide) else os.path.join(IMAGES_DIR, base)
+                if os.path.exists(src):
+                    img_file = f"{r['sku']}{os.path.splitext(src)[1].lower() or '.jpg'}"
+                    z.write(src, f"images/{img_file}")
+            if not img_file:
+                no_image += 1
+            notes = []
+            if img_file:
+                notes.append(f"תמונה: images/{img_file}")
+            if r["barcode"]:
+                notes.append(f"ברקוד: {r['barcode']}")
+            if r["units"]:
+                notes.append(f"יחידות באריזה: {r['units']}")
+            if r["category_path"] and r["category_path"] != r["category"]:
+                notes.append(f"קטגוריה באתר: {r['category_path']}")
+            if not r["in_stock"]:
+                notes.append("כרגע אזל מהמלאי")
+            grams, ml = _size_from_name(r["name"])
+            ws.append([r["sku"], r["category"], r["name"], r["notes"] or None,
+                       invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
+                       r["weight"] or (None if r.get("ml") else grams), r.get("ml") or ml, None, " · ".join(notes) or None])
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for col in ws.columns:
+            ws.column_dimensions[col[0].column_letter].width = min(60, max(10, max(len(str(c.value or "")) for c in col) + 2))
+        xbuf = io.BytesIO(); wb.save(xbuf)
+        z.writestr("bake-party-new-products.xlsx", xbuf.getvalue())
+        if maybe:
+            # For the shop only (not for Wolt): site products that look like something already on Wolt
+            wb2 = Workbook(); ws2 = wb2.active; ws2.title = "אולי כבר בוולט"; ws2.sheet_view.rightToLeft = True
+            ws2.append(["מספר באתר", "שם באתר", "מחיר באתר", "דומה לפריט בוולט", "מחיר בוולט", "SKU של הפריט בוולט", "דמיון %", "מה לעשות"])
+            for m in sorted(maybe, key=lambda x: -x["score"]):
+                todo = ((f"אם זה אותו מוצר: כפילות באתר של {m['wolt_sku']}, למחוק אחד מהם. " if m["wolt_sku"]
+                         else "אם זה אותו מוצר: הוא כבר בוולט, לא לשלוח. ")
+                        + "אם זה מוצר אחר: להעתיק את השורה שלו לקובץ לוולט (או לשנות לו שם שמבדיל ולייצא שוב)")
+                ws2.append([m["id"], m["name"], m["price"], m["wolt_name"], m["wolt_price"], m["wolt_sku"], m["score"], todo])
+            for c in ws2[1]:
+                c.font = Font(bold=True)
+            for col in ws2.columns:
+                ws2.column_dimensions[col[0].column_letter].width = min(50, max(10, max(len(str(c.value or "")) for c in col) + 2))
+            x2 = io.BytesIO(); wb2.save(x2)
+            z.writestr("לבדיקה - אולי כבר בוולט (לא לשליחה).xlsx", x2.getvalue())
+    return zbuf.getvalue(), no_image
+
 @app.post("/api/admin/wolt/new-products-export")
 async def wolt_new_products_export(file: Optional[UploadFile] = File(None), since: Optional[str] = Form(None),
                                    include_exported: bool = Form(False), sess: dict = Depends(require_admin)):
@@ -7843,61 +7908,7 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
         raise HTTPException(status_code=400, detail="✓ אין מוצרים חדשים לשליחה" + (f" מתאריך {since_date:%d.%m.%Y}" if since_date else "")
                             + (f" ({sent_before} כבר נשלחו בקובץ קודם)" if sent_before else ""))
 
-    zbuf = io.BytesIO()
-    no_image = 0
-    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
-        # Exactly Wolt's template for new items (columns and order as in the file Wolt sent)
-        wb = Workbook(); ws = wb.active; ws.title = "Sheet1"; ws.sheet_view.rightToLeft = True
-        ws.append(["מק״ט", "שם קטגוריה", "שם פריט", "תיאור פריט", "מחיר פריט", "משקל פריט", "נפח פריט", "אחוזי אלכוהול", "הערות"])
-        for r in rows:
-            img_file = None
-            path = str(r["image"] or "")
-            if path.startswith("/images/"):
-                base = os.path.basename(path)
-                stem, ext = os.path.splitext(base)
-                wide = os.path.join(IMAGES_DIR, f"{stem}-wide.jpg")   # Wolt wants 16:9 on white
-                src = wide if os.path.exists(wide) else os.path.join(IMAGES_DIR, base)
-                if os.path.exists(src):
-                    img_file = f"{r['sku']}{os.path.splitext(src)[1].lower() or '.jpg'}"
-                    z.write(src, f"images/{img_file}")
-            if not img_file:
-                no_image += 1
-            notes = []
-            if img_file:
-                notes.append(f"תמונה: images/{img_file}")
-            if r["barcode"]:
-                notes.append(f"ברקוד: {r['barcode']}")
-            if r["units"]:
-                notes.append(f"יחידות באריזה: {r['units']}")
-            if r["category_path"] and r["category_path"] != r["category"]:
-                notes.append(f"קטגוריה באתר: {r['category_path']}")
-            if not r["in_stock"]:
-                notes.append("כרגע אזל מהמלאי")
-            grams, ml = _size_from_name(r["name"])
-            ws.append([r["sku"], r["category"], r["name"], r["notes"] or None,
-                       invoice_ai.wolt_price_from_site(r["price"]) if r["price"] > 0 else None,
-                       r["weight"] or (None if r.get("ml") else grams), r.get("ml") or ml, None, " · ".join(notes) or None])
-        for c in ws[1]:
-            c.font = Font(bold=True)
-        for col in ws.columns:
-            ws.column_dimensions[col[0].column_letter].width = min(60, max(10, max(len(str(c.value or "")) for c in col) + 2))
-        xbuf = io.BytesIO(); wb.save(xbuf)
-        z.writestr("bake-party-new-products.xlsx", xbuf.getvalue())
-        if maybe:
-            # For the shop only (not for Wolt): site products that look like something already on Wolt
-            wb2 = Workbook(); ws2 = wb2.active; ws2.title = "אולי כבר בוולט"; ws2.sheet_view.rightToLeft = True
-            ws2.append(["מספר באתר", "שם באתר", "מחיר באתר", "דומה לפריט בוולט", "מחיר בוולט", "SKU של הפריט בוולט", "דמיון %", "מה לעשות"])
-            for m in sorted(maybe, key=lambda x: -x["score"]):
-                todo = ((f"אם זה אותו מוצר: כפילות באתר של {m['wolt_sku']}, למחוק אחד מהם. " if m["wolt_sku"]
-                         else "אם זה אותו מוצר: הוא כבר בוולט, לא לשלוח. ")
-                        + "אם זה מוצר אחר: להעתיק את השורה שלו לקובץ לוולט (או לשנות לו שם שמבדיל ולייצא שוב)")
-                ws2.append([m["id"], m["name"], m["price"], m["wolt_name"], m["wolt_price"], m["wolt_sku"], m["score"], todo])
-            for c in ws2[1]:
-                c.font = Font(bold=True)
-            for col in ws2.columns:
-                ws2.column_dimensions[col[0].column_letter].width = min(50, max(10, max(len(str(c.value or "")) for c in col) + 2))
-            x2 = io.BytesIO(); wb2.save(x2)
-            z.writestr("לבדיקה - אולי כבר בוולט (לא לשליחה).xlsx", x2.getvalue())
+    zip_bytes, no_image = _wolt_new_products_zip(rows, maybe)
     # Mark what went out, so the next file has only what was added since
     conn2 = get_conn(); c2 = conn2.cursor()
     c2.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", ([_pid_from_sku(r["sku"]) for r in rows],))
@@ -7906,9 +7917,206 @@ async def wolt_new_products_export(file: Optional[UploadFile] = File(None), sinc
                "maybe_on_wolt": len(maybe), "same_barcode": by_barcode, "no_category": no_category,
                "older": old, "sent_before": sent_before}
     _audit(sess, "wolt_new_products_export", "wolt", None, summary)
-    return Response(zbuf.getvalue(), media_type="application/zip",
+    return Response(zip_bytes, media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="bake-party-new-products-for-wolt.zip"',
                              "X-Summary": json.dumps(summary), "Access-Control-Expose-Headers": "X-Summary", "Cache-Control": "no-store"})
+
+# --- "New products for Wolt" agent ---
+# Wolt doesn't let the API add items: new items go to Wolt's platform team as a file. Whenever products are
+# added to the site (after a 30-minute quiet period, so an editing session becomes one email), the site checks
+# what's on Wolt, builds that file (price = site price + 30%, rounded up to .00/.50/.90) and emails it to the
+# admins, or straight to Wolt's saved address with a copy to the admins.
+WOLT_WEEKLY_KEY, WOLT_WEEKLY_LAST_KEY = "wolt_weekly_enabled", "wolt_weekly_last"
+WOLT_AGENT_SEEN_KEY = "wolt_agent_seen"                # candidates already checked against Wolt (not re-read for them)
+WOLT_AGENT_HOURS = (8, 22)                             # emails only between 8:00 and 22:00 Israel time, not on Saturday
+WOLT_WEEKLY_MAX_PRODUCTS = 150                         # more means the site doesn't see what's on Wolt: don't send
+
+WOLT_WEEKLY_TO_KEY = "wolt_weekly_to"                  # Wolt's platform team address (optional; else the admins forward it)
+
+def _wolt_weekly_to():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        return _setting_get(cur, WOLT_WEEKLY_TO_KEY) or ""
+    finally:
+        cur.close(); conn.close()
+
+def _wolt_weekly_enabled(cur):
+    return (_setting_get(cur, WOLT_WEEKLY_KEY) or "1") == "1"
+
+def _wolt_menu_for_agent():
+    """A fresh look at Wolt's menu (read now if the last check is over an hour old). None if nothing is known."""
+    j = _wolt_menu()
+    fresh = j.get("state") == "ready" and time_module.time() - (j.get("at") or 0) < 3600
+    if not fresh and j.get("state") != "running":
+        conn = get_conn(); cur = conn.cursor()
+        try:
+            cur.execute("SELECT venue_id FROM wolt_connection WHERE status = 'active' ORDER BY id LIMIT 1;")
+            r = cur.fetchone()
+            last = _wolt_menu_requested(cur)
+            if r and time_module.time() - last >= WOLT_MENU_WINDOW:
+                _setting_set(cur, "wolt_menu_requested_at", str(time_module.time())); conn.commit()
+            else:
+                r = None
+        finally:
+            cur.close(); conn.close()
+        if r:
+            previous = dict(j, requested_before=last) if j.get("state") == "ready" else {"requested_before": last}
+            j.clear(); j.update({"state": "running", "at": time_module.time()})
+            _wolt_menu_job_run(r[0], None, previous)       # runs here (already in a worker thread)
+    return _wolt_known()
+
+def run_wolt_weekly_new_products(now=None, force=False):
+    """One run of the agent (every few minutes, and the admin's "send now"). Returns a result dict."""
+    now = now or datetime.now(ISRAEL_TZ)
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if not force and not _wolt_weekly_enabled(cur):
+            return {"skipped": "off"}
+        if not force and (now.weekday() == 5 or not (WOLT_AGENT_HOURS[0] <= now.hour < WOLT_AGENT_HOURS[1])):
+            return {"skipped": "quiet_hours"}
+        if not _email_configured():
+            return {"skipped": "email_not_configured"}
+        # Same default as the manual export: products added to the site since the shop connected to Wolt
+        cur.execute("SELECT MIN(connected_at) FROM wolt_connection WHERE status = 'active';")
+        since = cur.fetchone()[0]
+        if since is None:
+            return {"skipped": "not_connected"}
+        # Cheap check first (no call to Wolt): listed products not sent yet, added since then, none in the last
+        # 30 minutes (still being edited), and not all of them already checked against Wolt in an earlier run
+        cur.execute("""SELECT id, created_at FROM Products WHERE wolt_exported_at IS NULL AND created_at >= %s
+                         AND NOT COALESCE(hidden, FALSE) AND pending_by IS NULL AND category_id IS NOT NULL;""",
+                    (since.astimezone(ISRAEL_TZ).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0),))
+        cands = cur.fetchall()
+        seen = set(json.loads(_setting_get(cur, WOLT_AGENT_SEEN_KEY) or "[]"))
+        if not force:
+            fresh = [r for r in cands if r[0] not in seen]
+            if not fresh:
+                return {"skipped": "nothing_new"}
+            cur.execute("SELECT MAX(created_at) > NOW()::timestamp - INTERVAL '30 minutes' FROM Products;")
+            if cur.fetchone()[0]:
+                return {"skipped": "still_editing"}
+            # Claim this run first, so two server instances don't both send
+            cur.execute("SELECT value FROM settings WHERE key = %s FOR UPDATE;", (WOLT_WEEKLY_LAST_KEY,))
+            last = cur.fetchone()
+            if last and last[0] and (datetime.now(timezone.utc) - datetime.fromisoformat(last[0])).total_seconds() < 300:
+                conn.rollback(); return {"skipped": "running"}
+        _setting_set(cur, WOLT_WEEKLY_LAST_KEY, datetime.now(timezone.utc).isoformat()); conn.commit()
+    finally:
+        cur.close(); conn.close()
+    known = _wolt_menu_for_agent()
+    if not known:
+        return {"skipped": "wolt_menu_unknown"}
+    wolt_skus, wolt_names, wolt_items = known
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        rows, maybe, counts = _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items,
+                                                  since.astimezone(ISRAEL_TZ).date(), only_listed=True)
+        cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
+        admins = [r[0] for r in cur.fetchall()]
+    finally:
+        cur.close(); conn.close()
+    # Remember what was checked, so products that turned out to be on Wolt (or look like a Wolt item)
+    # don't make the agent read Wolt's menu again every few minutes
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, WOLT_AGENT_SEEN_KEY, json.dumps(sorted(seen | {r[0] for r in cands})[-5000:])); conn.commit()
+    cur.close(); conn.close()
+    if not rows:
+        return {"skipped": "nothing_new", "maybe": len(maybe)}
+    if len(rows) > WOLT_WEEKLY_MAX_PRODUCTS:
+        print(f"[WOLT] weekly new products: {len(rows)} is too many, not sent")
+        return {"skipped": "too_many", "products": len(rows)}
+    blob, no_image = _wolt_new_products_zip(rows, maybe)
+    photos_note = None
+    if len(blob) > _BACKUP_EMAIL_MAX:
+        blob, no_image = _wolt_new_products_zip(rows, maybe, with_images=False)
+        photos_note = "התמונות גדולות מדי למייל ולכן לא צורפו. אפשר להוריד אותן מהעוזר לוולט באתר."
+    lines = [(f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + " הקובץ המצורף מוכן לשליחה להדסה מוולט.",
+             "המחיר בקובץ הוא המחיר באתר ועוד 30%, מעוגל למעלה (ל-.00, ל-.50 או ל-.90).",
+             "מה לעשות: להעביר את המייל הזה (עם הקובץ) לצוות הפלטפורמה של וולט."]
+    if no_image:
+        lines.append(f"ל-{no_image} מוצרים אין תמונה בקובץ.")
+    if photos_note:
+        lines.append(photos_note)
+    if maybe:
+        lines.append(f"{len(maybe)} מוצרים לא נכנסו כי יש בוולט מוצר בשם דומה מאוד. הם בקובץ \"לבדיקה\" בתוך ה-ZIP, לא לשליחה.")
+    lines.append("מוצר שנשלח כאן לא יישלח שוב. כשוולט יוסיפו אותו, המחיר והמלאי שלו יתעדכנו מהאתר לבד.")
+    name = f"bake-party-new-products-for-wolt-{now:%Y-%m-%d}.zip"
+    sent = 0
+    wolt_to = (_wolt_weekly_to() or "").strip()
+    if wolt_to:
+        # Straight to Wolt's platform team (the address the admin saved), and the admins get a copy
+        wolt_lines = ["שלום,", f"מצורף קובץ עם {len(rows)} מוצרים חדשים להוספה לתפריט של Bake & Party בוולט, בתבנית של וולט.",
+                      "בקובץ יש SKU לכל מוצר (BP- ומספר), כדי שהמחיר והמלאי יתעדכנו אצלכם מהאתר שלנו דרך ה-API. תמונות בתיקייה images.",
+                      "תודה רבה,", "Bake & Party"]
+        ok = _send_order_email(wolt_to, f"Bake & Party – {len(rows)} מוצרים חדשים להוספה לתפריט", wolt_lines,
+                               SITE_URL.rstrip("/"), button="לאתר של Bake & Party", attachments=[(name, blob)])
+        if not ok:
+            return {"skipped": "email_failed", "products": len(rows)}
+        lines[0] = (f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + f" הקובץ נשלח ישר אל {wolt_to}, וזה העותק שלך."
+        lines[2] = "אין צורך לעשות כלום."
+    for to in admins:
+        if _send_order_email(to, (f"🛵 מוצר חדש לוולט: {rows[0]['name']}" if len(rows) == 1 else f"🛵 {len(rows)} מוצרים חדשים לוולט – Bake & Party"), lines,
+                             SITE_URL.rstrip("/") + "/wolt-helper", button="לעוזר וולט באתר", attachments=[(name, blob)]):
+            sent += 1
+    if not sent and not wolt_to:
+        return {"skipped": "email_failed", "products": len(rows)}
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", ([_pid_from_sku(r["sku"]) for r in rows],))
+    conn.commit(); cur.close(); conn.close()
+    summary = {"products": len(rows), "without_image": no_image, "maybe_on_wolt": len(maybe), "emails": sent, "to_wolt": bool(wolt_to)}
+    _audit(None, "wolt_weekly_new_products", "wolt", None, summary)
+    return summary
+
+async def _wolt_weekly_loop():
+    import asyncio
+    await asyncio.sleep(150)
+    while True:
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, run_wolt_weekly_new_products)
+        except Exception as e:
+            print(f"[WOLT] weekly new products error: {e}")
+        await asyncio.sleep(300)
+
+class WoltWeeklyBody(BaseModel):
+    enabled: Optional[bool] = None
+    to: Optional[str] = None      # Wolt's address; "" clears it
+
+@app.get("/api/admin/wolt/weekly")
+def wolt_weekly_status(sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    out = {"enabled": _wolt_weekly_enabled(cur), "last": _setting_get(cur, WOLT_WEEKLY_LAST_KEY),
+           "to": _setting_get(cur, WOLT_WEEKLY_TO_KEY) or ""}
+    cur.close(); conn.close()
+    return out
+
+@app.post("/api/admin/wolt/weekly")
+def wolt_weekly_set(body: WoltWeeklyBody, sess: dict = Depends(require_admin)):
+    to = None if body.to is None else body.to.strip()
+    if to and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", to):
+        raise HTTPException(status_code=400, detail="כתובת מייל לא תקינה")
+    conn = get_conn(); cur = conn.cursor()
+    if body.enabled is not None:
+        _setting_set(cur, WOLT_WEEKLY_KEY, "1" if body.enabled else "0")
+    if to is not None:
+        _setting_set(cur, WOLT_WEEKLY_TO_KEY, to)
+    conn.commit()
+    out = {"enabled": _wolt_weekly_enabled(cur), "to": _setting_get(cur, WOLT_WEEKLY_TO_KEY) or ""}
+    cur.close(); conn.close()
+    _audit(sess, "wolt_weekly_set", "wolt", None, out)
+    return out
+
+@app.post("/api/admin/wolt/weekly/run")
+def wolt_weekly_run_now(sess: dict = Depends(require_admin)):
+    """Sends this week's file now (doesn't wait for Sunday)."""
+    r = run_wolt_weekly_new_products(force=True)
+    texts = {"nothing_new": "✓ אין מוצרים חדשים שעוד לא בוולט (וגם לא נשלחו כבר)",
+             "wolt_menu_unknown": "לא הצלחתי לקרוא עכשיו את התפריט מוולט. נסי שוב בעוד רבע שעה",
+             "not_connected": "החנות לא מחוברת לוולט", "email_not_configured": "שליחת מיילים לא מוגדרת באתר",
+             "email_failed": "שליחת המייל נכשלה. הסיבה ביומן ההתראות",
+             "too_many": f"נמצאו {r.get('products')} מוצרים \"חדשים\", יותר מדי: כנראה האתר לא רואה מה יש בוולט. לא נשלח כלום"}
+    if r.get("skipped"):
+        return {"ok": r["skipped"] == "nothing_new", "text": texts.get(r["skipped"], r["skipped"])}
+    return {"ok": True, "text": f"✓ נשלח מייל עם {r['products']} מוצרים חדשים" + (" לוולט, ועותק אלייך" if r.get("to_wolt") else ""), **r}
 
 def _wolt_known():
     """What the last menu check saw on Wolt: (skus, names, items), or None when there is no check yet."""
