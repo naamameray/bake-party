@@ -11082,6 +11082,32 @@ async def _search_terms_loop():
             print(f"[SEARCH-TERMS] loop error: {e}")
         await asyncio.sleep(6 * 3600)
 
+def _pc_distinct_name(name, photos, api_key):
+    """Two different products never share one name: when the name is taken, the AI adds what differs (by the
+    photos of both). If it's the very same product or the check fails, the name stays as it was."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, name, image_url FROM Products WHERE lower(name) = lower(%s) ORDER BY hidden, id DESC LIMIT 1;", (name,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if not r:
+        return name
+    other_photo = None
+    try:
+        if r[2] and r[2].startswith("/images/"):
+            with open(os.path.join(IMAGES_DIR, os.path.basename(r[2])), "rb") as f:
+                other_photo = f.read()
+    except OSError:
+        pass
+    try:
+        out = product_chat.distinct_name(photos, name, r[1], other_photo, api_key)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] distinct name check failed: {e}")
+        return name
+    new = " ".join(str(out.get("name") or "").split())[:300]
+    if out.get("same_product") or not new or new.lower() == name.lower():
+        return name
+    print(f"[PRODUCT-CHAT] name taken by product {r[0]}, renamed: {name} -> {new}")
+    return new
+
 def _pc_find_barcode(cur, bc):
     if not bc:
         return None
@@ -11136,6 +11162,7 @@ def _pc_process(draft_id, user, channel):
             return _pc_already_there(user, draft_id, existing, price, channel)
         url, wide = _pc_clean_photo(photos[ai["product_photo_index"]])
         name = " ".join(str(ai.get("name") or "").split())[:300] or "מוצר חדש"
+        name = _pc_distinct_name(name, photos, api_key)
         unit = ai.get("size_unit")
         weight = int(round(ai["size_amount"])) if unit in ("g", "ml") and ai.get("size_amount") else None
         cat_ids = [c for c in (ai.get("category_id"), ai.get("second_category_id")) if c]

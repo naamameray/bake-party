@@ -245,6 +245,35 @@ def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
     return out
 
 
+DISTINCT_SCHEMA = {
+    "type": "object",
+    "properties": {"same_product": {"type": "boolean"}, "name": {"type": "string"}},
+    "required": ["same_product", "name"],
+    "additionalProperties": False,
+}
+
+DISTINCT_PROMPT = """You name products for Bake & Party, a baking and party supply shop in Israel. A new product got a name
+that another product in the shop already has. Customers must be able to tell them apart by the name alone.
+You get the new product's photos, its name, and the other product (its name, and its photo when there is one).
+- same_product: true only when the photos clearly show the very same item (same colours, flavour, shape, size).
+- name: when they differ, the new product's name with what makes it different, as the photo shows it (colour,
+  flavour, shape, inscription, model), in the shop's Hebrew style: product type + what differs + brand + size.
+  Keep everything else of the name. When same_product is true, return the name unchanged."""
+
+
+def distinct_name(photos, name, other_name, other_photo=None, api_key=None):
+    """{"same_product", "name"}: a name that tells this product apart from the other one with the same name."""
+    content = []
+    for i, data in enumerate(photos):
+        content.append({"type": "text", "text": f"New product, photo {i}:"})
+        content.append(_image_block(data))
+    if other_photo:
+        content.append({"type": "text", "text": "The other product's photo:"})
+        content.append(_image_block(other_photo))
+    content.append({"type": "text", "text": f"New product's name: {name}\nThe other product's name: {other_name}"})
+    return _call(content, DISTINCT_SCHEMA, api_key, effort="low", system=DISTINCT_PROMPT)
+
+
 TERMS_SCHEMA = {
     "type": "object",
     "properties": {"products": {"type": "array", "items": {
