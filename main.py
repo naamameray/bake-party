@@ -3896,6 +3896,7 @@ async def _start_background_jobs():
     asyncio.create_task(_wolt_weekly_loop())
     asyncio.create_task(_social_loop())
     asyncio.create_task(_search_terms_loop())
+    _pc_resume_interrupted()
     _lib_kick()     # read the names of library photos that weren't read yet
 
 class PushSubBody(BaseModel):
@@ -11651,6 +11652,24 @@ async def _start_pc_questions():
             print(f"[PRODUCT-CHAT] cancelling questions: {e}")
         return
     asyncio.create_task(_pc_questions_loop())
+
+def _pc_resume_interrupted():
+    """A restart (a new version going live) stops a product that was being made. Ones from the last 10 minutes
+    are made again; older ones are marked failed so they don't hold anything up (he was asked to send them again)."""
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""UPDATE product_chat_drafts SET status = 'failed', error = 'interrupted by a restart', updated_at = NOW()
+                       WHERE status = 'processing' AND updated_at <= NOW() - INTERVAL '10 minutes';""")
+        cur.execute("""SELECT d.id, d.channel, u.id, u.role, u.name, u.phone FROM product_chat_drafts d JOIN users u ON u.id = d.user_id
+                       WHERE d.status = 'processing' ORDER BY d.id;""")
+        rows = cur.fetchall(); conn.commit(); cur.close(); conn.close()
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] resume after restart failed: {e}")
+        return
+    for did, channel, uid, role, name, phone in rows:
+        print(f"[PRODUCT-CHAT] draft {did} was interrupted by a restart, making it again")
+        threading.Thread(target=_pc_process, args=(did, {"user_id": uid, "role": role, "name": name, "phone": phone}, channel or "web"),
+                         daemon=True).start()
 
 def _pc_busy(cur, uid):
     """He's in the middle of something (sent a message in the last few minutes, or is adding a product):
