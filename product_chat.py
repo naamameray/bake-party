@@ -65,9 +65,11 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
   sure what the product is, the name or size you wrote is a guess, or the photo doesn't show the product.
   A remark that is only about the category choice, or a barcode you could not read fully (leave it null), is a
   note, not a reason for review: false.
-- When "Found on the web for this barcode" is given, it is how stores list this exact barcode: use it for the
-  name (in the shop's Hebrew style above, with the brand and size), so customers who search for it find it. If it
-  clearly is a different product from the one in the photos, ignore it and say so in note.
+- When "Found on the web for this barcode" is given, it is how stores list this barcode: use its wording, brand and
+  size for the name (in the shop's Hebrew style above), so customers who search for it find it. The photos always
+  win: one barcode is sometimes shared by several products (colours, flavours, inscriptions, models), so take the
+  colour, flavour, inscription and model from what the photo shows, and pick from "variants" only the one the photo
+  matches. If the web result is a different product from the one in the photos, ignore it and say so in note.
 - colors: when the photos show the SAME consumable product in several colours that are each sold separately, so a
   customer would pick a colour (e.g. edible markers / food pens, food colouring gels or powders, sprinkles,
   chocolate melts, edible glitter, candles in several colours), list every colour you can see, in short Hebrew
@@ -80,9 +82,13 @@ LOOKUP_PROMPT = """You look up a retail product by its barcode (EAN / UPC) for B
 shop in Israel, so it gets the name customers know and search for.
 Search the web for the exact barcode digits (Israeli shops and Hebrew pages count too, e.g. "7290001234563").
 Trust only a page that shows this exact barcode next to the product. If no page does, the product is not found.
+Some barcodes are shared by several products (colours, flavours, inscriptions, models of one series). When pages show
+different products for this barcode, list each of them in "variants" and don't pick one: the photo decides.
 Answer with one JSON object and nothing else:
 {"found": true or false, "name": "the product name as sellers list it, in Hebrew when Israeli sellers list it in Hebrew",
- "brand": "brand or null", "size": "net weight / volume / count as printed, or null", "source": "URL of a page showing this barcode, or null"}"""
+ "brand": "brand or null", "size": "net weight / volume / count as printed, or null",
+ "variants": ["other product names listed for this same barcode"] or [],
+ "source": "URL of a page showing this barcode, or null"}"""
 
 
 CORRECTION_SCHEMA = {
@@ -181,7 +187,10 @@ def web_lookup(barcode, api_key=None):
         out = None
     if not isinstance(out, dict) or not out.get("found") or not str(out.get("name") or "").strip():
         return None
-    return {k: (str(out.get(k)).strip()[:300] if out.get(k) else None) for k in ("name", "brand", "size", "source")}
+    res = {k: (str(out.get(k)).strip()[:300] if out.get(k) else None) for k in ("name", "brand", "size", "source")}
+    v = out.get("variants")
+    res["variants"] = [str(x).strip()[:200] for x in v if str(x or "").strip()][:10] if isinstance(v, list) else []
+    return res
 
 
 def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
