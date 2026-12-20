@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="/manifest-staff.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#E05276">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="הוספת מוצרים">
+<title>הוספת מוצרים | Bake & Party</title>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--brand:#E05276;--ink:#2B1E22;--muted:#7D6E73;--me:#FFE1E9;--bot:#fff;--bg:#F3ECE6}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;font-family:'Rubik','Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;font-size:18px}
+header{background:var(--brand);color:#fff;padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));display:flex;align-items:center;gap:10px;flex-shrink:0}
+header img{width:42px;height:42px;border-radius:50%;background:#fff;object-fit:cover}
+header .t{flex:1;min-width:0}
+header b{display:block;font-size:1.05em}
+header small{opacity:.85;font-size:.75em}
+header a{color:#fff;background:rgba(255,255,255,.2);border-radius:999px;padding:7px 11px;font-size:.75em;text-decoration:none}
+#log{flex:1;overflow-y:auto;padding:12px 10px 6px;display:flex;flex-direction:column;gap:6px;
+  background-image:radial-gradient(rgba(224,82,118,.06) 1px,transparent 1px);background-size:18px 18px}
+.msg{max-width:82%;padding:8px 11px 5px;border-radius:14px;box-shadow:0 1px 1px rgba(0,0,0,.08);white-space:pre-wrap;word-wrap:break-word;line-height:1.45;position:relative}
+.msg.me{align-self:flex-start;background:var(--me);border-top-right-radius:4px}
+.msg.bot{align-self:flex-end;background:var(--bot);border-top-left-radius:4px}
+.msg img{display:block;max-width:100%;width:240px;border-radius:10px;margin-bottom:4px;cursor:zoom-in;background:#fff}
+.msg .tm{font-size:.62em;color:var(--muted);text-align:left;margin-top:2px}
+.msg.pending{opacity:.6}
+.day{align-self:center;background:#fff;color:var(--muted);font-size:.7em;padding:3px 10px;border-radius:8px;margin:6px 0}
+.typing{align-self:flex-end;background:#fff;border-radius:14px;padding:10px 14px;box-shadow:0 1px 1px rgba(0,0,0,.08)}
+.typing i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);margin:0 2px;animation:b 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes b{0%,60%,100%{opacity:.3}30%{opacity:1}}
+footer{flex-shrink:0;background:#F0E8E2;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:flex-end}
+.round{width:52px;height:52px;border-radius:50%;border:none;background:var(--brand);color:#fff;font-size:1.45em;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+.round.soft{background:#fff;color:var(--brand)}
+textarea{flex:1;min-height:52px;max-height:120px;border:none;border-radius:26px;padding:14px 16px;font-family:inherit;font-size:1em;resize:none;outline:none}
+.login{max-width:420px;margin:60px auto;background:#fff;border-radius:18px;padding:22px;text-align:center}
+.login a{display:inline-block;margin-top:12px;background:var(--brand);color:#fff;border-radius:999px;padding:12px 22px;text-decoration:none}
+#zoom{position:fixed;inset:0;background:rgba(0,0,0,.9);display:none;align-items:center;justify-content:center;z-index:50}
+#zoom.open{display:flex}
+#zoom img{max-width:100%;max-height:100%}
+#err{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#2B1E22;color:#fff;padding:10px 16px;border-radius:12px;font-size:.85em;display:none;z-index:40}
+</style>
+</head>
+<body>
+<div id="need-login" class="login" hidden>
+  <h2>📦 הוספת מוצרים</h2>
+  <p>נכנסים פעם אחת עם החשבון של החנות, ומאז זה נשאר פתוח.</p>
+  <a href="/staff.html?next=add">כניסה</a>
+</div>
+
+<header id="hdr" hidden>
+  <img src="/logo-web.jpg" alt="">
+  <div class="t"><b>הוספת מוצרים</b><small id="sub">תמונה של המוצר · תמונה של הברקוד · מחיר</small></div>
+  <a href="/app">📦 מוצרים</a>
+</header>
+<div id="log" hidden></div>
+<footer id="bar" hidden>
+  <button class="round" id="cam" type="button" aria-label="צילום">📷</button>
+  <button class="round soft" id="gal" type="button" aria-label="תמונה מהגלריה">🖼️</button>
+  <textarea id="txt" rows="1" placeholder="מחיר או הודעה…"></textarea>
+  <button class="round" id="send" type="button" aria-label="שליחה"><span style="display:inline-block;transform:scaleX(-1)">➤</span></button>
+</footer>
+<input type="file" id="cam-in" accept="image/*" capture="environment" hidden>
+<input type="file" id="gal-in" accept="image/*" multiple hidden>
+<div id="zoom"><img alt=""></div>
+<div id="err"></div>
+
+<script>
+const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';
+const $ = id => document.getElementById(id);
+const token = () => { try { return localStorage.getItem('bp_token'); } catch (e) { return null; } };
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const img = u => !u ? '' : (u.startsWith('/') ? API + u : u);
+let lastId = 0, lastDay = '', busy = false, help = '', timer = null;
+
+function err(t) { const e = $('err'); e.textContent = t; e.style.display = 'block'; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', 3500); }
+async function api(path, opts = {}) {
+  const headers = { Authorization: 'Bearer ' + token() };
+  if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
+  const r = await fetch(API + path, { method: opts.method || 'GET', headers, body: opts.body });
+  let d = {}; try { d = await r.json(); } catch (e) {}
+  if (r.status === 401) { location.href = '/staff.html?next=add'; throw new Error('צריך להיכנס שוב'); }
+  if (!r.ok) throw new Error(d.detail || 'שגיאה');
+  return d;
+}
+const nearBottom = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 120; };
+const toBottom = () => { const l = $('log'); l.scrollTop = l.scrollHeight; };
+
+function bubble(m) {
+  const at = m.at ? new Date(m.at) : new Date();
+  const day = at.toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'numeric' });
+  let html = '';
+  if (day !== lastDay) { html += `<div class="day">${esc(day)}</div>`; lastDay = day; }
+  const time = at.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+  html += `<div class="msg ${m.from === 'me' ? 'me' : 'bot'}${m.pending ? ' pending' : ''}" ${m.pending ? 'data-pending="1"' : ''}>`
+    + (m.image ? `<img src="${esc(img(m.image))}" alt="" loading="lazy">` : '')
+    + (m.text ? esc(m.text) : '')
+    + `<div class="tm">${m.pending ? 'שולח…' : time}</div></div>`;
+  return html;
+}
+function render(msgs, wasBusy) {
+  const stick = nearBottom();
+  const l = $('log');
+  l.querySelectorAll('[data-pending], .typing').forEach(e => e.remove());
+  if (msgs.length) l.insertAdjacentHTML('beforeend', msgs.map(bubble).join(''));
+  if (busy) l.insertAdjacentHTML('beforeend', '<div class="typing"><i></i><i></i><i></i></div>');
+  if (stick || msgs.length) toBottom();
+}
+async function poll() {
+  try {
+    const d = await api('/api/product-chat?after=' + lastId);
+    help = d.help || help;
+    if (!lastId && !d.messages.length) d.messages.push({ from: 'bot', text: help });
+    if (d.messages.length) lastId = Math.max(lastId, ...d.messages.map(m => m.id || 0));
+    busy = d.busy;
+    render(d.messages);
+  } catch (e) {}
+  clearTimeout(timer);
+  timer = setTimeout(poll, busy ? 2000 : 3000);
+}
+function addPending(m) { $('log').insertAdjacentHTML('beforeend', bubble({ ...m, pending: true })); toBottom(); }
+
+async function sendPhotos(files) {
+  for (const f of files) {
+    const url = URL.createObjectURL(f);
+    addPending({ from: 'me', image: url });
+    const fd = new FormData(); fd.append('file', f);
+    try { await api('/api/product-chat/photo', { method: 'POST', body: fd }); }
+    catch (e) { err('התמונה לא נשלחה: ' + e.message); }
+  }
+  poll();
+}
+async function sendText() {
+  const t = $('txt').value.trim();
+  if (!t) return;
+  $('txt').value = ''; fit();
+  addPending({ from: 'me', text: t });
+  try { await api('/api/product-chat/text', { method: 'POST', json: { text: t } }); }
+  catch (e) { err('לא נשלח: ' + e.message); $('txt').value = t; }
+  poll();
+}
+function fit() { const t = $('txt'); t.style.height = 'auto'; t.style.height = Math.min(120, t.scrollHeight) + 'px'; }
+
+$('cam').onclick = () => $('cam-in').click();
+$('gal').onclick = () => $('gal-in').click();
+$('cam-in').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) sendPhotos(f); };
+$('gal-in').onchange = e => { const f = [...e.target.files].slice(0, 4); e.target.value = ''; if (f.length) sendPhotos(f); };
+$('send').onclick = sendText;
+$('txt').addEventListener('input', fit);
+$('txt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); } });
+$('log').addEventListener('click', e => { if (e.target.tagName === 'IMG') { $('zoom').querySelector('img').src = e.target.src; $('zoom').classList.add('open'); } });
+$('zoom').onclick = () => $('zoom').classList.remove('open');
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+(async () => {
+  if (!token()) { $('need-login').hidden = false; return; }
+  let me = null;
+  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
+  if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
+  ['hdr', 'log', 'bar'].forEach(id => $(id).hidden = false);
+  poll();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>

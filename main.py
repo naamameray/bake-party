@@ -717,6 +717,37 @@ try:
             FOR EACH ROW EXECUTE FUNCTION wolt_queue_removed();
     """)
     init_cur.execute("DELETE FROM wolt_events WHERE received_at < NOW() - INTERVAL '90 days';")
+    # Product chat (/add and WhatsApp): the conversation, and the product being collected (photos + price)
+    init_cur.execute("""
+        CREATE TABLE IF NOT EXISTS product_chat (
+            id          SERIAL PRIMARY KEY,
+            user_id     INT NOT NULL,
+            sender      TEXT NOT NULL,                 -- 'me' (the person) or 'bot'
+            text        TEXT,
+            image_url   TEXT,
+            product_id  INT,
+            channel     TEXT NOT NULL DEFAULT 'web',   -- 'web' or 'whatsapp'
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS product_chat_user ON product_chat (user_id, id);
+        CREATE TABLE IF NOT EXISTS product_chat_drafts (
+            id          SERIAL PRIMARY KEY,
+            user_id     INT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'collecting',   -- collecting / processing / done / failed / cancelled
+            photos      TEXT NOT NULL DEFAULT '[]',
+            barcode     TEXT,
+            price       NUMERIC(10,2),
+            no_barcode  BOOLEAN NOT NULL DEFAULT FALSE,
+            hint        TEXT,
+            channel     TEXT NOT NULL DEFAULT 'web',
+            product_id  INT,
+            created_new BOOLEAN NOT NULL DEFAULT FALSE,       -- TRUE: this chat added the product (so "בטל" may take it down)
+            error       TEXT,
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS product_chat_drafts_user ON product_chat_drafts (user_id, status);
+    """)
     # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS catalog_audit_runs (
@@ -3521,7 +3552,8 @@ class _Mailer:
         msg.set_content(text)
         msg.add_alternative(html, subtype="html")
         for n, b in (attachments or []):
-            msg.add_attachment(b, maintype="application", subtype="zip", filename=n)
+            kind = "image/jpeg" if n.lower().endswith((".jpg", ".jpeg")) else "application/zip"
+            msg.add_attachment(b, maintype=kind.split("/")[0], subtype=kind.split("/")[1], filename=n)
         self.srv.send_message(msg)
 
     def __exit__(self, *a):
@@ -10209,6 +10241,781 @@ def admin_social_skip(post_id: int, sess: dict = Depends(require_admin)):
     if not ok:
         raise HTTPException(status_code=409, detail="הפוסט כבר טופל")
     return {"ok": True}
+
+# --- Product chat: add a product by sending two photos and a price ---
+# For the shop owner's father (or anyone on the staff): on the /add page, which looks like a chat, or on
+# WhatsApp. He sends a photo of the product, a photo of its barcode and the price, in any order. The AI picks
+# the category, the name, weight / volume, units and a description, the photo is cleaned up (white background,
+# square for the site, 16:9 for Wolt) and the product is added. The admin gets a phone alert and an email with
+# the Wolt-sized photo and every field Wolt asks for. An admin's products go live right away; an employee's
+# wait for approval, exactly like the "new product" form.
+# After a product is added he can fix it in words ("המשקל 500 גרם"), or write "בטל" to take it off the site.
+import product_chat
+
+PC_WAIT_SECONDS = float(os.environ.get("PRODUCT_CHAT_WAIT_SECONDS", "4"))   # photos sent together arrive one by one
+PC_MAX_PHOTOS = 4
+PC_CANCEL_WORDS = {"בטל", "ביטול", "תבטל", "מחק", "תמחק", "הסר", "בטל מוצר"}
+PC_YES_WORDS = {"כן", "כן!", "כן.", "yes", "אוקיי", "אוקי", "ok", "בטח", "👍"}
+PC_NO_WORDS = {"לא", "לא תודה", "לא צריך", "no", "עזוב", "אל תוסיף", "לא להוסיף"}
+PC_ADD_WORDS = {"להוסיף", "תוסיף", "הוסף", "להוסיף בכל זאת", "תוסיף בכל זאת", "כן להוסיף", "כן תוסיף"}
+PC_NO_BARCODE = ("אין ברקוד", "בלי ברקוד", "אין לו ברקוד", "אין לזה ברקוד")
+PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
+           "1️⃣ צלם את המוצר מלפנים\n"
+           "2️⃣ צלם את הברקוד\n"
+           "3️⃣ כתוב את המחיר באתר (למשל 24.90)\n"
+           "אני אסדר שם, קטגוריה, משקל ותמונה, ואוסיף לאתר.\n\n"
+           "🔎 רוצה רק לבדוק אם מוצר כבר באתר? שלח תמונה וכתוב \"יש לנו?\"")
+_pc_lock = threading.Lock()
+_pc_gen = defaultdict(int)          # user_id -> counter of inputs, so only the last input's timer acts
+_pc_actions = {}                    # user_id -> {"type": "update_price", ...} waiting for "כן"
+_pc_hits = defaultdict(list)
+
+def _pc_say(user_id, text=None, image_url=None, product_id=None, sender="bot", channel="web"):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("INSERT INTO product_chat (user_id, sender, text, image_url, product_id, channel) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id;",
+                (user_id, sender, text, image_url, product_id, channel))
+    mid = cur.fetchone()[0]; conn.commit(); cur.close(); conn.close()
+    if sender == "bot" and channel == "whatsapp":
+        threading.Thread(target=_wa_send_to_user, args=(user_id, text, image_url), daemon=True).start()
+    return mid
+
+def _pc_draft(cur, user_id, channel="web", create=True):
+    """The draft being collected (photos + price), or a new one."""
+    cur.execute("SELECT id, photos, barcode, price, no_barcode, hint FROM product_chat_drafts "
+                "WHERE user_id = %s AND status = 'collecting' ORDER BY id DESC LIMIT 1;", (user_id,))
+    r = cur.fetchone()
+    if not r and create:
+        cur.execute("INSERT INTO product_chat_drafts (user_id, channel) VALUES (%s, %s) RETURNING id, photos, barcode, price, no_barcode, hint;",
+                    (user_id, channel))
+        r = cur.fetchone()
+    if not r:
+        return None
+    return {"id": r[0], "photos": json.loads(r[1] or "[]"), "barcode": r[2], "price": float(r[3]) if r[3] is not None else None,
+            "no_barcode": bool(r[4]), "hint": r[5] or ""}
+
+def _pc_price(text):
+    """The price in a message: "24.90", "₪24.90", "24.90 ש\"ח", "מחיר 24.9". A number with a size unit
+    ("500 גרם") isn't a price."""
+    t = str(text or "").replace("״", '"').replace(",", ".").strip()
+    num = r"(\d{1,4}(?:\.\d{1,2})?)"
+    m = (re.fullmatch(r"(?:מחיר\s*:?\s*)?₪?\s*" + num + r'\s*(?:₪|ש"ח|שח|שקל(?:ים)?)?', t)
+         or re.search(r"(?:מחיר|₪)\s*:?\s*" + num, t)
+         or re.search(num + r'\s*(?:₪|ש"ח|שח|שקל)', t))
+    if not m and not re.search(r'גר|ק"ג|קג|קילו|מ"ל|מל\b|ליטר|יח|%|אינץ|ס"מ|מספר|x|\*', t):
+        nums = re.findall(r"(?<![\d.])(\d{1,4}(?:\.\d{1,2})?)(?![\d.])", t)
+        m = re.search(r"(?<![\d.])(" + re.escape(nums[0]) + r")(?![\d.])", t) if len(nums) == 1 else None
+    if not m:
+        return None
+    v = float(m.group(1))
+    return v if 0 < v < 10000 else None
+
+def _pc_last_product(cur, user_id, hours=6):
+    cur.execute("""SELECT product_id FROM product_chat_drafts WHERE user_id = %s AND status = 'done' AND product_id IS NOT NULL
+                     AND created_new AND updated_at > NOW() - make_interval(hours => %s)
+                   ORDER BY id DESC LIMIT 1;""", (user_id, hours))
+    r = cur.fetchone()
+    return r[0] if r else None
+
+def _pc_schedule(user, channel):
+    """Waits a moment (the other photo or the price may be on its way), then either starts the product or
+    says what is still missing."""
+    with _pc_lock:
+        _pc_gen[user["user_id"]] += 1
+        gen = _pc_gen[user["user_id"]]
+    def later():
+        time_module.sleep(PC_WAIT_SECONDS)
+        if _pc_gen[user["user_id"]] != gen:
+            return
+        _pc_check(user, channel)
+    threading.Thread(target=later, daemon=True).start()
+
+def _pc_check(user, channel):
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        d = _pc_draft(cur, uid, channel, create=False)
+        if not d:
+            return
+        if not d["photos"]:
+            msg = "קיבלתי את המחיר 👍 עכשיו שלח תמונה של המוצר 📷" if d["price"] else None
+        elif d["price"] is None and not d["barcode"] and len(d["photos"]) < 2 and not d["no_barcode"]:
+            msg = "קיבלתי 👍 עכשיו צלם את הברקוד 🔢 וכתוב את המחיר באתר (למשל 24.90)"
+        elif d["price"] is None:
+            msg = "קיבלתי 👍 כמה הוא עולה באתר? כתוב רק את המחיר (למשל 24.90)"
+        elif not d["barcode"] and len(d["photos"]) < 2 and not d["no_barcode"]:
+            msg = "יפה! עכשיו צלם את הברקוד 🔢\n(אם אין ברקוד, כתוב \"אין ברקוד\")"
+        else:
+            cur.execute("UPDATE product_chat_drafts SET status = 'processing', updated_at = NOW() WHERE id = %s AND status = 'collecting' RETURNING id;", (d["id"],))
+            started = cur.fetchone(); conn.commit()
+            if not started:
+                return
+            msg = "⏳ קיבלתי הכול! מסדר תמונה, קטגוריה ומשקל ומוסיף לאתר. זה לוקח בערך חצי דקה."
+            threading.Thread(target=_pc_process, args=(d["id"], user, channel), daemon=True).start()
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+    if msg:
+        _pc_say(uid, msg, channel=channel)
+
+def _pc_handle_photo(user, data, channel="web"):
+    ext = _image_kind(data)
+    if not ext:
+        _pc_say(user["user_id"], "הקובץ לא נראה כמו תמונה. אפשר לצלם שוב 📷", channel=channel)
+        return
+    data, ext = _shrink_image_bytes(data, ext)
+    name = f"chat-{uuid.uuid4().hex}.{ext}"
+    with open(os.path.join(IMAGES_DIR, name), "wb") as f:
+        f.write(data)
+    url = f"/images/{name}"
+    _pc_say(user["user_id"], None, url, sender="me", channel=channel)
+    codes = _decode_barcodes(data)
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        d = _pc_draft(cur, user["user_id"], channel)
+        if len(d["photos"]) >= PC_MAX_PHOTOS:
+            conn.commit()
+            _pc_say(user["user_id"], "יש כבר מספיק תמונות למוצר הזה. כתוב את המחיר, או \"בטל\" כדי להתחיל מחדש.", channel=channel)
+            return
+        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None)
+        if existing:
+            # Already in the shop: answer right away, nothing to add
+            cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, updated_at = NOW() WHERE id = %s;", (existing, d["id"]))
+            conn.commit()
+        else:
+            cur.execute("UPDATE product_chat_drafts SET photos = %s, barcode = COALESCE(barcode, %s), updated_at = NOW() WHERE id = %s;",
+                        (json.dumps(d["photos"] + [url]), codes[0] if codes else None, d["id"]))
+            conn.commit()
+    finally:
+        cur.close(); conn.close()
+    if existing:
+        with _pc_lock:
+            _pc_gen[user["user_id"]] += 1          # cancels a "what's missing" reminder on its way
+        return _pc_tell_existing(user, existing, d["price"], channel)
+    _pc_schedule(user, channel)
+
+def _pc_tell_existing(user, pid, price, channel):
+    """"Already in the shop" with its name and price. A new price he sends next is offered as an update."""
+    conn = get_conn(); cur = conn.cursor()
+    p = _pc_product_info(cur, pid)
+    cur.close(); conn.close()
+    msg = "ℹ️ המוצר הזה כבר באתר:\n" + _pc_card(p)
+    if p["hidden"]:
+        msg += "\n(הוא כרגע לא פעיל באתר)"
+    if price and abs(price - p["price"]) >= 0.01:
+        _pc_actions[user["user_id"]] = {"type": "update_price", "product_id": pid, "price": price, "old": p["price"], "at": time_module.time()}
+        msg += f"\n\nלעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\""
+    else:
+        _pc_actions[user["user_id"]] = {"type": "existing", "product_id": pid, "old": p["price"], "at": time_module.time()}
+        msg += "\n\nאם המחיר השתנה, כתוב את המחיר החדש."
+    _pc_say(user["user_id"], msg, image_url=p["image"], product_id=pid, channel=channel)
+
+PC_CHECK_RE = re.compile(r"^(יש|קיים|בדוק|תבדוק|בדיקה)|יש לנו|יש את זה|קיים באתר|כבר באתר|\?\s*$")
+
+def _pc_lookup(user, draft_id, channel):
+    """"יש לנו?": is the product in the photo already in the shop? By barcode, else by the name the AI
+    reads on the packaging. Nothing is added; the draft stays open, so a price adds it."""
+    uid = user["user_id"]
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT photos, barcode FROM product_chat_drafts WHERE id = %s;", (draft_id,))
+        photos_json, barcode = cur.fetchone()
+        pid = _pc_find_barcode(cur, barcode)
+        cur.close(); conn.close()
+        if pid:
+            return _pc_already_there(user, draft_id, pid, None, channel)
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            return _pc_say(uid, "לא מצאתי ברקוד בתמונה. צלם את הברקוד מקרוב ואבדוק שוב.", channel=channel)
+        names = []
+        for u in json.loads(photos_json or "[]")[:2]:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
+                read = invoice_ai.identify_photo(f.read(), api_key)
+            conn = get_conn(); cur = conn.cursor()
+            pid = _pc_find_barcode(cur, "".join(ch for ch in str(read.get("barcode") or "") if ch.isdigit()))
+            cur.close(); conn.close()
+            if pid:
+                return _pc_already_there(user, draft_id, pid, None, channel)
+            if read.get("name"):
+                names.append(" ".join(x for x in (read.get("brand"), read["name"], read.get("size")) if x))
+        if not names:
+            return _pc_say(uid, "לא הצלחתי לקרוא את המוצר בתמונה. אפשר לצלם שוב מקרוב, או לצלם את הברקוד.", channel=channel)
+        conn = get_conn(); cur = conn.cursor()
+        m, _how, cands = _match_line({"suggested_name": names[0], "description": " ".join(names[1:]) or None}, _load_catalog(cur), {}, {})
+        cur.close(); conn.close()
+        if m:
+            # Found by name only (no barcode), so it may still be a different product: he can add it anyway
+            _pc_already_there(user, draft_id, m["id"], None, channel)
+            _pc_actions[uid] = dict(_pc_actions.get(uid) or {}, reopen_draft=draft_id)
+            return _pc_say(uid, "זה מוצר אחר? כתוב \"להוסיף\" ואמשיך להוסיף אותו לאתר.", channel=channel)
+        _pc_actions[uid] = {"type": "maybe_add", "draft_id": draft_id, "at": time_module.time()}
+        ask = "\n\nלהוסיף אותו לאתר? כתוב \"כן\" או \"לא\"."
+        if cands:
+            lines = "\n".join(f"• {c['name']} (₪{c['price']:.2f})" for c in cands[:3])
+            return _pc_say(uid, f"🤔 לא מצאתי בדיוק את \"{names[0]}\". אולי זה אחד מאלה?\n{lines}" + ask, channel=channel)
+        _pc_say(uid, f"🆕 \"{names[0]}\" לא נמצא באתר." + ask, channel=channel)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] lookup failed: {e}")
+        _pc_say(uid, "❌ לא הצלחתי לבדוק כרגע. אפשר לנסות שוב בעוד רגע.", channel=channel)
+
+def _pc_handle_text(user, text, channel="web"):
+    uid = user["user_id"]
+    text = str(text or "").strip()[:500]
+    if not text:
+        return
+    _pc_say(uid, text, sender="me", channel=channel)
+    low = text.lower().strip(" .!")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        d = _pc_draft(cur, uid, channel, create=False)
+        collecting = bool(d and (d["photos"] or d["price"] is not None))
+        if low in PC_CANCEL_WORDS:
+            _pc_actions.pop(uid, None)
+            if collecting:
+                cur.execute("UPDATE product_chat_drafts SET status = 'cancelled', updated_at = NOW() WHERE id = %s;", (d["id"],))
+                conn.commit()
+                return _pc_say(uid, "בוטל 👍 אפשר להתחיל מוצר חדש.", channel=channel)
+            pid = _pc_last_product(cur, uid)
+            if not pid:
+                return _pc_say(uid, "אין מה לבטל כרגע.", channel=channel)
+            cur.execute("UPDATE Products SET hidden = TRUE WHERE id = %s RETURNING name;", (pid,))
+            r = cur.fetchone()
+            cur.execute("UPDATE product_chat_drafts SET created_new = FALSE WHERE product_id = %s;", (pid,))
+            conn.commit()
+            _audit(user, "product_chat_cancel", "product", pid, {"name": r[0] if r else None})
+            threading.Thread(target=push_to_admins, args=("↩️ מוצר מהצ'אט בוטל", f"{user.get('name') or ''}: {(r[0] if r else '')[:60]} הורד מהאתר",
+                             "/app"), daemon=True).start()
+            return _pc_say(uid, f"הורדתי את \"{r[0] if r else 'המוצר'}\" מהאתר 👍", channel=channel)
+        act = _pc_actions.get(uid)
+        if low in PC_YES_WORDS and act and act["type"] == "update_price" and time_module.time() - act["at"] < 1800:
+            _pc_actions.pop(uid, None)
+            cur.execute("UPDATE Products SET price = %s WHERE id = %s RETURNING name;", (act["price"], act["product_id"]))
+            r = cur.fetchone(); conn.commit()
+            _audit(user, "product_chat_price", "product", act["product_id"], {"price": act["price"], "old": act["old"]})
+            threading.Thread(target=push_to_admins, args=("💲 מחיר עודכן מהצ'אט", f"{(r[0] if r else '')[:50]}: ₪{act['old']:.2f} ← ₪{act['price']:.2f}",
+                             "/app"), daemon=True).start()
+            return _pc_say(uid, f"עדכנתי את המחיר ל-₪{act['price']:.2f} ✅", channel=channel)
+        fresh = bool(act and time_module.time() - act["at"] < 1800)
+        if fresh and act.get("reopen_draft") and (low in PC_ADD_WORDS or low.startswith("להוסיף")):
+            _pc_actions.pop(uid, None)
+            cur.execute("UPDATE product_chat_drafts SET status = 'collecting', product_id = NULL, updated_at = NOW() "
+                        "WHERE id = %s AND user_id = %s AND status = 'done';", (act["reopen_draft"], uid))
+            conn.commit()
+            return _pc_check(user, channel)
+        if fresh and act["type"] == "maybe_add":
+            if low in PC_YES_WORDS or low in PC_ADD_WORDS:
+                _pc_actions.pop(uid, None)
+                return _pc_check(user, channel)
+            if low in PC_NO_WORDS:
+                _pc_actions.pop(uid, None)
+                cur.execute("UPDATE product_chat_drafts SET status = 'cancelled', updated_at = NOW() WHERE id = %s AND status = 'collecting';",
+                            (act["draft_id"],))
+                conn.commit()
+                return _pc_say(uid, "בסדר, לא הוספתי 👍", channel=channel)
+        if fresh and act["type"] == "update_price" and low in PC_NO_WORDS:
+            _pc_actions.pop(uid, None)
+            return _pc_say(uid, "בסדר, המחיר נשאר כמו שהוא 👍", channel=channel)
+        if fresh and low in PC_NO_WORDS and not collecting:
+            _pc_actions.pop(uid, None)
+            return _pc_say(uid, "בסדר 👍", channel=channel)
+        if act and act["type"] == "existing" and not collecting and time_module.time() - act["at"] < 1800:
+            price = _pc_price(text)
+            if price is not None and abs(price - act["old"]) >= 0.01:
+                _pc_actions[uid] = dict(act, type="update_price", price=price, at=time_module.time())
+                return _pc_say(uid, f"לעדכן את המחיר באתר מ-₪{act['old']:.2f} ל-₪{price:.2f}? כתוב \"כן\"", channel=channel)
+            if price is not None:
+                return _pc_say(uid, "זה כבר המחיר באתר 👍", channel=channel)
+        if d and d["photos"] and d["price"] is None and PC_CHECK_RE.search(low):
+            with _pc_lock:
+                _pc_gen[uid] += 1                  # no "what's missing" reminder while checking
+            _pc_say(uid, "🔎 בודק אם המוצר כבר באתר…", channel=channel)
+            threading.Thread(target=_pc_lookup, args=(user, d["id"], channel), daemon=True).start()
+            return
+        if any(w in low for w in PC_NO_BARCODE):
+            d = d or _pc_draft(cur, uid, channel)
+            cur.execute("UPDATE product_chat_drafts SET no_barcode = TRUE, updated_at = NOW() WHERE id = %s;", (d["id"],))
+            conn.commit()
+            return _pc_schedule(user, channel)
+        price = _pc_price(text)
+        last = None if collecting else _pc_last_product(cur, uid, hours=3)
+        if price is not None or collecting or not last:
+            if price is None and not collecting:
+                return _pc_say(uid, PC_HELP, channel=channel)
+            d = d or _pc_draft(cur, uid, channel)
+            if price is not None:
+                cur.execute("UPDATE product_chat_drafts SET price = %s, updated_at = NOW() WHERE id = %s;", (price, d["id"]))
+                rest = re.sub(r"\d+(?:[.,]\d+)?|₪|ש\"ח|ש״ח|שקלים|שקל|מחיר", " ", text).strip(" :,-")
+            else:
+                rest = text
+            if len(rest) > 2:      # anything else he wrote (a name, "פרווה", "12 יחידות") helps the AI
+                cur.execute("UPDATE product_chat_drafts SET hint = LEFT(TRIM(COALESCE(hint, '') || ' ' || %s), 500) WHERE id = %s;", (rest, d["id"]))
+            conn.commit()
+            return _pc_schedule(user, channel)
+    finally:
+        cur.close(); conn.close()
+    # A message after a product was added: a correction for it
+    threading.Thread(target=_pc_correct, args=(user, last, text, channel), daemon=True).start()
+
+def _pc_product_info(cur, pid):
+    cur.execute("""SELECT p.id, p.name, p.price, p.category_id, p.weight_grams, p.size_unit, p.units_per_package,
+                          p.notes, p.barcode, p.image_url, p.hidden, p.pending_by
+                   FROM Products p WHERE p.id = %s;""", (pid,))
+    r = cur.fetchone()
+    if not r:
+        return None
+    chain = _category_chain(cur, r[3]) if r[3] else []
+    return {"id": r[0], "name": r[1], "price": float(r[2]), "category_id": r[3], "category": " > ".join(n for _, n in chain) or None,
+            "weight": r[4], "unit": r[5] or "g", "units": r[6], "description": r[7] or "", "barcode": r[8],
+            "image": r[9], "hidden": bool(r[10]), "pending": bool(r[11])}
+
+def _pc_size_text(p):
+    parts = []
+    if p.get("weight"):
+        w = p["weight"]
+        if p.get("unit") == "ml":
+            parts.append(f"{w / 1000:g} ליטר" if w >= 1000 else f"{w} מ\"ל")
+        else:
+            parts.append(f"{w / 1000:g} ק\"ג" if w >= 1000 else f"{w} גרם")
+    if p.get("units"):
+        parts.append(f"{p['units']} יח' באריזה")
+    return " · ".join(parts)
+
+def _pc_card(p):
+    lines = [f"📦 {p['name']}", f"💰 ₪{p['price']:.2f} באתר · ₪{invoice_ai.wolt_price_from_site(p['price']):.2f} בוולט",
+             f"🗂 {p['category'] or 'בלי קטגוריה (צריך לבחור)'}"]
+    if _pc_size_text(p):
+        lines.append(f"⚖️ {_pc_size_text(p)}")
+    lines.append(f"🔢 ברקוד: {p['barcode'] or 'לא נקרא'}")
+    return "\n".join(lines)
+
+def _pc_clean_photo(data):
+    """(site url, wide url): the AI studio when it's set up (removes price stickers), else the local cut-out,
+    else the photo as it is on a white square."""
+    import photo_studio, social
+    out = None
+    if social.gemini_key():
+        try:
+            out = photo_studio.ai_process(data)
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] AI studio failed, trying the local clean-up: {e}")
+    if out is None and photo_studio.available():
+        try:
+            out = photo_studio.process(data)
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] local clean-up failed, using the photo as it is: {e}")
+    if out is None:
+        url = _save_square_copy(data)
+        return url, url[:-4] + "-wide.jpg"
+    base = uuid.uuid4().hex
+    with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
+        f.write(out["square"])
+    with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
+        f.write(out["wide"])
+    return f"/images/{base}.jpg", f"/images/{base}-wide.jpg"
+
+def _pc_find_barcode(cur, bc):
+    if not bc:
+        return None
+    cur.execute("SELECT id FROM Products WHERE barcode = ANY(%s) ORDER BY hidden, id LIMIT 1;", (list(_barcode_variants(bc)),))
+    r = cur.fetchone()
+    return r[0] if r else None
+
+def _pc_already_there(user, draft_id, pid, price, channel):
+    """The barcode is already in the shop: nothing is added twice. A different price is offered as an update."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = FALSE, updated_at = NOW() WHERE id = %s;", (pid, draft_id))
+    conn.commit(); cur.close(); conn.close()
+    _pc_tell_existing(user, pid, price, channel)
+
+def _pc_process(draft_id, user, channel):
+    uid = user["user_id"]
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT photos, barcode, price, hint FROM product_chat_drafts WHERE id = %s;", (draft_id,))
+        photos_json, barcode, price, hint = cur.fetchone()
+        price = float(price)
+        photos = []
+        for u in json.loads(photos_json or "[]"):
+            with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
+                photos.append(f.read())
+        existing = _pc_find_barcode(cur, barcode)
+        cur.close(); conn.close()
+        if existing:
+            return _pc_already_there(user, draft_id, existing, price, channel)
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise RuntimeError("ה-AI לא מוגדר בשרת (ANTHROPIC_API_KEY)")
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""SELECT p.name, c.name FROM Products p JOIN Categories c ON c.id = p.category_id
+                       WHERE NOT p.hidden ORDER BY p.id DESC LIMIT 40;""")
+        examples = [f"{n} — {c}" for n, c in cur.fetchall()]
+        cur.close(); conn.close()
+        categories = _flat_categories()
+        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
+        barcode = barcode or ai.get("barcode")
+        conn = get_conn(); cur = conn.cursor()
+        existing = _pc_find_barcode(cur, barcode)
+        cur.close(); conn.close()
+        if existing:
+            return _pc_already_there(user, draft_id, existing, price, channel)
+        url, wide = _pc_clean_photo(photos[ai["product_photo_index"]])
+        name = " ".join(str(ai.get("name") or "").split())[:300] or "מוצר חדש"
+        unit = ai.get("size_unit")
+        weight = int(round(ai["size_amount"])) if unit in ("g", "ml") and ai.get("size_amount") else None
+        cat_ids = [c for c in (ai.get("category_id"), ai.get("second_category_id")) if c]
+        is_admin = user.get("role") == "admin"
+        needs_review = not is_admin or not cat_ids
+        who = (user.get("name") or "צ'אט")[:100]
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
+                                             barcode, size_unit, hidden, pending_by)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                    (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
+                     (ai.get("description") or "").strip()[:1000] or None, barcode,
+                     unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None))
+        pid = cur.fetchone()[0]
+        for c in cat_ids:
+            cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
+        catalog = [p for p in _load_catalog(cur) if p["id"] != pid]
+        _m, _how, cands = _match_line({"suggested_name": name}, catalog, {}, {})
+        maybe = cands[0] if cands and cands[0]["score"] >= 0.7 else None
+        cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = TRUE, updated_at = NOW() WHERE id = %s;",
+                    (pid, draft_id))
+        conn.commit()
+        p = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence")})
+        head = ("✅ נוסף לאתר!" if not needs_review else
+                "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר." if cat_ids else
+                "✅ נשמר, אבל לא מצאתי קטגוריה מתאימה. המנהלת תבחר אחת ואז הוא יופיע באתר.")
+        msg = head + "\n" + _pc_card(p)
+        if ai.get("note"):
+            msg += f"\n\n📝 {ai['note']}"
+        if maybe:
+            msg += f"\n\n⚠️ אולי זה אותו מוצר כמו \"{maybe['name']}\" שכבר באתר?"
+        msg += "\n\nמשהו לא נכון? כתוב לי מה לתקן (למשל \"המשקל 500 גרם\"). \"בטל\" מוריד אותו מהאתר."
+        _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
+        threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe), daemon=True).start()
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] draft {draft_id} failed: {e}")
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("UPDATE product_chat_drafts SET status = 'failed', error = %s, updated_at = NOW() WHERE id = %s;", (str(e)[:300], draft_id))
+        conn.commit(); cur.close(); conn.close()
+        reason = str(e) if isinstance(e, RuntimeError) else "תקלה זמנית"
+        _pc_say(uid, f"❌ לא הצלחתי להוסיף את המוצר ({reason}). אפשר לשלוח את התמונות והמחיר שוב.", channel=channel)
+
+def _pc_wolt_lines(p):
+    sku = wolt_sku(p["id"])
+    lines = [f"מוצר חדש נוסף מהצ'אט. כל מה שצריך לוולט:",
+             f"שם: {p['name']}",
+             f"תיאור: {p['description'] or '-'}",
+             f"מחיר בוולט: ₪{invoice_ai.wolt_price_from_site(p['price']):.2f} (באתר ₪{p['price']:.2f})",
+             f"מק\"ט (SKU): {sku}",
+             f"ברקוד: {p['barcode'] or '-'}",
+             f"קטגוריה: {p['category'] or '-'}"]
+    if _pc_size_text(p):
+        lines.append(f"גודל: {_pc_size_text(p)}")
+    return lines
+
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None):
+    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up."""
+    conn = get_conn(); cur = conn.cursor()
+    p = _pc_product_info(cur, pid)
+    cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
+    emails = [r[0] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    if not p:
+        return
+    title = "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else "")
+    try:
+        push_to_admins(title, f"{who}: {p['name'][:60]} · ₪{p['price']:.2f}", "/app#pending" if p["pending"] else "/wolt-helper")
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] push failed: {e}")
+    lines = _pc_wolt_lines(p)
+    if p["pending"]:
+        lines.insert(1, "⏳ המוצר מחכה לאישור שלך באפליקציית המוצרים לפני שהוא מופיע באתר.")
+    if note:
+        lines.append(f"הערה: {note}")
+    if maybe:
+        lines.append(f"⚠️ אולי כפילות של: {maybe['name']}")
+    lines.append("התמונה בגודל של וולט (16:9) מצורפת.")
+    attachments = []
+    try:
+        with open(os.path.join(IMAGES_DIR, os.path.basename(wide_url or "")), "rb") as f:
+            attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
+    except OSError:
+        pass
+    for to in emails:
+        _send_order_email(to, f"מוצר חדש: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
+                          attachments=attachments or None)
+    if whatsapp_admin_number():
+        send_whatsapp(whatsapp_admin_number(), "\n".join(lines[:-1]), wide_url)
+
+def _pc_correct(user, pid, text, channel):
+    uid = user["user_id"]
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        p = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not p or not api_key:
+            return _pc_say(uid, PC_HELP, channel=channel)
+        out = product_chat.correction({k: p[k] for k in ("name", "price", "category", "weight", "unit", "units", "description", "barcode")},
+                                      text, _flat_categories(), api_key)
+        if not out.get("is_correction"):
+            return _pc_say(uid, out.get("reply") or PC_HELP, channel=channel)
+        sets, vals = [], []
+        if out.get("name"):
+            sets.append("name = %s"); vals.append(" ".join(out["name"].split())[:300])
+        if out.get("price") and 0 < out["price"] < 10000:
+            sets.append("price = %s"); vals.append(round(float(out["price"]), 2))
+        if out.get("size_unit") == "none":
+            sets.append("weight_grams = NULL")
+        elif out.get("size_amount"):
+            sets.append("weight_grams = %s"); vals.append(int(round(out["size_amount"])))
+            if out.get("size_unit") in ("g", "ml"):
+                sets.append("size_unit = %s"); vals.append(out["size_unit"])
+        if out.get("units_per_package"):
+            sets.append("units_per_package = %s"); vals.append(int(out["units_per_package"]))
+        if out.get("description"):
+            sets.append("notes = %s"); vals.append(out["description"].strip()[:1000])
+        if out.get("category_id"):
+            sets.append("category_id = %s"); vals.append(out["category_id"])
+        conn = get_conn(); cur = conn.cursor()
+        if sets:
+            cur.execute(f"UPDATE Products SET {', '.join(sets)} WHERE id = %s;", vals + [pid])
+        if out.get("category_id"):
+            cur.execute("DELETE FROM product_categories WHERE product_id = %s;", (pid,))
+            cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, out["category_id"]))
+        conn.commit()
+        p = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        _audit(user, "product_chat_fix", "product", pid, {"text": text[:200]})
+        _pc_say(uid, (out.get("reply") or "תיקנתי ✅") + "\n" + _pc_card(p), product_id=pid, channel=channel)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] correction failed: {e}")
+        _pc_say(uid, "❌ לא הצלחתי לתקן כרגע. אפשר לכתוב שוב בעוד רגע.", channel=channel)
+
+def _pc_user(sess):
+    return {"user_id": sess["user_id"], "role": sess["role"], "name": sess.get("name")}
+
+@app.get("/api/product-chat")
+def product_chat_messages(after: int = 0, sess: dict = Depends(require_staff)):
+    conn = get_conn(); cur = conn.cursor()
+    if after:
+        cur.execute("""SELECT id, sender, text, image_url, product_id, created_at FROM product_chat
+                       WHERE user_id = %s AND id > %s ORDER BY id LIMIT 200;""", (sess["user_id"], after))
+        rows = cur.fetchall()
+    else:
+        cur.execute("""SELECT * FROM (SELECT id, sender, text, image_url, product_id, created_at FROM product_chat
+                       WHERE user_id = %s ORDER BY id DESC LIMIT 60) t ORDER BY id;""", (sess["user_id"],))
+        rows = cur.fetchall()
+    cur.execute("SELECT COUNT(*) FROM product_chat_drafts WHERE user_id = %s AND status = 'processing' AND updated_at > NOW() - INTERVAL '5 minutes';",
+                (sess["user_id"],))
+    busy = cur.fetchone()[0] > 0
+    cur.close(); conn.close()
+    return {"messages": [{"id": r[0], "from": r[1], "text": r[2], "image": r[3], "product_id": r[4],
+                          "at": r[5].isoformat() if r[5] else None} for r in rows],
+            "busy": busy, "help": PC_HELP, "whatsapp": _wa_configured()}
+
+@app.post("/api/product-chat/photo")
+async def product_chat_photo(file: UploadFile = File(...), sess: dict = Depends(require_staff)):
+    import asyncio
+    _simple_rate_limit(_pc_hits, str(sess["user_id"]), 300, 3600, "הרבה הודעות בשעה האחרונה. אפשר להמשיך בעוד קצת.")
+    data = await file.read(MAX_IMAGE_BYTES * 2 + 1)
+    if len(data) > MAX_IMAGE_BYTES * 2:
+        raise HTTPException(status_code=400, detail="התמונה גדולה מדי (עד 16MB)")
+    if not _image_kind(data):
+        raise HTTPException(status_code=400, detail="הקובץ לא נראה כמו תמונה")
+    await asyncio.to_thread(_pc_handle_photo, _pc_user(sess), data, "web")
+    return {"ok": True}
+
+class ProductChatText(BaseModel):
+    text: str
+
+@app.post("/api/product-chat/text")
+async def product_chat_text(body: ProductChatText, sess: dict = Depends(require_staff)):
+    import asyncio
+    _simple_rate_limit(_pc_hits, str(sess["user_id"]), 300, 3600, "הרבה הודעות בשעה האחרונה. אפשר להמשיך בעוד קצת.")
+    await asyncio.to_thread(_pc_handle_text, _pc_user(sess), body.text, "web")
+    return {"ok": True}
+
+# --- WhatsApp (Meta's WhatsApp Cloud API) for the product chat ---
+# Off until these are set in Railway: WHATSAPP_TOKEN (a system-user token with whatsapp_business_messaging),
+# WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN (any secret word, also typed in Meta's webhook settings) and
+# WHATSAPP_APP_SECRET (the Meta app's secret, to check each message really comes from Meta).
+# Only staff whose phone number in their account matches the sender can add products; anyone else gets no answer.
+# WHATSAPP_NOTIFY_TO (optional): the admin's number for the Wolt photo. Meta only lets a business write first
+# within 24 hours of that person's last message to it; after that the email and the push still arrive.
+WA_GRAPH = "https://graph.facebook.com/v23.0"
+_wa_seen = {}
+_wa_hits = defaultdict(list)
+
+def _wa_configured():
+    return bool(os.environ.get("WHATSAPP_TOKEN") and os.environ.get("WHATSAPP_PHONE_NUMBER_ID"))
+
+def _wa_number(n):
+    """International digits: 054-1234567 -> 972541234567."""
+    d = "".join(ch for ch in str(n or "") if ch.isdigit())
+    if d.startswith("00"):
+        d = d[2:]
+    if d.startswith("0"):
+        d = "972" + d[1:]
+    return d if len(d) >= 9 else ""
+
+def _wa_request(method, url, body=None, raw=False):
+    import urllib.request
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": "Bearer " + os.environ.get("WHATSAPP_TOKEN", ""),
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read()
+    return data if raw else json.loads(data or b"{}")
+
+def whatsapp_admin_number():
+    """The admin's WhatsApp number for alerts (WHATSAPP_NOTIFY_TO), in international digits, or ""."""
+    return _wa_number(os.environ.get("WHATSAPP_NOTIFY_TO", ""))
+
+def _wa_upload(name, data):
+    """Uploads a file to WhatsApp and returns its media id (for sending a document)."""
+    import urllib.request, mimetypes
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    boundary = uuid.uuid4().hex
+    parts = []
+    for k, v in (("messaging_product", "whatsapp"), ("type", mime)):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
+                 + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/media", method="POST", data=b"".join(parts),
+                                 headers={"Authorization": "Bearer " + os.environ.get("WHATSAPP_TOKEN", ""),
+                                          "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())["id"]
+
+def send_whatsapp(to, text=None, image_url=None, document=None):
+    """Sends one WhatsApp message from the shop's number. Returns True when Meta accepted it.
+    to: a phone number in any format (054-..., +972...); text: the message (the caption with a photo or file);
+    image_url: a photo on the site (/images/...) or a full https link; document: (file name, bytes), e.g. a ZIP.
+    Meta lets a business write first only within 24 hours of that person's last message to the number;
+    outside that window this returns False (logged in the notification log), so keep email / push as well."""
+    to = _wa_number(to)
+    if not _wa_configured() or not to:
+        return False
+    url = f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
+    if document:
+        try:
+            media_id = _wa_upload(document[0], document[1])
+        except Exception as e:
+            detail = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
+            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), document[0], False, detail)
+            return False
+        body = {"messaging_product": "whatsapp", "to": to, "type": "document",
+                "document": {"id": media_id, "filename": document[0], **({"caption": text[:1000]} if text else {})}}
+    elif image_url:
+        body = {"messaging_product": "whatsapp", "to": to, "type": "image",
+                "image": {"link": SITE_URL + image_url if image_url.startswith("/") else image_url, **({"caption": text[:1000]} if text else {})}}
+    else:
+        body = {"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": (text or "")[:4000]}}
+    try:
+        _wa_request("POST", url, body)
+        _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), (text or "")[:60], True)
+        return True
+    except Exception as e:
+        detail = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
+        print(f"[WHATSAPP] send failed: {detail}")
+        _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), (text or "")[:60], False, detail)
+        return False
+
+def _wa_send_to_user(user_id, text=None, image_url=None):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT phone FROM users WHERE id = %s;", (user_id,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if r and r[0]:
+        send_whatsapp(r[0], text, image_url)
+
+def _wa_user_for(number):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, role, name, phone FROM users WHERE active AND role IN ('employee', 'admin') AND phone IS NOT NULL;")
+    rows = cur.fetchall(); cur.close(); conn.close()
+    for uid, role, name, phone in rows:
+        if _wa_number(phone) == number:
+            return {"user_id": uid, "role": role, "name": name}
+    return None
+
+def _wa_handle(msg):
+    number = _wa_number(msg.get("from"))
+    user = _wa_user_for(number)
+    if not user:
+        print(f"[WHATSAPP] message from a number that isn't a staff account (…{number[-4:]}), ignored")
+        return
+    kind = msg.get("type")
+    if kind == "image":
+        media = msg.get("image") or {}
+        try:
+            info = _wa_request("GET", f"{WA_GRAPH}/{media['id']}")
+            data = _wa_request("GET", info["url"], raw=True)
+        except Exception as e:
+            print(f"[WHATSAPP] media download failed: {e}")
+            return _pc_say(user["user_id"], "לא הצלחתי לקבל את התמונה. אפשר לשלוח אותה שוב?", channel="whatsapp")
+        _pc_handle_photo(user, data, "whatsapp")
+        if media.get("caption"):
+            _pc_handle_text(user, media["caption"], "whatsapp")
+    elif kind == "text":
+        _pc_handle_text(user, (msg.get("text") or {}).get("body"), "whatsapp")
+    else:
+        _pc_say(user["user_id"], "אני מבין רק תמונות והודעות כתובות 🙂\n\n" + PC_HELP, channel="whatsapp")
+
+@app.get("/api/whatsapp/webhook")
+def whatsapp_verify(request: Request):
+    """Meta checks the webhook address once, when it is saved in the app's settings."""
+    q = request.query_params
+    token = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
+    if q.get("hub.mode") == "subscribe" and token and hmac.compare_digest(q.get("hub.verify_token", ""), token):
+        return Response(q.get("hub.challenge", ""), media_type="text/plain")
+    raise HTTPException(status_code=403, detail="Forbidden")
+
+@app.post("/api/whatsapp/webhook")
+async def whatsapp_webhook(request: Request):
+    """Messages sent to the shop's WhatsApp number. Answered 200 right away; the work runs in the background."""
+    ip = request.client.host if request.client else "?"
+    _simple_rate_limit(_wa_hits, ip, 600, 60, "Too many requests")
+    raw = await request.body()
+    if len(raw) > 1_000_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    secret = os.environ.get("WHATSAPP_APP_SECRET", "")
+    sig = request.headers.get("X-Hub-Signature-256", "")
+    good = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not secret or not hmac.compare_digest(sig, good):
+        raise HTTPException(status_code=401, detail="Bad signature")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    now = time_module.time()
+    for k in [k for k, t in _wa_seen.items() if now - t > 3600]:
+        _wa_seen.pop(k, None)
+    msgs = []
+    for entry in body.get("entry") or []:
+        for change in entry.get("changes") or []:
+            for m in (change.get("value") or {}).get("messages") or []:
+                if m.get("id") and m["id"] not in _wa_seen:      # Meta may deliver the same message twice
+                    _wa_seen[m["id"]] = now
+                    msgs.append(m)
+    if msgs:
+        def run():
+            for m in msgs:                                       # in order: a photo before its caption's price
+                try:
+                    _wa_handle(m)
+                except Exception as e:
+                    print(f"[WHATSAPP] handling a message failed: {e}")
+        threading.Thread(target=run, daemon=True).start()
+    return {"ok": True}
+
+@app.get("/add")
+@app.get("/add.html")
+def serve_product_chat():
+    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "add.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
 
 STATIC_DIR_ROOT = os.path.dirname(os.path.abspath(__file__))
 

@@ -266,6 +266,7 @@ async function loginStep(path, body) {
     // Employees start on the product list (like Wolt's store app); orders and shift are one tap away
     const nx = new URLSearchParams(location.search).get('next');
     if (nx === 'orders') { location.href = '/orders'; return; }
+    if (nx === 'add') { location.href = '/add'; return; }
     if (nx === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
     start(d.user);
   } catch (e) { $('login-error').textContent = e.message; }
