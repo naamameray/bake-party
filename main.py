@@ -11672,6 +11672,22 @@ def _pc_resume_interrupted():
     except Exception as e:
         print(f"[PRODUCT-CHAT] resume after restart failed: {e}")
         return
+    try:
+        # Photos that came in just before the restart: the short wait before answering died with it, so the bot
+        # never replied. Answer now (start the product, or say what's still missing).
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""SELECT d.channel, u.id, u.role, u.name, u.phone FROM product_chat_drafts d JOIN users u ON u.id = d.user_id
+                       WHERE d.status = 'collecting' AND d.photos <> '[]' AND d.updated_at > NOW() - INTERVAL '10 minutes'
+                       AND NOT EXISTS (SELECT 1 FROM product_chat c WHERE c.user_id = d.user_id AND c.sender = 'bot'
+                                       AND c.created_at >= d.updated_at)
+                       ORDER BY d.id;""")
+        waiting = cur.fetchall(); cur.close(); conn.close()
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] resume after restart failed: {e}")
+        waiting = []
+    for channel, uid, role, name, phone in waiting:
+        u = {"user_id": uid, "role": role, "name": name, "phone": phone}
+        threading.Thread(target=lambda u=u, c=channel or "web": (time_module.sleep(5), _pc_check(u, c)), daemon=True).start()
     for did, channel, uid, role, name, phone in rows:
         print(f"[PRODUCT-CHAT] draft {did} was interrupted by a restart, making it again")
         threading.Thread(target=_pc_process, args=(did, {"user_id": uid, "role": role, "name": name, "phone": phone}, channel or "web"),
