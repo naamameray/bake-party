@@ -10430,6 +10430,7 @@ PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "1️⃣ צלם את המוצר מלפנים\n"
            "2️⃣ צלם את הברקוד\n"
            "3️⃣ כתוב את המחיר באתר (למשל 24.90)\n"
+           "אפשר לשלוח עוד תמונה (למשל הצד עם הרכיבים והכשרות), ואוסיף לתיאור מה שכתוב בה.\n"
            "אני אסדר שם, קטגוריה, משקל ותמונה, ואוסיף לאתר.\n\n"
            "🔎 רוצה רק לבדוק אם מוצר כבר באתר? שלח תמונה וכתוב \"יש לנו?\"\n"
            "✏️ לעדכן מוצר שכבר באתר? כתוב \"לעדכן\" ואת שם המוצר או הברקוד, ואז שלח תמונה חדשה או מה לשנות.")
@@ -10625,6 +10626,8 @@ def _pc_handle_photo(user, data, channel="web"):
     codes = _decode_barcodes(data)
     if _pc_update_photo(user, url, codes, channel):
         return
+    if not codes and _pc_extra_photo(user, url, data, channel):
+        return
     act = _pc_actions.get(user["user_id"])
     if act and act.get("reopen_draft") and not codes and time_module.time() - act["at"] < 120:
         # The product photo right after a barcode photo that matched a product in the shop: kept with it, so
@@ -10661,6 +10664,77 @@ def _pc_handle_photo(user, data, channel="web"):
             _pc_gen[user["user_id"]] += 1          # cancels a "what's missing" reminder on its way
         return _pc_tell_existing(user, existing, d["price"], channel, draft_id=d["id"])
     _pc_schedule(user, channel)
+
+PC_EXTRA_PHOTO_MINUTES = 4     # a photo without a barcode this soon after a product was added belongs to it
+
+def _pc_extra_photo(user, url, data, channel):
+    """One more photo right after a product started or was added (e.g. the side with the ingredients and
+    kashrut), while nothing new is being collected: it goes with that product, not a new one. The AI reads
+    printed details from it into the description; a photo of a different product starts a new one.
+    False = not that case, handle the photo as usual."""
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND photos <> '[]';", (uid,))
+    collecting = cur.fetchone()
+    cur.execute("""SELECT id FROM product_chat_drafts WHERE user_id = %s AND (status = 'processing' OR (status = 'done' AND created_new))
+                   AND created_at > NOW() - (%s || ' minutes')::interval ORDER BY id DESC LIMIT 1;""",
+                (uid, str(PC_EXTRA_PHOTO_MINUTES)))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if collecting or not r or not os.environ.get("ANTHROPIC_API_KEY"):
+        return False
+    threading.Thread(target=_pc_extra_photo_apply, args=(user, r[0], url, data, channel), daemon=True).start()
+    return True
+
+def _pc_extra_photo_apply(user, draft_id, url, data, channel):
+    uid = user["user_id"]
+    pid = None
+    for _ in range(60):                       # the product may still be on its way (about half a minute)
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT status, product_id FROM product_chat_drafts WHERE id = %s;", (draft_id,))
+        st, pid = cur.fetchone() or (None, None); cur.close(); conn.close()
+        if st != "processing":
+            break
+        time_module.sleep(2)
+    def as_new():
+        conn = get_conn(); cur = conn.cursor()
+        d = _pc_draft(cur, uid, channel)
+        cur.execute("UPDATE product_chat_drafts SET photos = %s, updated_at = NOW() WHERE id = %s;", (json.dumps(d["photos"] + [url]), d["id"]))
+        conn.commit(); cur.close(); conn.close()
+        _pc_schedule(user, channel)
+    if not pid:
+        return as_new()
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        p = _pc_product_info(cur, pid)
+        cur.execute("SELECT search_terms FROM Products WHERE id = %s;", (pid,))
+        terms = (cur.fetchone() or [""])[0] or ""
+        cur.close(); conn.close()
+        main_photo = None
+        try:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(p["image"] or "")), "rb") as f:
+                main_photo = f.read()
+        except OSError:
+            pass
+        out = product_chat.extra_photo({k: p[k] for k in ("name", "category", "description", "barcode")},
+                                       main_photo, data, os.environ.get("ANTHROPIC_API_KEY"))
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] extra photo check failed: {e}")
+        return as_new()            # can't tell: handled like any photo (a new product's)
+    if not out.get("same_product"):
+        return as_new()
+    details = " ".join(str(out.get("details") or "").split())[:400]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE product_chat_drafts SET photos = (photos::jsonb || %s::jsonb)::text WHERE id = %s;", (json.dumps([url]), draft_id))
+    if details and details not in (p["description"] or ""):
+        cur.execute("UPDATE Products SET notes = %s WHERE id = %s;",
+                    (((p["description"] or "").rstrip() + "\n" + details).strip()[:1200], pid))
+    new_terms = _search_terms((terms.split(", ") if terms else []) + list(out.get("search_terms") or []), p["name"])
+    if new_terms != terms:
+        cur.execute("UPDATE Products SET search_terms = %s WHERE id = %s;", (new_terms, pid))
+    conn.commit(); cur.close(); conn.close()
+    _pc_say(uid, f"📎 צירפתי את התמונה הנוספת ל{p['name']}"
+                 + (f" והוספתי לתיאור: {details}" if details else ". לא היו בה פרטים חדשים לתיאור.")
+                 + "\n\nלמוצר הבא: שלח תמונה של המוצר החדש.", product_id=pid, channel=channel)
 
 def _pc_tell_existing(user, pid, price, channel, draft_id=None):
     """"Already in the shop" with its name and price. A new price he sends next is offered as an update."""
