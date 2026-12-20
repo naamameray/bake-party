@@ -361,6 +361,17 @@
                     </div>
                 </div>
 
+                <div class="card" id="terms-card">
+                    <h2>🔎 מילות חיפוש למוצרים</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">
+                        לכל מוצר נשמרים שמות נוספים שאנשים מחפשים בהם: שמות אחרים, באנגלית, שגיאות כתיב נפוצות ולמה הוא משמש.
+                        מוצרים שעולים דרך הבוט מקבלים אותם לבד. כאן ממלאים לכל המוצרים הקיימים (בערך 3 סנט לכל 10 מוצרים),
+                        ומאז גם מוצרים שנוספים בדרכים אחרות מקבלים מילים כמה פעמים ביום. אפשר לתקן בעריכת המוצר, בשדה "מילות חיפוש".
+                    </p>
+                    <div id="terms-status" style="margin-bottom:8px;">טוען...</div>
+                    <button class="btn" type="button" id="terms-btn" onclick="startSearchTerms()">מילוי מילות חיפוש לכל המוצרים</button>
+                </div>
+
                 <!-- Wolt API connection -->
                 <div class="card" id="wolt-api-card">
                     <h2>🔗 חיבור ישיר לוולט (API)</h2>
@@ -940,7 +951,7 @@
             
             document.getElementById('tab-page-hours').classList.toggle('active', name === 'hours');
             document.getElementById('tab-page-products').classList.toggle('active', name === 'products');
-            if (name === 'products') { loadWoltApi(); loadInvoiceHistory(); loadAutoImages(); }
+            if (name === 'products') { loadWoltApi(); loadInvoiceHistory(); loadAutoImages(); loadSearchTerms(); }
             document.getElementById('tab-page-categories').classList.toggle('active', name === 'categories');
             document.getElementById('tab-page-faq').classList.toggle('active', name === 'faq');
             document.getElementById('tab-btn-reviews').classList.toggle('active', name === 'reviews');
@@ -2526,6 +2537,28 @@
             const d = await res.json().catch(() => ({}));
             if (!res.ok) { alert(d.detail || 'שגיאה'); return; }
             loadAutoImages();
+        };
+        let termsTimer = null;
+        async function loadSearchTerms() {
+            const box = document.getElementById('terms-status'); if (!box) return;
+            try {
+                const res = await fetch(`${API}/api/admin/search-terms/status`, { headers: authHeaders() });
+                const d = await res.json(); if (!res.ok) throw new Error(d.detail || 'שגיאה');
+                let html = `${d.with_terms} מוצרים עם מילות חיפוש, ${d.missing} עוד בלי.`;
+                if (d.running) html += `<br><b>✍️ כותב: ${d.done}/${d.total}...</b>`;
+                else if (d.error) html += `<br>⚠️ נעצר: ${escHtml(d.error)}`;
+                box.innerHTML = html;
+                document.getElementById('terms-btn').disabled = d.running || !d.missing;
+                clearTimeout(termsTimer);
+                if (d.running) termsTimer = setTimeout(loadSearchTerms, 5000);
+            } catch (e) { box.textContent = e.message; }
+        }
+        window.startSearchTerms = async function() {
+            if (!confirm('למלא מילות חיפוש לכל המוצרים שאין להם? זה רץ ברקע כמה דקות.')) return;
+            const res = await fetch(`${API}/api/admin/search-terms/fill`, { method: 'POST', headers: authHeaders() });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { alert(d.detail || 'שגיאה'); return; }
+            setTimeout(loadSearchTerms, 1500);
         };
         window.copyExternalImages = async function() {
             if (!confirm('להעתיק לאתר את כל התמונות שנטענות משרת חיצוני? זה רץ ברקע ולוקח כמה דקות. התמונות באתר לא ייעלמו בזמן ההעתקה.')) return;

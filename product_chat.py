@@ -31,11 +31,21 @@ ANALYZE_SCHEMA = {
         "note": _nullable("string"),
         "needs_review": {"type": "boolean"},
         "colors": {"type": "array", "items": {"type": "string"}},
+        "search_terms": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["product_photo_index", "barcode", "name", "category_id", "second_category_id", "size_amount",
-                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review", "colors"],
+                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review", "colors",
+                 "search_terms"],
     "additionalProperties": False,
 }
+
+# Extra names for the site search, so a customer finds the product whatever word they use for it.
+TERMS_RULES = """other words and names customers might type in the site search to find this product, which
+  are NOT already in its name: other Hebrew names and everyday / slang words for it (e.g. "סוכריות צבעוניות" for
+  sprinkles: "ספרינקלס", "סוכריות קישוט", "נונפרל"), the English name and the brand in English and in Hebrew letters,
+  common misspellings (e.g. "פונדנט" / "פודנט", "שוקלד"), singular and plural, and what it is used for when people
+  search by that ("לעוגת יום הולדת", "לקאפקייקס"). 6 to 12 short terms, one to three words each, in Hebrew mostly,
+  no duplicates, nothing misleading (no other brands, flavours, colours or sizes than this product has)."""
 
 ANALYZE_PROMPT = """You add new products to the catalogue of Bake & Party, a family baking and party supply shop in Israel.
 The shop owner's father photographed a new product on the shelf. You get the photos (numbered from 0) and the price.
@@ -75,7 +85,8 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
   chocolate melts, edible glitter, candles in several colours), list every colour you can see, in short Hebrew
   ("אדום", "כחול", "זהב"), one per item, no duplicates. Then the name should not include a single colour.
   Empty list for everything else: one colour only, a mixed-colour pack sold as one item, tools, trays, pans,
-  moulds, cutters, plates, and sugar paste / fondant (it is sold by numbers and letters, handled separately)."""
+  moulds, cutters, plates, and sugar paste / fondant (it is sold by numbers and letters, handled separately).
+- search_terms: """ + TERMS_RULES
 
 
 LOOKUP_PROMPT = """You look up a retail product by its barcode (EAN / UPC) for Bake & Party, a baking and party supply
@@ -88,7 +99,10 @@ Answer with one JSON object and nothing else:
 {"found": true or false, "name": "the product name as sellers list it, in Hebrew when Israeli sellers list it in Hebrew",
  "brand": "brand or null", "size": "net weight / volume / count as printed, or null",
  "variants": ["other product names listed for this same barcode"] or [],
- "source": "URL of a page showing this barcode, or null"}"""
+ "source": "URL of a page showing this barcode, or null",
+ "image": "URL of the product photo (or of its product page) on the MANUFACTURER's or the official Israeli
+           IMPORTER's own website only, or null. Never a photo from a shop, marketplace or another seller",
+ "image_source": "that website's domain, or null"}"""
 
 
 CORRECTION_SCHEMA = {
@@ -129,7 +143,7 @@ def _call(content, schema, api_key, effort="medium", system=None):
     """One structured call. Raises RuntimeError with a Hebrew message on failure."""
     import anthropic
     client = _client(api_key)
-    kwargs = dict(model=MODEL, max_tokens=6000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+    kwargs = dict(model=MODEL, max_tokens=16000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
                   output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
                   messages=[{"role": "user", "content": content}])
     if system:
@@ -188,6 +202,9 @@ def web_lookup(barcode, api_key=None):
     if not isinstance(out, dict) or not out.get("found") or not str(out.get("name") or "").strip():
         return None
     res = {k: (str(out.get(k)).strip()[:300] if out.get(k) else None) for k in ("name", "brand", "size", "source")}
+    img = str(out.get("image") or "").strip()
+    res["image"] = img[:500] if re.match(r"https?://", img) else None
+    res["image_source"] = str(out.get("image_source") or "").strip()[:120] or None
     v = out.get("variants")
     res["variants"] = [str(x).strip()[:200] for x in v if str(x or "").strip()][:10] if isinstance(v, list) else []
     return res
@@ -223,7 +240,33 @@ def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
     out["barcode"] = bc if 8 <= len(bc) <= 14 else None
     if not isinstance(out.get("colors"), list):
         out["colors"] = []
+    if not isinstance(out.get("search_terms"), list):
+        out["search_terms"] = []
     return out
+
+
+TERMS_SCHEMA = {
+    "type": "object",
+    "properties": {"products": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "integer"}, "search_terms": {"type": "array", "items": {"type": "string"}}},
+        "required": ["id", "search_terms"], "additionalProperties": False}}},
+    "required": ["products"],
+    "additionalProperties": False,
+}
+
+TERMS_PROMPT = """You help customers of Bake & Party, a baking and party supply shop in Israel, find products in the
+site search. For every product you get (id, name, category, description), give search_terms: """ + TERMS_RULES + """
+Work only from the product's own details; when you are not sure what a product is, give fewer terms."""
+
+
+def search_terms_batch(products, api_key=None):
+    """products: [{"id", "name", "category", "notes"}] (up to ~40). Returns {id: [terms]}, only for ids that were sent."""
+    content = [{"type": "text", "text": json.dumps(products, ensure_ascii=False)}]
+    out = _call(content, TERMS_SCHEMA, api_key, effort="low", system=TERMS_PROMPT)
+    ids = {p["id"] for p in products}
+    return {r["id"]: r.get("search_terms") or [] for r in out.get("products") or []
+            if isinstance(r, dict) and r.get("id") in ids}
 
 
 def correction(product, text, categories, api_key=None):

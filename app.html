@@ -289,7 +289,7 @@ function render() {
                 pending: inCat.filter(p => p.pending_by).length, nobarcode: inCat.filter(p => !p.barcode).length,
                 review: inCat.filter(toReview).length };
   $('chip-pending').hidden = !products.some(p => p.pending_by);
-  $('chip-review').hidden = !products.some(p => p.uploaded_by);
+  $('chip-review').hidden = !products.some(p => p.uploaded_by || p.suggested_image);
   Object.entries(cnt).forEach(([k, v]) => $('n-' + k).textContent = v);
   const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by) || (stSel === 'nobarcode' && !p.barcode) || (stSel === 'review' && toReview(p)));
   // The weekly check: newest uploads first, not grouped by category
@@ -317,9 +317,9 @@ function render() {
 function more() {
   const y = window.scrollY; shown += 120; render(); window.scrollTo(0, y);
 }
-function toReview(p) { return !!(p.uploaded_by && !p.reviewed); }
+function toReview(p) { return !!(p.uploaded_by && !p.reviewed) || !!p.suggested_image; }
 function upDate(p) { return p.uploaded_at ? new Date(p.uploaded_at).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) : ''; }
-function reviewGroup(p) { return `${p.uploaded_by} · ${upDate(p)}`; }
+function reviewGroup(p) { return p.uploaded_by ? `${p.uploaded_by} · ${upDate(p)}` : '🖼 תמונות יצרן מוצעות'; }
 function uploadedHtml(p) {
   return p.uploaded_by ? `<span class="badge-st up${p.reviewed ? ' done' : ''}">${p.reviewed ? '✓ נבדק · ' : ''}העלה/תה ${esc(p.uploaded_by)} · ${upDate(p)}</span>` : '';
 }
@@ -331,7 +331,7 @@ async function setReviewed(p, on) {
 }
 function badgesHtml(p) {
   if (p.pending_by) return `<div class="badges"><span class="badge-st pending">🆕 מחכה לאישור · הוסיף/ה ${esc(p.pending_by)}</span></div>`;
-  return `<div class="badges">${!p.active ? '<span class="badge-st inactive">לא פעיל</span>' : ''}${!p.in_stock ? '<span class="badge-st out">אזל</span>' : ''}${p.active && p.in_stock ? '<span class="badge-st in">במלאי</span>' : ''}${stSel === 'review' || p.uploaded_by && !p.reviewed ? uploadedHtml(p) : ''}</div>`;
+  return `<div class="badges">${!p.active ? '<span class="badge-st inactive">לא פעיל</span>' : ''}${!p.in_stock ? '<span class="badge-st out">אזל</span>' : ''}${p.active && p.in_stock ? '<span class="badge-st in">במלאי</span>' : ''}${stSel === 'review' || p.uploaded_by && !p.reviewed ? uploadedHtml(p) : ''}${p.suggested_image ? '<span class="badge-st up">🖼 תמונת יצרן מוצעת</span>' : ''}</div>`;
 }
 function row(p) {
   const el = document.createElement('div'); el.className = 'row' + (p.active ? '' : ' inactive') + (selected.has(p.id) ? ' sel' : '');
@@ -383,6 +383,11 @@ function actions(p) {
     ${me.role === 'admin' && p.uploaded_by && !p.pending_by ? `${p.reviewed ? '<button type="button" data-a="unreview">↩️ להחזיר לרשימת הבדיקה</button>'
         : '<button type="button" class="primary" data-a="review">✓ בדקתי, הכול תקין</button>'}
       <a class="pcard-edit" href="/#p=${p.id}" style="display:block;text-align:center;margin:6px 0;">✏️ לתקן שם, תמונה, מחיר או קטגוריה</a>` : ''}
+    ${me.role === 'admin' && p.suggested_image ? `<div class="sugg-img" style="border:1.5px dashed #C9B6F2;border-radius:14px;padding:10px;margin:8px 0;text-align:center;">
+        <div style="font-weight:700;margin-bottom:6px;">🖼 נמצאה תמונה של היצרן${p.suggested_image_source ? ' (' + esc(p.suggested_image_source) + ')' : ''}</div>
+        <img src="${esc(img(p.suggested_image))}" alt="" style="max-width:100%;max-height:220px;border-radius:10px;background:#fff;">
+        <button type="button" class="primary" data-a="sugg-use">להחליף לתמונה הזו</button>
+        <button type="button" data-a="sugg-skip">לא, להשאיר את התמונה שלנו</button></div>` : ''}
     ${p.in_stock ? '<button type="button" class="soft-out" data-a="out">⛔ סמנו כאזל מהמלאי</button>' : '<button type="button" class="soft-in" data-a="in">📦 סמנו כבמלאי</button>'}
     ${(p.colors || []).length ? `<div class="ccolors"><div class="lbl">מלאי לפי צבע (לחיצה מחליפה במלאי / אזל):</div><div class="chips">${
       p.colors.map(c => `<button type="button" class="cchip${(p.colors_out || []).includes(c) ? ' out' : ''}" data-c="${esc(c)}">${(p.colors_out || []).includes(c) ? '⛔' : '✓'} ${esc(c)}</button>`).join('')}</div></div>` : ''}
@@ -400,8 +405,18 @@ function actions(p) {
     if (a === 'in' || a === 'out') return setStock(p, a === 'in', true);
     if (a === 'review' || a === 'unreview') return setReviewed(p, a === 'review');
     if (a === 'photo') return suggestPhoto(p, b);
+    if (a === 'sugg-use' || a === 'sugg-skip') return useSuggestedImage(p, a === 'sugg-use');
     if (a === 'delete') return confirmStep(p, 'למחוק את המוצר לגמרי?', 'אי אפשר לבטל. הוא יימחק מהאתר ויושבת בוולט. אם רק רוצים להסתיר אותו, עדיף "לא פעיל".', '🗑️ כן, למחוק', 'danger', () => remove(p));
   });
+}
+// A manufacturer photo the bot found by the barcode: the owner decides, nothing changes by itself
+async function useSuggestedImage(p, use) {
+  try {
+    const d = await api(`/api/admin/products/${p.id}/suggested-image`, { method: 'POST', body: JSON.stringify({ use }) });
+    if (use) p.image = d.image;
+    delete p.suggested_image; delete p.suggested_image_source;
+    render(); actions(p); toast(use ? `✓ ${p.name}: התמונה הוחלפה` : `✓ ${p.name}: נשארה התמונה שלנו`);
+  } catch (e) { toast('לא נשמר: ' + e.message); }
 }
 // An employee suggests a (new) photo for a product: it goes to the photo library "waiting for approval",
 // and replaces the current photo only when the admin approves it there
