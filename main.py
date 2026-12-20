@@ -142,6 +142,7 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_credit TEXT;")
     # JSON list of colours the customer picks from (edible pens, sugar paste...); NULL = no choice
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS color_options TEXT;")
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")   # JSON: the colours that ran out
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON Products(barcode);")
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -2862,6 +2863,15 @@ def _colors(raw):
             out.append(v)
     return out[:30] if len(out) > 1 else []
 
+def _colors_out(raw, colors_raw):
+    """The product's colours that are marked out of stock (only ones it still has)."""
+    try:
+        vals = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except ValueError:
+        vals = []
+    have = _colors(colors_raw)
+    return [c for c in have if isinstance(vals, list) and c in vals]
+
 def _colors_json(vals):
     c = _colors(vals if isinstance(vals, list) else [])
     return json.dumps(c, ensure_ascii=False) if c else None
@@ -2896,6 +2906,7 @@ def _serialize_products(rows):
             "barcode": p[15] if len(p) > 15 else None,
             "size_unit": (p[16] if len(p) > 16 else None) or "g",
             "colors": _colors(p[17]) if len(p) > 17 else [],
+            "colors_out": _colors_out(p[18], p[17]) if len(p) > 18 else [],
         })
     return data
 
@@ -2941,7 +2952,7 @@ def get_products():
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2959,7 +2970,7 @@ def get_new_products(limit: int = 8):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
         FROM Products p
         LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2984,7 +2995,7 @@ def get_category_products(category_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IN (SELECT id FROM subtree) 
@@ -3217,7 +3228,7 @@ def get_product_detail(product_id: int):
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit,
-               p.pending_by IS NOT NULL, p.color_options
+               p.pending_by IS NOT NULL, p.color_options, p.colors_out
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -3245,6 +3256,7 @@ def get_product_detail(product_id: int):
         "image_credit": r[14], "barcode": r[15], "size_unit": r[17] or "g",
         "pending": bool(r[18]),     # added by an employee, waiting for the admin's approval
         "colors": _colors(r[19]),   # the customer picks one when ordering
+        "colors_out": _colors_out(r[20], r[19]),   # those that ran out (shown, can't be picked)
         "has_stock": r[3] > 0,      # the stock itself, also for an inactive / waiting product (the edit form)
     }
 
@@ -4172,13 +4184,14 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
     try:
         if not _orders_open(cur):
             raise HTTPException(status_code=409, detail="כרגע לא מקבלים הזמנות באתר. אפשר להתקשר או לשלוח וואטסאפ.")
-        cur.execute("SELECT id, name, price, stock_quantity, image_url, color_options FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL AND NOT hidden;",
+        cur.execute("SELECT id, name, price, stock_quantity, image_url, color_options, colors_out FROM Products WHERE id = ANY(%s) AND category_id IS NOT NULL AND NOT hidden;",
                     (list(qty.keys()),))
         found = {r[0]: r for r in cur.fetchall()}
         missing = [pid for pid in qty if pid not in found]
         out = [found[pid][1] for pid in qty if pid in found and (found[pid][3] or 0) <= 0]
         if missing:
             raise HTTPException(status_code=409, detail="חלק מהמוצרים בעגלה כבר לא קיימים באתר. רעננו את הדף ונסו שוב.")
+        out += [f"{found[pid][1]} ({c})" for (pid, c) in line_qty if pid in found and c and c in _colors_out(found[pid][6], found[pid][5])]
         if out:
             raise HTTPException(status_code=409, detail="אזלו מהמלאי: " + ", ".join(out[:5]) + ". צריך להוריד אותם מהעגלה.")
 
@@ -4203,7 +4216,7 @@ def create_order(body: OrderCreateBody, request: Request, authorization: str = H
                     (token, user_id, name, phone, email, (body.note or "").strip()[:500] or None, total))
         order_id = cur.fetchone()[0]
         for (pid, color), q in line_qty.items():
-            _, pname, price, _, img, colors = found[pid]
+            _, pname, price, _, img, colors, _out = found[pid]
             color = color if color in _colors(colors) else None    # a colour the product no longer has is dropped
             cur.execute("INSERT INTO order_items (order_id, product_id, name, unit_price, quantity, image_url, color) VALUES (%s,%s,%s,%s,%s,%s,%s);",
                         (order_id, pid, pname + (f" · צבע: {color}" if color else ""), price, q, img, color))
@@ -4631,6 +4644,7 @@ def staff_product_search(q: str = "", sess: dict = Depends(require_staff)):
 
 class StockBody(BaseModel):
     in_stock: bool
+    color: Optional[str] = None     # only this colour of the product
 
 @app.get("/api/staff/products")
 def staff_products(sess: dict = Depends(require_staff)):
@@ -4639,7 +4653,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
-    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by FROM Products
+    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
     rows = cur.fetchall(); cur.close(); conn.close()
     def main_of(cid):
@@ -4650,7 +4664,8 @@ def staff_products(sess: dict = Depends(require_staff)):
     mains = sorted({main_of(r[5]) for r in rows if r[5] in cats}, key=lambda c: (cats[c]["sort"], c))
     out = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
             "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
-            "active": not r[6], "barcode": r[7], "pending_by": r[8]} for r in rows]
+            "active": not r[6], "barcode": r[7], "pending_by": r[8],
+            "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9])} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
@@ -4681,9 +4696,27 @@ def staff_set_active(product_id: int, body: ActiveBody, sess: dict = Depends(req
 
 @app.post("/api/staff/products/{product_id}/stock")
 def staff_set_stock(product_id: int, body: StockBody, sess: dict = Depends(require_staff)):
-    """Staff can mark a product out of stock (or back) when they notice it while picking an order."""
+    """Staff can mark a product out of stock (or back) when they notice it while picking an order.
+    With a colour: only that colour. When every colour ran out the product is out of stock; one back = in stock."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE Products SET stock_quantity = %s WHERE id = %s RETURNING name;", (100 if body.in_stock else 0, product_id))
+    if body.color:
+        cur.execute("SELECT name, color_options, colors_out FROM Products WHERE id = %s FOR UPDATE;", (product_id,))
+        r = cur.fetchone()
+        colors = _colors(r[1]) if r else []
+        if not r or body.color not in colors:
+            cur.close(); conn.close()
+            raise HTTPException(status_code=404, detail="הצבע לא נמצא במוצר")
+        out = set(_colors_out(r[2], r[1]))
+        (out.discard if body.in_stock else out.add)(body.color)
+        out = [c for c in colors if c in out]
+        cur.execute("UPDATE Products SET colors_out = %s, stock_quantity = %s WHERE id = %s;",
+                    (json.dumps(out, ensure_ascii=False) if out else None, 0 if len(out) == len(colors) else 100, product_id))
+        conn.commit(); cur.close(); conn.close()
+        _audit(sess, "stock_change", "product", product_id, {"name": r[0], "color": body.color, "in_stock": body.in_stock})
+        return {"ok": True, "colors_out": out, "in_stock": len(out) < len(colors)}
+    # The whole product back in stock = every colour too
+    cur.execute("UPDATE Products SET stock_quantity = %s, colors_out = CASE WHEN %s THEN NULL ELSE colors_out END WHERE id = %s RETURNING name;",
+                (100 if body.in_stock else 0, body.in_stock, product_id))
     r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
     if not r:
         raise HTTPException(status_code=404, detail="המוצר לא נמצא")
