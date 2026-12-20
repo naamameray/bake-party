@@ -10905,7 +10905,12 @@ def send_whatsapp(to, text=None, image_url=None, document=None):
     Meta lets a business write first only within 24 hours of that person's last message to the number;
     outside that window this returns False (logged in the notification log), so keep email / push as well."""
     to = _wa_number(to)
-    if not _wa_configured() or not to:
+    if not to:
+        return False
+    if not _wa_configured():
+        missing = [k for k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID") if not os.environ.get(k)]
+        _log_notify("whatsapp", "•" * max(0, len(to) - 4) + to[-4:], (text or "")[:60], False,
+                    "הוואטסאפ לא מוגדר בשרת: חסר ב-Railway " + " ו-".join(missing))
         return False
     url = f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
     if document:
@@ -10956,6 +10961,7 @@ def _wa_handle(msg):
         _log_notify("whatsapp", "•" * max(0, len(number) - 4) + number[-4:], "הודעה נכנסת לצ'אט המוצרים", False,
                     "המספר לא רשום באף חשבון צוות. בפאנל ← צוות, מוסיפים אותו בשדה הטלפון של העובד.")
         return
+    _log_notify("whatsapp", f"מ-…{number[-4:]}", f"הודעה נכנסת ({msg.get('type')}) מ{user.get('name') or 'צוות'}", True)
     kind = msg.get("type")
     if kind == "image":
         media = msg.get("image") or {}
@@ -11022,6 +11028,7 @@ async def whatsapp_webhook(request: Request):
                     _wa_handle(m)
                 except Exception as e:
                     print(f"[WHATSAPP] handling a message failed: {e}")
+                    _log_notify("whatsapp", "צ'אט המוצרים", "טיפול בהודעה נכנסת", False, str(e)[:200])
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
 
