@@ -10365,6 +10365,10 @@ PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "✏️ לעדכן מוצר שכבר באתר? כתוב \"לעדכן\" ואת שם המוצר או הברקוד, ואז שלח תמונה חדשה או מה לשנות.")
 _pc_lock = threading.Lock()
 _pc_gen = defaultdict(int)          # user_id -> counter of inputs, so only the last input's timer acts
+# WhatsApp photos still downloading, per sender number. The price (a text) arrives faster than the photo sent
+# before it, so the product waits for them: otherwise its last photo starts the next product.
+_pc_wa_inflight = defaultdict(int)
+_pc_wa_skipped = {}                 # sender number -> the user whose check waited for a photo
 _pc_actions = {}                    # user_id -> {"type": "update_price", ...} waiting for "כן"
 _pc_hits = defaultdict(list)
 
@@ -10423,6 +10427,10 @@ def _pc_schedule(user, channel):
     def later():
         time_module.sleep(PC_WAIT_SECONDS)
         if _pc_gen[user["user_id"]] != gen:
+            return
+        n = _wa_number(user.get("phone")) if channel == "whatsapp" else ""
+        if n and _pc_wa_inflight[n] > 0:
+            _pc_wa_skipped[n] = user     # a photo is on its way; the check runs again once it lands
             return
         _pc_check(user, channel)
     threading.Thread(target=later, daemon=True).start()
@@ -10947,9 +10955,9 @@ def _pc_process(draft_id, user, channel):
             msg = "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר.\n" + _pc_card(p)
         _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
         if he_answers:
-            # The owner hears about it once it's complete (or sees it waiting in the app)
-            threading.Thread(target=push_to_admins, args=("⏳ מוצר מהצ'אט מחכה לפרטים", f"{who}: {name[:50]} · {texts[0][:60]}", "/app#pending"),
-                             daemon=True).start()
+            # The owner hears why it's waiting (WhatsApp + email), and again once he completes it
+            threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
+                             kwargs={"reasons": texts, "waiting_for": who}, daemon=True).start()
         else:
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
                              kwargs={"reasons": texts, "auto": not is_admin and not needs_review}, daemon=True).start()
@@ -11088,8 +11096,9 @@ def _pc_wolt_lines(p):
         lines.append(f"גודל: {_pc_size_text(p)}")
     return lines
 
-def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False):
-    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up."""
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None):
+    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up.
+    waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
     cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
@@ -11097,13 +11106,19 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     cur.close(); conn.close()
     if not p:
         return
-    title = "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else "")
+    title = ("⏳ מוצר מהצ'אט מחכה לפרטים" if waiting_for else "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else ""))
     try:
         push_to_admins(title, f"{who}: {p['name'][:60]} · ₪{p['price']:.2f}", "/app#pending" if p["pending"] else "/wolt-helper")
     except Exception as e:
         print(f"[PRODUCT-CHAT] push failed: {e}")
     lines = _pc_wolt_lines(p)
-    if p["pending"]:
+    if waiting_for and p["pending"]:
+        lines[0] = "מוצר חדש מהצ'אט מחכה להשלמת פרטים:"
+        lines.insert(1, f"⏳ המוצר עוד לא באתר: ביקשתי מ{waiting_for} להשלים פרטים. כשישלים, הוא יעלה לבד ותקבלי הודעה. "
+                        "אפשר גם לאשר או לתקן בעצמך באפליקציית המוצרים.")
+        for i, r in enumerate(reasons or []):
+            lines.insert(2 + i, f"• מה לא ברור: {r}")
+    elif p["pending"]:
         lines.insert(1, "⏳ המוצר מחכה לאישור שלך באפליקציית המוצרים לפני שהוא מופיע באתר.")
         for i, r in enumerate(reasons or []):
             lines.insert(2 + i, f"• למה לבדוק: {r}")
@@ -11121,7 +11136,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     except OSError:
         pass
     for to in emails:
-        _send_order_email(to, f"מוצר חדש: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
+        _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp_admin_number():
         send_whatsapp(whatsapp_admin_number(), "\n".join(lines[:-1]), wide_url)
@@ -11980,6 +11995,10 @@ async def whatsapp_webhook(request: Request):
                     _wa_seen[m["id"]] = now
                     msgs.append(m)
     if msgs:
+        photos = [_wa_number(m.get("from")) for m in msgs if m.get("type") == "image"]
+        with _pc_lock:
+            for n in photos:
+                _pc_wa_inflight[n] += 1
         def run():
             for m in msgs:                                       # in order: a photo before its caption's price
                 try:
@@ -11987,6 +12006,14 @@ async def whatsapp_webhook(request: Request):
                 except Exception as e:
                     print(f"[WHATSAPP] handling a message failed: {e}")
                     _log_notify("whatsapp", "צ'אט המוצרים", "טיפול בהודעה נכנסת", False, str(e)[:200])
+                finally:
+                    if m.get("type") == "image":
+                        n = _wa_number(m.get("from"))
+                        with _pc_lock:
+                            _pc_wa_inflight[n] = max(0, _pc_wa_inflight[n] - 1)
+                            user = _pc_wa_skipped.pop(n, None) if _pc_wa_inflight[n] == 0 else None
+                        if user:
+                            _pc_schedule(user, "whatsapp")    # the check a text skipped while it was downloading
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
 
