@@ -717,6 +717,21 @@ try:
             FOR EACH ROW EXECUTE FUNCTION wolt_queue_removed();
     """)
     init_cur.execute("DELETE FROM wolt_events WHERE received_at < NOW() - INTERVAL '90 days';")
+    # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
+    init_cur.execute("""
+        CREATE TABLE IF NOT EXISTS catalog_audit_runs (
+            id       SERIAL PRIMARY KEY,
+            at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            summary  TEXT NOT NULL,
+            issues   TEXT NOT NULL,
+            new_keys TEXT
+        );
+        CREATE TABLE IF NOT EXISTS catalog_audit_ignored (
+            key     TEXT PRIMARY KEY,
+            at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            by_name TEXT
+        );
+    """)
 
     admin_email = os.environ.get("ADMIN_EMAIL")
     admin_pass = os.environ.get("ADMIN_PASSWORD")
@@ -7258,10 +7273,7 @@ async def wolt_sku_file(file: UploadFile = File(...), sess: dict = Depends(requi
                     headers={"Content-Disposition": 'attachment; filename="bake-party-sku-for-wolt.xlsx"',
                              "X-Summary": json.dumps(summary), "Access-Control-Expose-Headers": "X-Summary", "Cache-Control": "no-store"})
 
-def _name_key(n):
-    """Names compared loosely: no emojis, punctuation or extra spaces."""
-    import re
-    return " ".join(re.sub(r"[^\w\s]", " ", str(n or "")).lower().split())
+from catalog_audit import name_key as _name_key
 
 # --- Reading the menu back from Wolt: check the SKUs Wolt set, and complete the missing ones ---
 _wolt_menu_job = {"state": "idle"}           # idle | running | ready | error (one at a time)
@@ -7647,38 +7659,8 @@ def _unit_from_name(name):
     grams, ml = _size_from_name(name)
     return "ml" if ml and not grams else "g"
 
-def _size_from_name(name):
-    """Weight in grams and volume in ml written in a product name ("500 גרם", "1 ק\"ג", "250 מ\"ל", "1.5 ליטר")."""
-    import re
-    t = str(name or "").replace("״", '"').replace("׳", "'")
-    num = r"(\d+(?:[.,]\d+)?)\s*"
-    def first(pattern, factor):
-        m = re.search(num + pattern, t, re.I)
-        return int(round(float(m.group(1).replace(",", ".")) * factor)) if m else None
-    grams = first(r'(?:ק"ג|קג|ק\.ג|קילו|kg)(?![א-ת\w])', 1000) or first(r"(?:גרם|גר'|גר(?![א-ת])|ג'|g(?![a-z]))", 1)
-    ml = first(r'(?:ליטר|ל\'|lt|l(?![a-z]))(?![א-ת])', 1000) or first(r'(?:מ"ל|מל(?![א-ת])|ml)', 1)
-    return grams, ml
-
-# Words that tell two otherwise-equal product names apart (colors, sizes, shapes, flavors)
-_VARIANT_WORDS = {w for w in """לבן לבנה לבנים שחור שחורה שחורים אדום אדומה אדומים כחול כחולה ירוק ירוקה צהוב צהובה ורוד ורודה
-סגול סגולה כתום כתומה חום חומה אפור אפורה תכלת בורדו טורקיז זהב זהוב זהובה כסף כסוף כסופה רוז גולד נחושת ברונזה שקוף שקופה
-צבעוני צבעונית צבעוניים פסטל מטאלי מטאלית קרם בז לילך פוקסיה מנטה פנינה פנינים ניאון
-קטן קטנה בינוני בינונית גדול גדולה ענק מיני
-עגול עגולה מרובע מרובעת מלבני מלבנית לב כוכב פרח
-חלב מריר וניל תות שוקולד לימון קרמל""".split()}
-
-def _same_word(a, b):
-    """Hebrew singular/plural/construct or spelling forms of one word: פרליני/פרלינים, קופסא/קופסה, צבע/צבעים."""
-    def stem(w):
-        for suf in ("ים", "ות", "י", "ה", "א", "ת"):
-            if len(w) > 3 and w.endswith(suf):
-                return w[:-len(suf)]
-        return w
-    return stem(a) == stem(b) or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)) and abs(len(a) - len(b)) <= 2)
-
-def _distinct_variant(a, b):
-    """True when the words only one name has include a color / size / shape / flavor word."""
-    return bool((set(a) | set(b)) & _VARIANT_WORDS)
+from catalog_audit import (size_from_name as _size_from_name, VARIANT_WORDS as _VARIANT_WORDS,
+                           same_word as _same_word, distinct_variant as _distinct_variant)
 
 def _wolt_new_selection(cur, wolt_skus, wolt_names, wolt_items, since_date=None, include_exported=False, only_listed=False):
     """Site products that aren't on Wolt yet (by SKU, name, barcode or a very similar name), for the export file
@@ -9165,6 +9147,318 @@ async def _backup_loop():
         except Exception as e:
             print(f"[BACKUP] error: {e}")
         await asyncio.sleep(3600)
+
+
+# ============================================================ Catalog check (🩺 בדיקת קטלוג)
+# Every morning (and on demand) goes over the site and the last Wolt menu read, and lists what looks wrong:
+# duplicates and look-alikes, weights and units, prices, photos, categories, barcodes, site vs Wolt.
+# The checks themselves are in catalog_audit.py. Nothing is changed: it only reports.
+import catalog_audit
+
+CATALOG_CHECK_DEFAULTS = {"audit_enabled": "1", "audit_hour": "7"}
+_catalog_job = {"state": "idle"}                # idle | running | error (the report itself is in the database)
+
+def _catalog_settings(cur):
+    return {k: (_setting_get(cur, k) if _setting_get(cur, k) is not None else v) for k, v in CATALOG_CHECK_DEFAULTS.items()}
+
+def _catalog_image_exists(url):
+    """False only for a photo of ours (/images/...) whose file is gone."""
+    u = str(url or "").split("?")[0]
+    if not u.startswith("/images/"):
+        return True
+    return os.path.exists(os.path.join(IMAGES_DIR, os.path.basename(u)))
+
+def _catalog_load(cur):
+    cur.execute("""SELECT p.id, p.name, p.price, p.cost_price, p.stock_quantity, COALESCE(p.hidden, FALSE), p.pending_by,
+                          p.created_at, p.barcode, p.weight_grams, p.units_per_package, p.size_unit, p.image_url,
+                          (p.category_id IS NOT NULL OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id)),
+                          COALESCE(p.is_on_sale, FALSE), p.sale_price
+                   FROM Products p ORDER BY p.id;""")
+    now = datetime.now()
+    out = []
+    for r in cur.fetchall():
+        out.append({"id": r[0], "name": r[1], "price": float(r[2]) if r[2] is not None else None,
+                    "cost": float(r[3]) if r[3] is not None else None, "stock": r[4], "hidden": r[5], "pending_by": r[6],
+                    "pending_days": (now - r[7]).days if r[6] and r[7] else None, "barcode": r[8], "weight": r[9],
+                    "units": r[10], "size_unit": r[11] or "g", "image": r[12], "has_category": r[13],
+                    "on_sale": r[14], "sale_price": float(r[15]) if r[15] is not None else None})
+    return out
+
+def _catalog_refresh_wolt_menu():
+    """Reads the menu from Wolt again before the morning check, when the last read is old and Wolt allows it.
+    Returns a note for the report when the Wolt part is old or missing."""
+    j = _wolt_menu()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT venue_id FROM wolt_connection WHERE status = 'active' ORDER BY id LIMIT 1;")
+        r = cur.fetchone()
+        if not r:
+            return None
+        if j.get("state") == "running":
+            return None
+        if j.get("state") == "ready" and time_module.time() - (j.get("at") or 0) < 6 * 3600:
+            return None
+        last = _wolt_menu_requested(cur)
+        if time_module.time() - last < WOLT_MENU_WINDOW:
+            return None
+        _setting_set(cur, "wolt_menu_requested_at", str(time_module.time())); conn.commit()
+        venue = r[0]
+    finally:
+        cur.close(); conn.close()
+    previous = dict(j, requested_before=last) if j.get("state") == "ready" else {"requested_before": last}
+    j.clear(); j.update({"state": "running", "at": time_module.time()})
+    _wolt_menu_job_run(venue, None, previous)          # waits (up to a few minutes) for Wolt
+    if _wolt_menu().get("state") != "ready":
+        return "לא הצלחנו לקרוא את התפריט מוולט: " + str(_wolt_menu().get("error") or "")[:150]
+    return None
+
+def run_catalog_audit(trigger="manual", refresh_wolt=True, notify=False):
+    """Runs every check and saves the report. notify: push + email to the admins when there is something new."""
+    wolt_note = None
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT 1 FROM wolt_connection WHERE status = 'active' LIMIT 1;")
+    connected = cur.fetchone() is not None
+    cur.close(); conn.close()
+    if not connected:
+        wolt_note = "החנות לא מחוברת לוולט, ולכן נבדק רק האתר."
+    elif refresh_wolt:
+        try:
+            wolt_note = _catalog_refresh_wolt_menu()
+        except Exception as e:
+            wolt_note = f"קריאת התפריט מוולט נכשלה: {str(e)[:150]}"
+    j = _wolt_menu()
+    wolt_items = j.get("wolt_items") if connected and j.get("state") == "ready" and j.get("wolt_items") else None
+    menu_at = j.get("at") if wolt_items is not None else None
+    if connected and wolt_items is None and not wolt_note:
+        wolt_note = "עוד אין קריאה של התפריט מוולט, ולכן נבדק רק האתר. אפשר ללחוץ \"לבדוק עכשיו\" שוב בעוד רבע שעה."
+    elif menu_at and time_module.time() - menu_at > 36 * 3600 and not wolt_note:
+        wolt_note = f"החלק של וולט לפי קריאת התפריט מלפני {int((time_module.time() - menu_at) // 86400) or 1} ימים."
+    conn = get_conn(); cur = conn.cursor()
+    products = _catalog_load(cur)
+    in_flight = set()
+    if menu_at:
+        cur.execute("""SELECT product_id FROM wolt_sync_queue
+                       UNION SELECT product_id FROM wolt_sync_sent WHERE sent_at > to_timestamp(%s);""", (menu_at,))
+        in_flight = {r[0] for r in cur.fetchall()}
+    issues = catalog_audit.run_audit(products, wolt_items, _catalog_image_exists, invoice_ai.wolt_price_from_site, in_flight)
+    cur.execute("SELECT key FROM catalog_audit_ignored;")
+    ignored = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT issues FROM catalog_audit_runs ORDER BY id DESC LIMIT 1;")
+    prev = cur.fetchone()
+    prev_keys = {i["key"] for i in json.loads(prev[0])} if prev else None
+    open_issues = [i for i in issues if i["key"] not in ignored]
+    new_keys = [i["key"] for i in open_issues if prev_keys is not None and i["key"] not in prev_keys]
+    summary = catalog_audit.summarize(open_issues)
+    summary.update({"products": len(products), "wolt_items": len(wolt_items) if wolt_items is not None else None,
+                    "wolt_read_at": datetime.fromtimestamp(menu_at, timezone.utc).isoformat() if menu_at else None,
+                    "wolt_note": wolt_note, "new": len(new_keys), "ignored": len(issues) - len(open_issues), "trigger": trigger})
+    cur.execute("INSERT INTO catalog_audit_runs (summary, issues, new_keys) VALUES (%s, %s, %s) RETURNING id;",
+                (json.dumps(summary, ensure_ascii=False), json.dumps(issues, ensure_ascii=False), json.dumps(new_keys)))
+    run_id = cur.fetchone()[0]
+    cur.execute("DELETE FROM catalog_audit_runs WHERE id NOT IN (SELECT id FROM catalog_audit_runs ORDER BY id DESC LIMIT 30);")
+    conn.commit(); cur.close(); conn.close()
+    if notify and (new_keys or prev_keys is None) and summary["total"]:
+        _catalog_notify(run_id, summary)
+    return summary
+
+def _catalog_notify(run_id, summary):
+    lv = summary["by_level"]
+    body = f"{lv['fault']} תקלות, {lv['check']} לבדוק" + (f" ({summary['new']} חדשים מהבדיקה הקודמת)" if summary.get("new") else "")
+    try:
+        push_to_admins("🩺 בדיקת הקטלוג של הבוקר", body, "/admin.html#audit")
+    except Exception as e:
+        print(f"[AUDIT] push failed: {e}")
+    if not _email_configured():
+        return
+    try:
+        name, blob = _catalog_excel(run_id)
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
+        admins = [r[0] for r in cur.fetchall()]; cur.close(); conn.close()
+        names = {c: catalog_audit.CHECKS[c][1] for c in catalog_audit.CHECKS}
+        lines = [f"בדיקת הקטלוג של הבוקר מצאה {body}.", ""]
+        lines += [f"• {names[c]}: {n}" for c, n in sorted(summary["by_check"].items(), key=lambda x: list(catalog_audit.CHECKS).index(x[0]))]
+        if summary.get("wolt_note"):
+            lines += ["", summary["wolt_note"]]
+        lines += ["", "הפירוט המלא בקובץ המצורף ובפאנל הניהול (לשונית 🩺 בדיקת קטלוג)."]
+        for to in admins:
+            _send_order_email(to, f"🩺 בדיקת קטלוג: {body}", lines, SITE_URL.rstrip("/") + "/admin.html#audit",
+                              button="לבדיקה בפאנל", attachments=[(name, blob)])
+    except Exception as e:
+        print(f"[AUDIT] email failed: {e}")
+
+def run_catalog_audit_daily(now=None):
+    """Once a day at the chosen hour (Israel time). Claims the day first, so two servers don't both run."""
+    now = now or datetime.now(ISRAEL_TZ)
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        st = _catalog_settings(cur)
+        if st["audit_enabled"] != "1" or now.hour < int(st["audit_hour"] or 7):
+            return False
+        if _setting_get(cur, "audit_last_day") == now.date().isoformat():
+            return False
+        _setting_set(cur, "audit_last_day", now.date().isoformat()); conn.commit()
+    finally:
+        cur.close(); conn.close()
+    _catalog_job.update({"state": "running", "started": time_module.time()})
+    try:
+        run_catalog_audit("daily", refresh_wolt=True, notify=True)
+        _catalog_job.update({"state": "idle"})
+    except Exception as e:
+        _catalog_job.update({"state": "error", "error": str(e)[:300]})
+        raise
+    return True
+
+async def _catalog_audit_loop():
+    import asyncio
+    await asyncio.sleep(240)
+    while True:
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, run_catalog_audit_daily)
+        except Exception as e:
+            print(f"[AUDIT] daily check error: {e}")
+        await asyncio.sleep(600)
+
+@app.on_event("startup")
+async def _start_catalog_audit():
+    import asyncio
+    asyncio.create_task(_catalog_audit_loop())
+
+def _catalog_latest(cur):
+    cur.execute("SELECT id, at, summary, issues, new_keys FROM catalog_audit_runs ORDER BY id DESC LIMIT 1;")
+    return cur.fetchone()
+
+@app.get("/api/admin/catalog-audit")
+def catalog_audit_report(sess: dict = Depends(require_admin)):
+    """The last report: open findings (new ones marked), the hidden ("not a problem") ones apart, and settings."""
+    conn = get_conn(); cur = conn.cursor()
+    r = _catalog_latest(cur)
+    cur.execute("SELECT key FROM catalog_audit_ignored;")
+    ignored = {x[0] for x in cur.fetchall()}
+    st = _catalog_settings(cur)
+    cur.close(); conn.close()
+    out = {"state": _catalog_job.get("state", "idle"), "error": _catalog_job.get("error"),
+           "settings": {"enabled": st["audit_enabled"] == "1", "hour": int(st["audit_hour"] or 7)},
+           "checks": {c: {"level": lv, "name": n} for c, (lv, n) in catalog_audit.CHECKS.items()},
+           "levels": catalog_audit.LEVEL_HE}
+    if not r:
+        return dict(out, report=None)
+    new = set(json.loads(r[4] or "[]"))
+    issues = json.loads(r[3])
+    for i in issues:
+        i["new"] = i["key"] in new
+        i["ignored"] = i["key"] in ignored
+    out["report"] = {"id": r[0], "at": r[1].isoformat(), "summary": json.loads(r[2]), "issues": issues}
+    return out
+
+@app.post("/api/admin/catalog-audit/run")
+def catalog_audit_run(refresh_wolt: bool = True, sess: dict = Depends(require_admin)):
+    """Runs the check now (in the background). refresh_wolt: read the menu from Wolt first when allowed."""
+    if _catalog_job.get("state") == "running" and time_module.time() - _catalog_job.get("started", 0) < 900:
+        return {"state": "running"}
+    _catalog_job.clear(); _catalog_job.update({"state": "running", "started": time_module.time()})
+    def work():
+        try:
+            run_catalog_audit("manual", refresh_wolt=refresh_wolt)
+            _catalog_job.update({"state": "idle"})
+        except Exception as e:
+            print(f"[AUDIT] run failed: {e}")
+            _catalog_job.update({"state": "error", "error": str(e)[:300]})
+    threading.Thread(target=work, daemon=True).start()
+    _audit(sess, "catalog_audit_run", "catalog", None, {"refresh_wolt": refresh_wolt})
+    return {"state": "running"}
+
+class AuditIgnoreBody(BaseModel):
+    key: str
+    ignored: bool = True
+
+@app.post("/api/admin/catalog-audit/ignore")
+def catalog_audit_ignore(body: AuditIgnoreBody, sess: dict = Depends(require_admin)):
+    """"Not a problem": the finding stays hidden on the next runs (e.g. two look-alike products that differ)."""
+    key = body.key.strip()[:300]
+    if ":" not in key:
+        raise HTTPException(status_code=400, detail="מזהה לא תקין")
+    conn = get_conn(); cur = conn.cursor()
+    if body.ignored:
+        cur.execute("""INSERT INTO catalog_audit_ignored (key, by_name) VALUES (%s, %s)
+                       ON CONFLICT (key) DO NOTHING;""", (key, sess.get("name")))
+    else:
+        cur.execute("DELETE FROM catalog_audit_ignored WHERE key = %s;", (key,))
+    conn.commit(); cur.close(); conn.close()
+    return {"ok": True}
+
+class AuditSettingsBody(BaseModel):
+    enabled: bool
+    hour: int
+
+@app.post("/api/admin/catalog-audit/settings")
+def catalog_audit_settings(body: AuditSettingsBody, sess: dict = Depends(require_admin)):
+    if not 0 <= body.hour <= 23:
+        raise HTTPException(status_code=400, detail="שעה לא תקינה")
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, "audit_enabled", "1" if body.enabled else "0")
+    _setting_set(cur, "audit_hour", str(body.hour))
+    conn.commit(); cur.close(); conn.close()
+    return {"ok": True}
+
+def _catalog_excel(run_id=None):
+    """The report as Excel: a summary sheet and one sheet per level, a row per product in each finding."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    conn = get_conn(); cur = conn.cursor()
+    if run_id:
+        cur.execute("SELECT id, at, summary, issues FROM catalog_audit_runs WHERE id = %s;", (run_id,))
+    else:
+        cur.execute("SELECT id, at, summary, issues FROM catalog_audit_runs ORDER BY id DESC LIMIT 1;")
+    r = cur.fetchone()
+    cur.execute("SELECT key FROM catalog_audit_ignored;")
+    ignored = {x[0] for x in cur.fetchall()}
+    cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="עוד לא הייתה בדיקה")
+    at = r[1].astimezone(ISRAEL_TZ) if r[1].tzinfo else r[1]
+    issues = [i for i in json.loads(r[3]) if i["key"] not in ignored]
+    wb = Workbook()
+    ws = wb.active; ws.title = "סיכום"; ws.sheet_view.rightToLeft = True
+    ws.append(["בדיקת קטלוג", at.strftime("%d/%m/%Y %H:%M")])
+    ws.append([])
+    ws.append(["בדיקה", "רמה", "כמה"])
+    counts = catalog_audit.summarize(issues)["by_check"]
+    for c, (lv, n) in catalog_audit.CHECKS.items():
+        if counts.get(c):
+            ws.append([n, catalog_audit.LEVEL_HE[lv], counts[c]])
+    note = json.loads(r[2]).get("wolt_note")
+    if note:
+        ws.append([]); ws.append([note])
+    fills = {"fault": PatternFill("solid", fgColor="F8D7DA"), "check": PatternFill("solid", fgColor="FFF3CD"), "info": None}
+    for lv in ("fault", "check", "info"):
+        rows = [i for i in issues if i["level"] == lv]
+        if not rows:
+            continue
+        sh = wb.create_sheet(catalog_audit.LEVEL_HE[lv]); sh.sheet_view.rightToLeft = True
+        sh.append(["מס'", "בדיקה", "מה נמצא", "איפה", "מוצר באתר #", "פריט בוולט", "שם", "מחיר", "פרט", "מה לעשות"])
+        for n, i in enumerate(rows, 1):
+            for it in i["items"]:
+                sh.append([n, catalog_audit.CHECKS[i["check"]][1], i["title"], "וולט" if it.get("where") == "wolt" else "אתר",
+                           it.get("pid"), it.get("wolt_id"), it.get("name"), it.get("price"), it.get("extra"), i["fix"]])
+                if fills[lv] and n % 2:
+                    for cell in sh[sh.max_row]:
+                        cell.fill = fills[lv]
+    for sheet in wb.worksheets:
+        for c in sheet[1 if sheet.title != "סיכום" else 3]:
+            c.font = Font(bold=True)
+        for col in sheet.columns:
+            sheet.column_dimensions[col[0].column_letter].width = min(55, max(8, max(len(str(c.value or "")) for c in col) + 2))
+    buf = io.BytesIO(); wb.save(buf)
+    return f"bake-party-catalog-check-{at.strftime('%Y-%m-%d')}.xlsx", buf.getvalue()
+
+@app.get("/api/admin/catalog-audit/file")
+def catalog_audit_file(sess: dict = Depends(require_admin)):
+    from fastapi.responses import Response
+    name, blob = _catalog_excel()
+    return Response(blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
 # ============================================================ Social media (daily post drafts)
