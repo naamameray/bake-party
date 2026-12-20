@@ -9962,6 +9962,8 @@ PC_WAIT_SECONDS = float(os.environ.get("PRODUCT_CHAT_WAIT_SECONDS", "4"))   # ph
 PC_MAX_PHOTOS = 4
 PC_CANCEL_WORDS = {"בטל", "ביטול", "תבטל", "מחק", "תמחק", "הסר", "בטל מוצר"}
 PC_YES_WORDS = {"כן", "כן!", "כן.", "yes", "אוקיי", "אוקי", "ok", "בטח", "👍"}
+PC_NO_WORDS = {"לא", "לא תודה", "לא צריך", "no", "עזוב", "אל תוסיף", "לא להוסיף"}
+PC_ADD_WORDS = {"להוסיף", "תוסיף", "הוסף", "להוסיף בכל זאת", "תוסיף בכל זאת", "כן להוסיף", "כן תוסיף"}
 PC_NO_BARCODE = ("אין ברקוד", "בלי ברקוד", "אין לו ברקוד", "אין לזה ברקוד")
 PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "1️⃣ צלם את המוצר מלפנים\n"
@@ -10147,12 +10149,16 @@ def _pc_lookup(user, draft_id, channel):
         m, _how, cands = _match_line({"suggested_name": names[0], "description": " ".join(names[1:]) or None}, _load_catalog(cur), {}, {})
         cur.close(); conn.close()
         if m:
-            return _pc_already_there(user, draft_id, m["id"], None, channel)
+            # Found by name only (no barcode), so it may still be a different product: he can add it anyway
+            _pc_already_there(user, draft_id, m["id"], None, channel)
+            _pc_actions[uid] = dict(_pc_actions.get(uid) or {}, reopen_draft=draft_id)
+            return _pc_say(uid, "זה מוצר אחר? כתוב \"להוסיף\" ואמשיך להוסיף אותו לאתר.", channel=channel)
+        _pc_actions[uid] = {"type": "maybe_add", "draft_id": draft_id, "at": time_module.time()}
+        ask = "\n\nלהוסיף אותו לאתר? כתוב \"כן\" או \"לא\"."
         if cands:
             lines = "\n".join(f"• {c['name']} (₪{c['price']:.2f})" for c in cands[:3])
-            return _pc_say(uid, f"🤔 לא מצאתי בדיוק את \"{names[0]}\". אולי זה אחד מאלה?\n{lines}\n\n"
-                                "אם זה מוצר חדש, שלח את המחיר (ותמונה של הברקוד) ואוסיף אותו.", channel=channel)
-        _pc_say(uid, f"🆕 \"{names[0]}\" לא נמצא באתר. כדי להוסיף אותו, שלח את המחיר (ותמונה של הברקוד).", channel=channel)
+            return _pc_say(uid, f"🤔 לא מצאתי בדיוק את \"{names[0]}\". אולי זה אחד מאלה?\n{lines}" + ask, channel=channel)
+        _pc_say(uid, f"🆕 \"{names[0]}\" לא נמצא באתר." + ask, channel=channel)
     except Exception as e:
         print(f"[PRODUCT-CHAT] lookup failed: {e}")
         _pc_say(uid, "❌ לא הצלחתי לבדוק כרגע. אפשר לנסות שוב בעוד רגע.", channel=channel)
@@ -10186,7 +10192,7 @@ def _pc_handle_text(user, text, channel="web"):
                              "/app"), daemon=True).start()
             return _pc_say(uid, f"הורדתי את \"{r[0] if r else 'המוצר'}\" מהאתר 👍", channel=channel)
         act = _pc_actions.get(uid)
-        if low in PC_YES_WORDS and act and time_module.time() - act["at"] < 1800:
+        if low in PC_YES_WORDS and act and act["type"] == "update_price" and time_module.time() - act["at"] < 1800:
             _pc_actions.pop(uid, None)
             cur.execute("UPDATE Products SET price = %s WHERE id = %s RETURNING name;", (act["price"], act["product_id"]))
             r = cur.fetchone(); conn.commit()
@@ -10194,6 +10200,29 @@ def _pc_handle_text(user, text, channel="web"):
             threading.Thread(target=push_to_admins, args=("💲 מחיר עודכן מהצ'אט", f"{(r[0] if r else '')[:50]}: ₪{act['old']:.2f} ← ₪{act['price']:.2f}",
                              "/app"), daemon=True).start()
             return _pc_say(uid, f"עדכנתי את המחיר ל-₪{act['price']:.2f} ✅", channel=channel)
+        fresh = bool(act and time_module.time() - act["at"] < 1800)
+        if fresh and act.get("reopen_draft") and (low in PC_ADD_WORDS or low.startswith("להוסיף")):
+            _pc_actions.pop(uid, None)
+            cur.execute("UPDATE product_chat_drafts SET status = 'collecting', product_id = NULL, updated_at = NOW() "
+                        "WHERE id = %s AND user_id = %s AND status = 'done';", (act["reopen_draft"], uid))
+            conn.commit()
+            return _pc_check(user, channel)
+        if fresh and act["type"] == "maybe_add":
+            if low in PC_YES_WORDS or low in PC_ADD_WORDS:
+                _pc_actions.pop(uid, None)
+                return _pc_check(user, channel)
+            if low in PC_NO_WORDS:
+                _pc_actions.pop(uid, None)
+                cur.execute("UPDATE product_chat_drafts SET status = 'cancelled', updated_at = NOW() WHERE id = %s AND status = 'collecting';",
+                            (act["draft_id"],))
+                conn.commit()
+                return _pc_say(uid, "בסדר, לא הוספתי 👍", channel=channel)
+        if fresh and act["type"] == "update_price" and low in PC_NO_WORDS:
+            _pc_actions.pop(uid, None)
+            return _pc_say(uid, "בסדר, המחיר נשאר כמו שהוא 👍", channel=channel)
+        if fresh and low in PC_NO_WORDS and not collecting:
+            _pc_actions.pop(uid, None)
+            return _pc_say(uid, "בסדר 👍", channel=channel)
         if act and act["type"] == "existing" and not collecting and time_module.time() - act["at"] < 1800:
             price = _pc_price(text)
             if price is not None and abs(price - act["old"]) >= 0.01:
