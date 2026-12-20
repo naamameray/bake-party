@@ -9967,7 +9967,8 @@ PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "1️⃣ צלם את המוצר מלפנים\n"
            "2️⃣ צלם את הברקוד\n"
            "3️⃣ כתוב את המחיר באתר (למשל 24.90)\n"
-           "אני אסדר שם, קטגוריה, משקל ותמונה, ואוסיף לאתר.")
+           "אני אסדר שם, קטגוריה, משקל ותמונה, ואוסיף לאתר.\n\n"
+           "🔎 רוצה רק לבדוק אם מוצר כבר באתר? שלח תמונה וכתוב \"יש לנו?\"")
 _pc_lock = threading.Lock()
 _pc_gen = defaultdict(int)          # user_id -> counter of inputs, so only the last input's timer acts
 _pc_actions = {}                    # user_id -> {"type": "update_price", ...} waiting for "כן"
@@ -10079,12 +10080,82 @@ def _pc_handle_photo(user, data, channel="web"):
             conn.commit()
             _pc_say(user["user_id"], "יש כבר מספיק תמונות למוצר הזה. כתוב את המחיר, או \"בטל\" כדי להתחיל מחדש.", channel=channel)
             return
-        cur.execute("UPDATE product_chat_drafts SET photos = %s, barcode = COALESCE(barcode, %s), updated_at = NOW() WHERE id = %s;",
-                    (json.dumps(d["photos"] + [url]), codes[0] if codes else None, d["id"]))
-        conn.commit()
+        existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None)
+        if existing:
+            # Already in the shop: answer right away, nothing to add
+            cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, updated_at = NOW() WHERE id = %s;", (existing, d["id"]))
+            conn.commit()
+        else:
+            cur.execute("UPDATE product_chat_drafts SET photos = %s, barcode = COALESCE(barcode, %s), updated_at = NOW() WHERE id = %s;",
+                        (json.dumps(d["photos"] + [url]), codes[0] if codes else None, d["id"]))
+            conn.commit()
     finally:
         cur.close(); conn.close()
+    if existing:
+        with _pc_lock:
+            _pc_gen[user["user_id"]] += 1          # cancels a "what's missing" reminder on its way
+        return _pc_tell_existing(user, existing, d["price"], channel)
     _pc_schedule(user, channel)
+
+def _pc_tell_existing(user, pid, price, channel):
+    """"Already in the shop" with its name and price. A new price he sends next is offered as an update."""
+    conn = get_conn(); cur = conn.cursor()
+    p = _pc_product_info(cur, pid)
+    cur.close(); conn.close()
+    msg = "ℹ️ המוצר הזה כבר באתר:\n" + _pc_card(p)
+    if p["hidden"]:
+        msg += "\n(הוא כרגע לא פעיל באתר)"
+    if price and abs(price - p["price"]) >= 0.01:
+        _pc_actions[user["user_id"]] = {"type": "update_price", "product_id": pid, "price": price, "old": p["price"], "at": time_module.time()}
+        msg += f"\n\nלעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\""
+    else:
+        _pc_actions[user["user_id"]] = {"type": "existing", "product_id": pid, "old": p["price"], "at": time_module.time()}
+        msg += "\n\nאם המחיר השתנה, כתוב את המחיר החדש."
+    _pc_say(user["user_id"], msg, image_url=p["image"], product_id=pid, channel=channel)
+
+PC_CHECK_RE = re.compile(r"^(יש|קיים|בדוק|תבדוק|בדיקה)|יש לנו|יש את זה|קיים באתר|כבר באתר|\?\s*$")
+
+def _pc_lookup(user, draft_id, channel):
+    """"יש לנו?": is the product in the photo already in the shop? By barcode, else by the name the AI
+    reads on the packaging. Nothing is added; the draft stays open, so a price adds it."""
+    uid = user["user_id"]
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT photos, barcode FROM product_chat_drafts WHERE id = %s;", (draft_id,))
+        photos_json, barcode = cur.fetchone()
+        pid = _pc_find_barcode(cur, barcode)
+        cur.close(); conn.close()
+        if pid:
+            return _pc_already_there(user, draft_id, pid, None, channel)
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            return _pc_say(uid, "לא מצאתי ברקוד בתמונה. צלם את הברקוד מקרוב ואבדוק שוב.", channel=channel)
+        names = []
+        for u in json.loads(photos_json or "[]")[:2]:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
+                read = invoice_ai.identify_photo(f.read(), api_key)
+            conn = get_conn(); cur = conn.cursor()
+            pid = _pc_find_barcode(cur, "".join(ch for ch in str(read.get("barcode") or "") if ch.isdigit()))
+            cur.close(); conn.close()
+            if pid:
+                return _pc_already_there(user, draft_id, pid, None, channel)
+            if read.get("name"):
+                names.append(" ".join(x for x in (read.get("brand"), read["name"], read.get("size")) if x))
+        if not names:
+            return _pc_say(uid, "לא הצלחתי לקרוא את המוצר בתמונה. אפשר לצלם שוב מקרוב, או לצלם את הברקוד.", channel=channel)
+        conn = get_conn(); cur = conn.cursor()
+        m, _how, cands = _match_line({"suggested_name": names[0], "description": " ".join(names[1:]) or None}, _load_catalog(cur), {}, {})
+        cur.close(); conn.close()
+        if m:
+            return _pc_already_there(user, draft_id, m["id"], None, channel)
+        if cands:
+            lines = "\n".join(f"• {c['name']} (₪{c['price']:.2f})" for c in cands[:3])
+            return _pc_say(uid, f"🤔 לא מצאתי בדיוק את \"{names[0]}\". אולי זה אחד מאלה?\n{lines}\n\n"
+                                "אם זה מוצר חדש, שלח את המחיר (ותמונה של הברקוד) ואוסיף אותו.", channel=channel)
+        _pc_say(uid, f"🆕 \"{names[0]}\" לא נמצא באתר. כדי להוסיף אותו, שלח את המחיר (ותמונה של הברקוד).", channel=channel)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] lookup failed: {e}")
+        _pc_say(uid, "❌ לא הצלחתי לבדוק כרגע. אפשר לנסות שוב בעוד רגע.", channel=channel)
 
 def _pc_handle_text(user, text, channel="web"):
     uid = user["user_id"]
@@ -10123,6 +10194,19 @@ def _pc_handle_text(user, text, channel="web"):
             threading.Thread(target=push_to_admins, args=("💲 מחיר עודכן מהצ'אט", f"{(r[0] if r else '')[:50]}: ₪{act['old']:.2f} ← ₪{act['price']:.2f}",
                              "/app"), daemon=True).start()
             return _pc_say(uid, f"עדכנתי את המחיר ל-₪{act['price']:.2f} ✅", channel=channel)
+        if act and act["type"] == "existing" and not collecting and time_module.time() - act["at"] < 1800:
+            price = _pc_price(text)
+            if price is not None and abs(price - act["old"]) >= 0.01:
+                _pc_actions[uid] = dict(act, type="update_price", price=price, at=time_module.time())
+                return _pc_say(uid, f"לעדכן את המחיר באתר מ-₪{act['old']:.2f} ל-₪{price:.2f}? כתוב \"כן\"", channel=channel)
+            if price is not None:
+                return _pc_say(uid, "זה כבר המחיר באתר 👍", channel=channel)
+        if d and d["photos"] and d["price"] is None and PC_CHECK_RE.search(low):
+            with _pc_lock:
+                _pc_gen[uid] += 1                  # no "what's missing" reminder while checking
+            _pc_say(uid, "🔎 בודק אם המוצר כבר באתר…", channel=channel)
+            threading.Thread(target=_pc_lookup, args=(user, d["id"], channel), daemon=True).start()
+            return
         if any(w in low for w in PC_NO_BARCODE):
             d = d or _pc_draft(cur, uid, channel)
             cur.execute("UPDATE product_chat_drafts SET no_barcode = TRUE, updated_at = NOW() WHERE id = %s;", (d["id"],))
@@ -10215,16 +10299,9 @@ def _pc_find_barcode(cur, bc):
 def _pc_already_there(user, draft_id, pid, price, channel):
     """The barcode is already in the shop: nothing is added twice. A different price is offered as an update."""
     conn = get_conn(); cur = conn.cursor()
-    p = _pc_product_info(cur, pid)
     cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = FALSE, updated_at = NOW() WHERE id = %s;", (pid, draft_id))
     conn.commit(); cur.close(); conn.close()
-    msg = "ℹ️ המוצר הזה כבר נמצא באתר, אז לא הוספתי אותו שוב:\n" + _pc_card(p)
-    if p["hidden"]:
-        msg += "\n(הוא כרגע לא פעיל באתר)"
-    if price and abs(price - p["price"]) >= 0.01:
-        _pc_actions[user["user_id"]] = {"type": "update_price", "product_id": pid, "price": price, "old": p["price"], "at": time_module.time()}
-        msg += f"\n\nלעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\""
-    _pc_say(user["user_id"], msg, image_url=p["image"], product_id=pid, channel=channel)
+    _pc_tell_existing(user, pid, price, channel)
 
 def _pc_process(draft_id, user, channel):
     uid = user["user_id"]
