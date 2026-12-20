@@ -10626,7 +10626,7 @@ def _pc_handle_photo(user, data, channel="web"):
     codes = _decode_barcodes(data)
     if _pc_update_photo(user, url, codes, channel):
         return
-    if not codes and _pc_extra_photo(user, url, data, channel):
+    if _pc_extra_photo(user, url, data, channel, codes):
         return
     act = _pc_actions.get(user["user_id"])
     if act and act.get("reopen_draft") and not codes and time_module.time() - act["at"] < 120:
@@ -10667,7 +10667,7 @@ def _pc_handle_photo(user, data, channel="web"):
 
 PC_EXTRA_PHOTO_MINUTES = 4     # a photo without a barcode this soon after a product was added belongs to it
 
-def _pc_extra_photo(user, url, data, channel):
+def _pc_extra_photo(user, url, data, channel, codes=()):
     """One more photo right after a product started or was added (e.g. the side with the ingredients and
     kashrut), while nothing new is being collected: it goes with that product, not a new one. The AI reads
     printed details from it into the description; a photo of a different product starts a new one.
@@ -10676,12 +10676,19 @@ def _pc_extra_photo(user, url, data, channel):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND photos <> '[]';", (uid,))
     collecting = cur.fetchone()
-    cur.execute("""SELECT id FROM product_chat_drafts WHERE user_id = %s AND (status = 'processing' OR (status = 'done' AND created_new))
-                   AND created_at > NOW() - (%s || ' minutes')::interval ORDER BY id DESC LIMIT 1;""",
+    cur.execute("""SELECT d.id, COALESCE(d.barcode, p.barcode) FROM product_chat_drafts d LEFT JOIN Products p ON p.id = d.product_id
+                   WHERE d.user_id = %s AND (d.status = 'processing' OR (d.status = 'done' AND d.created_new))
+                   AND d.created_at > NOW() - (%s || ' minutes')::interval ORDER BY d.id DESC LIMIT 1;""",
                 (uid, str(PC_EXTRA_PHOTO_MINUTES)))
     r = cur.fetchone(); cur.close(); conn.close()
     if collecting or not r or not os.environ.get("ANTHROPIC_API_KEY"):
         return False
+    if codes:
+        # A barcode photo goes with that product only when it's the same barcode (e.g. the back of the package
+        # shows it again); another barcode is the next product
+        own = set(_barcode_variants(r[1])) if r[1] else set()
+        if not any(c in own for c in codes):
+            return False
     threading.Thread(target=_pc_extra_photo_apply, args=(user, r[0], url, data, channel), daemon=True).start()
     return True
 
@@ -11519,6 +11526,10 @@ def _pc_correct(user, pid, text, channel, notify=False):
             sets.append("color_options = %s"); vals.append(_colors_json(new_colors))
         if out.get("category_id"):
             sets.append("category_id = %s"); vals.append(out["category_id"])
+        bc = "".join(ch for ch in str(out.get("barcode") or "") if ch.isdigit())
+        if 8 <= len(bc) <= 14 and bc != (p.get("barcode") or ""):
+            # he typed the right barcode (the photo was read wrong, or belonged to the previous product)
+            sets.append("barcode = %s"); vals.append(bc)
         conn = get_conn(); cur = conn.cursor()
         if sets:
             cur.execute(f"UPDATE Products SET {', '.join(sets)} WHERE id = %s;", vals + [pid])
