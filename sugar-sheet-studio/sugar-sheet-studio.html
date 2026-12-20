@@ -118,6 +118,55 @@
   #splash.hide { opacity:0; pointer-events:none; }
   @keyframes pop { from { transform:scale(.85); opacity:0; } to { transform:none; opacity:1; } }
   @keyframes fadeup { from { transform:translateY(10px); opacity:0; } to { transform:none; opacity:1; } }
+  /* ---------- screens: home / sugar sheet / stickers ---------- */
+  body.m-home #sugarMain, body.m-home #stMain, body.m-sugar #stMain, body.m-sugar #home, body.m-sticker #sugarMain, body.m-sticker #home { display:none !important; }
+  body.m-home #homeBtn { display:none; }
+  #home { height:calc(100vh - 64px); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:24px; padding:16px; }
+  #home .homeLogo { width:min(30vh,280px); border-radius:24px; box-shadow:0 8px 30px rgba(160,40,90,.25); }
+  #home h2 { margin:0; font-size:22px; color:#9c4466; }
+  .homeBtns { display:flex; gap:24px; flex-wrap:wrap; justify-content:center; }
+  .homeBtn { width:270px; padding:24px 18px; border-radius:22px; border:3px solid var(--gold-l); background:#fff; display:flex; flex-direction:column; align-items:center; gap:6px;
+    box-shadow:0 6px 20px rgba(224,69,123,.18); transition:transform .15s ease, box-shadow .15s ease; }
+  .homeBtn:hover { transform:translateY(-3px); background:#fff7fa; box-shadow:0 10px 26px rgba(224,69,123,.28); }
+  .homeBtn .ic { font-size:56px; line-height:1.1; }
+  .homeBtn b { font-size:27px; color:var(--pink-d); }
+  .homeBtn small { color:var(--muted); font-size:14px; line-height:1.4; }
+  #resumeBtn { font-weight:600; color:#8a6420; border-color:var(--gold-l); }
+  #sentMsg { color:#2e7d32; font-weight:600; font-size:16px; min-height:22px; }
+  /* ---------- stickers ---------- */
+  .tpls { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+  .tpl { display:flex; align-items:center; gap:8px; padding:6px 8px; text-align:right; }
+  .tpl svg { width:32px; height:45px; flex:none; }
+  .tpl b { display:block; font-size:14px; }
+  .tpl small { color:var(--muted); font-size:12px; }
+  .tpl.on { border-color:var(--pink); background:var(--pink2); box-shadow:0 0 0 2px var(--pink3); }
+  #stThumbs { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .txt { width:100%; padding:9px 10px; font-size:17px; border:1px solid #e2c3cf; border-radius:10px; font-family:inherit; }
+  .seg { display:flex; gap:5px; } .seg button { padding:5px 12px; }
+  .seg button.on { background:var(--pink); color:#fff; border-color:var(--gold-l); }
+  .swatches { display:flex; gap:7px; flex-wrap:wrap; }
+  .sw { width:26px; height:26px; border-radius:50%; padding:0; border:2px solid #e5d5db; }
+  .sw.on { box-shadow:0 0 0 3px var(--pink); }
+  #stMain #stStage { display:flex; gap:12px; min-height:0; }
+  #stEditor { flex:1; position:relative; overflow:hidden; border-radius:16px; cursor:grab; touch-action:none;
+    background:#f3dde5 repeating-linear-gradient(45deg,rgba(255,255,255,.35) 0 12px,transparent 12px 24px); border:1px solid var(--line); }
+  #stEditor.dragging { cursor:grabbing; }
+  #stEditor .hint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; color:#8a5a6b; pointer-events:none; }
+  #stEditor .legend { position:absolute; top:8px; right:12px; font-size:13px; color:#8a5a6b; pointer-events:none; }
+  #stSheetBox { width:30%; max-width:330px; min-width:200px; display:flex; flex-direction:column; background:#fff; border:1px solid var(--line); border-radius:16px; padding:10px; }
+  #stSheetBox .cap { font-size:14px; font-weight:600; color:var(--pink-d); margin-bottom:6px; }
+  #stSheetWrap { flex:1; position:relative; overflow:hidden; }
+  #stSheetWrap .sheet { position:absolute; left:50%; top:50%; box-shadow:0 2px 10px rgba(0,0,0,.18); transform-origin:center center; }
+  .stItem { position:absolute; overflow:hidden; }
+  .stItem.circle { border-radius:50%; }
+  .stItem.ph { background:#fbe3ec; }
+  .stItem img { position:absolute; max-width:none; max-height:none; pointer-events:none; user-select:none; }
+  .stItem svg.tx { position:absolute; left:0; top:0; pointer-events:none; }
+  .stCut { position:absolute; border:0.3mm dashed #c2185b; pointer-events:none; }
+  .stCut.circle { border-radius:50%; }
+  .stCut.empty { border:0.3mm solid #ddd; background:#f6f6f6; }
+  .stCut.ed { border-width:0.35mm; box-shadow:0 0 0 300mm rgba(243,221,229,.62); }
+  .stNum { position:absolute; font-size:3.2mm; color:#b0a0a6; pointer-events:none; text-align:center; }
   @media print {
     body > *:not(#print) { display:none !important; }
     body { background:#fff; }
@@ -127,18 +176,19 @@
   }
 </style>
 </head>
-<body>
-<div id="splash"><img src="logo.jpg" alt="Bake &amp; Party"><div class="gold">סטודיו דפי סוכר</div></div>
+<body class="m-home">
+<div id="splash"><img src="logo.jpg" alt="Bake &amp; Party"><div class="gold">דפי סוכר ומדבקות</div></div>
 
 <header>
   <img class="mark" src="logo-mark.jpg" alt="">
-  <div class="brand"><span class="gold">BAKE &amp; PARTY</span><small>סטודיו דפי סוכר</small></div>
+  <div class="brand"><span class="gold">BAKE &amp; PARTY</span><small id="modeName">סטודיו הדפסות</small></div>
   <span class="sp"></span>
+  <button id="homeBtn">🏠 מסך ראשי</button>
   <button id="helpBtn">איך מגדירים את המדפסת?</button>
   <button id="adminBtn" class="admin">🔒 הגדרות מנהל</button>
 </header>
 
-<main>
+<main id="sugarMain">
   <div class="panel"><div class="scroll">
     <div class="card">
       <h2><span class="n">1</span>בחירת תמונה</h2>
@@ -193,6 +243,59 @@
   <div id="stage"><div id="stageHint">גררי את התמונה כדי להזיז אותה · גלגלת העכבר מגדילה ומקטינה</div></div>
 </main>
 
+<section id="home">
+  <img class="homeLogo" src="logo.jpg" alt="Bake &amp; Party">
+  <h2>מה מדפיסים היום?</h2>
+  <div class="homeBtns">
+    <button class="homeBtn" data-go="sugar"><span class="ic">🎂</span><b>דף סוכר</b><small>תמונה על דף סוכר לעוגה או לקאפקייקס</small></button>
+    <button class="homeBtn" data-go="sticker"><span class="ic">🏷️</span><b>מדבקות</b><small>מדבקות מבריקות על גיליון חתוך מראש</small></button>
+  </div>
+  <div id="sentMsg"></div>
+  <button id="resumeBtn" style="display:none">↩ חזרה לעבודה האחרונה (אם ההדפסה לא יצאה)</button>
+</section>
+
+<main id="stMain">
+  <div class="panel"><div class="scroll">
+    <div class="card">
+      <h2><span class="n">1</span>איזה גיליון מדבקות?</h2>
+      <div class="tpls" id="tpls"></div>
+      <div class="note" id="tplInfo"></div>
+    </div>
+    <div class="card">
+      <h2><span class="n">2</span>תמונה</h2>
+      <div class="drop" id="stDrop"></div>
+      <div id="stThumbs"></div>
+      <div class="row" id="stAddRow" style="display:none"><button id="stAddBtn">+ הוספת תמונה נוספת</button></div>
+      <div class="note" id="stMultiNote" style="display:none">כשיש כמה תמונות, הן מתחלקות לסירוגין בין המדבקות.</div>
+      <input type="file" id="stFile" multiple accept="image/*,application/pdf,.pdf,.heic,.heif,.tif,.tiff,.svg,.jfif,.webp,.avif,.bmp" hidden>
+      <div class="row"><button id="stRot">סיבוב 90°</button><button id="stReset">מרכוז מחדש</button></div>
+      <div class="row"><span class="l">הגדלה</span><input type="range" id="stZoom" min="50" max="300" step="1" style="flex:1"><span id="stZoomVal"></span></div>
+    </div>
+    <div class="card">
+      <h2><span class="n">3</span>כיתוב <small style="color:var(--muted);font-weight:400">(לא חובה)</small></h2>
+      <input type="text" class="txt" id="stText" placeholder="למשל: מזל טוב אורי" autocomplete="off">
+      <div class="row"><span class="l">מיקום</span><div class="seg" id="stPlace"><button data-v="top">למעלה</button><button data-v="bottom">למטה</button></div></div>
+      <div class="row"><span class="l">גודל</span><input type="range" id="stSize" min="6" max="24" step="1" style="flex:1"></div>
+      <div class="row"><span class="l">צבע</span><div class="swatches" id="stColors"></div></div>
+      <div class="row"><span class="l">גופן</span><select id="stFont"></select></div>
+      <div class="row"><label><input type="checkbox" id="stOutline"> קו לבן סביב האותיות (קריא יותר על תמונה)</label></div>
+    </div>
+    <div class="card">
+      <h2><span class="n">4</span>כמה מדבקות</h2>
+      <div class="row"><span class="l">כמות</span><input type="number" id="stCount" min="1" step="1"><button id="stAll">כל הגיליון</button></div>
+      <div class="row"><span class="l">להתחיל ממדבקה מספר</span><input type="number" id="stStart" min="1" step="1"></div>
+      <div class="note">כשחלק מהגיליון כבר נוצל, מתחילים מהמדבקה הפנויה הראשונה. המספרים מופיעים בתמונת הגיליון.</div>
+    </div>
+  </div>
+  <div class="printbar"><button class="primary" id="stPrint">🖨 הדפסת מדבקות</button><button class="cancel" id="stCancel" title="ניקוי העבודה הנוכחית והתחלה מחדש">✕ ביטול</button></div>
+  </div>
+
+  <div id="stStage">
+    <div id="stEditor"><div class="legend">הקו המקווקו = קו החיתוך של המדבקה</div><div class="hint">גררי את התמונה כדי להזיז אותה · גלגלת העכבר מגדילה ומקטינה</div></div>
+    <div id="stSheetBox"><div class="cap">הגיליון</div><div id="stSheetWrap"></div></div>
+  </div>
+</main>
+
 <!-- admin settings: everything that can ruin the sheet if changed by mistake -->
 <div id="scrim"></div>
 <aside id="admin" aria-hidden="true">
@@ -216,6 +319,13 @@
       בהגדרות הנוכחיות הוא אמור להיות <b id="expectMM"></b> מ״מ.</div>
     <div class="row"><span class="l">מה שמדדתי</span><input type="number" id="measured" step="0.5" min="0"> מ״מ <button id="measureBtn">חשבי כיול</button></div>
     <div class="note" id="measureMsg"></div>
+    <h4>מדבקות</h4>
+    <div class="note" style="margin-top:0">הכיול של המדבקות נפרד מהכיול של דפי הסוכר.</div>
+    <div class="row"><span class="l">להזיז למטה</span><input type="number" id="stCalY" step="0.5"> מ״מ</div>
+    <div class="row"><span class="l">להזיז שמאלה</span><input type="number" id="stCalX" step="0.5"> מ״מ</div>
+    <div class="row"><span class="l">גיליון לבדיקה</span><select id="stTestTpl"></select></div>
+    <div class="row"><button id="stTestBtn">דף בדיקה למדבקות (על נייר רגיל)</button></div>
+    <div class="note">מדפיסים על נייר רגיל, מניחים מעל גיליון מדבקות מול האור, ובודקים שהקווים יושבים על קווי החיתוך. אם הכול זז, מתקנים כאן ושומרים.</div>
     <h4>קוד מנהל</h4>
     <div class="row"><button id="pinChange">החלפת קוד מנהל</button></div>
   </div>
@@ -273,7 +383,7 @@ const state = {
   images: [], pdfIndex: -1, cupD: 6,
   shape: 'full', circleD: 20, square: 5, rectW: 10, rectH: 15, count: 1,
   fit: 'cover', zoom: 1, panX: 0, panY: 0, cut: false, orient: 'portrait',
-  s: { strip: 7, stripFirst: true, safe: 2, edge: 3, gap: 3, calX: 0, calY: 0 }
+  s: { strip: 7, stripFirst: true, safe: 2, edge: 3, gap: 3, calX: 0, calY: 0, stCalX: 0, stCalY: 0 }
 };
 
 // ---------- persistence ----------
@@ -634,7 +744,7 @@ async function rotateImage() {
 
 // ---------- inputs ----------
 const numFields = ['circleD', 'cupD', 'square', 'rectW', 'rectH', 'count'];
-const setFields = ['strip', 'safe', 'edge', 'gap', 'calX', 'calY'];
+const setFields = ['strip', 'safe', 'edge', 'gap', 'calX', 'calY', 'stCalX', 'stCalY'];
 function syncInputs() {
   numFields.forEach(id => document.getElementById(id).value = state[id]);
   setFields.forEach(id => document.getElementById(id).value = state.s[id]);
@@ -665,8 +775,8 @@ function wire() {
   document.getElementById('pdfPage').addEventListener('change', e => renderPdfPage(+e.target.value));
   ['dragover', 'dragenter'].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
-  window.addEventListener('drop', e => addFiles(e.dataTransfer.files, state.images.length > 0 && e.shiftKey));
-  window.addEventListener('paste', e => { const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith('image/')); if (it) addFiles([it.getAsFile()], false); });
+  window.addEventListener('drop', e => { if (appMode === 'sticker') stAddFiles(e.dataTransfer.files, false); else if (appMode === 'sugar') addFiles(e.dataTransfer.files, state.images.length > 0 && e.shiftKey); });
+  window.addEventListener('paste', e => { const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith('image/')); if (!it) return; if (appMode === 'sticker') stAddFiles([it.getAsFile()], false); else if (appMode === 'sugar') addFiles([it.getAsFile()], false); });
 
   const printNow = () => {
     if (!state.images.length) { alert('קודם צריך לבחור תמונה.'); return; }
@@ -684,7 +794,7 @@ function wire() {
   });
   // Ctrl+P prints the sugar sheet itself, not the app screen
   window.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P' || e.code === 'KeyP')) { e.preventDefault(); if (!adminOpen()) printNow(); }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P' || e.code === 'KeyP')) { e.preventDefault(); if (!adminOpen()) { if (appMode === 'sugar') printNow(); else if (appMode === 'sticker') stPrintNow(); } }
     if (e.key === 'Escape') { if (document.getElementById('pinModal').classList.contains('show')) pinDone(false); else if (adminOpen()) closeAdmin(); }
   });
   document.getElementById('testBtn').addEventListener('click', () => doPrint(testSheet()));
@@ -744,7 +854,7 @@ function pinSubmit() {
 function sameSettings(a, b) { return Object.keys(a).every(k => a[k] === b[k]); }
 function markChanged() {
   { const A = area(); document.getElementById('expectMM').textContent = +(SHEET_H - (A.y + A.h)).toFixed(1); }
-  ['strip', 'safe', 'edge', 'gap', 'calX', 'calY', 'stripFirst'].forEach(id =>
+  ['strip', 'safe', 'edge', 'gap', 'calX', 'calY', 'stCalX', 'stCalY', 'stripFirst'].forEach(id =>
     document.getElementById(id).classList.toggle('changed', state.s[id] !== committed[id]));
 }
 async function openAdmin() {
@@ -792,12 +902,329 @@ function wireAdmin() {
   ['pin1', 'pin2'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (id === 'pin1' && pinMode === 'new' && !$('pin2').value) $('pin2').focus(); else pinSubmit(); } }));
 }
 
+// =====================================================================
+// ---------- stickers (pre-cut glossy sticker sheets, A4) ----------
+// =====================================================================
+const PAGE_W = 210, PAGE_H = 297;
+const ST_KEY = 'sugar_sheet_studio_st';
+// One entry per sticker sheet. Sizes are in mm:
+//   w, h   = the die-cut sticker; bleed = how far the picture runs past the cut on each side
+//   cols, rows, px, py = grid and distance from one sticker to the next (centre to centre)
+//   x0, y0 = top-left corner of the top-left sticker (omit to centre the grid on the page)
+const TPL = [
+  { id: 'c50', name: 'עיגול 50 מ״מ', sub: '15 בגיליון', shape: 'circle', w: 50, h: 50, bleed: 1.5, cols: 3, rows: 5, px: 60, py: 55 },
+  { id: 'c40', name: 'עיגול 40 מ״מ', sub: '24 בגיליון', shape: 'circle', w: 40, h: 40, bleed: 1.5, cols: 4, rows: 6, px: 47, py: 45 },
+  { id: 'c35', name: 'עיגול 35 מ״מ', sub: '35 בגיליון', shape: 'circle', w: 35, h: 35, bleed: 1.5, cols: 5, rows: 7, px: 38.5, py: 38 },
+  { id: 'bottle', name: 'מיתוג בקבוקים', sub: '6 בגיליון', shape: 'rect', w: 200, h: 40, bleed: 1.5, cols: 1, rows: 6, px: 0, py: 45 },
+  { id: 'bubbles', name: 'בועות סבון', sub: '8 בגיליון', shape: 'rect', w: 99, h: 65, bleed: 0, cols: 2, rows: 4, px: 101, py: 67 },
+];
+const ST_COLORS = ['#7a1f3d', '#000000', '#ffffff', '#e0457b', '#b98a2e', '#1d5fa8', '#2e7d32'];
+const ST_FONTS = [['Arial', 'רגיל'], ['David', 'דוד'], ['FrankRuehl', 'פרנק-ריהל'], ['Gisha', 'גישה'], ['Segoe UI', 'מודרני']];
+
+const st = { tpl: 'c50', images: [], zoom: 1, panX: 0, panY: 0,
+  text: '', place: 'top', size: 12, color: '#7a1f3d', font: 'Arial', outline: false, count: null, start: 1 };
+function stSave() {
+  try { const { tpl, place, size, color, font, outline } = st; localStorage.setItem(ST_KEY, JSON.stringify({ tpl, place, size, color, font, outline })); } catch (e) {}
+}
+function stLoad() {
+  try { const d = JSON.parse(localStorage.getItem(ST_KEY) || 'null'); if (d) Object.assign(st, d); } catch (e) {}
+  if (!TPL.some(t => t.id === st.tpl)) st.tpl = TPL[0].id;
+}
+function tplOf(id) { return TPL.find(t => t.id === (id || st.tpl)) || TPL[0]; }
+function bleedSize(t) { return [t.w + 2 * t.bleed, t.h + 2 * t.bleed]; }
+// top-left corner of every sticker's cut, numbered from the top right, row by row (Hebrew order)
+function tplCells(t) {
+  const x0 = t.x0 != null ? t.x0 : (PAGE_W - ((t.cols - 1) * t.px + t.w)) / 2;
+  const y0 = t.y0 != null ? t.y0 : (PAGE_H - ((t.rows - 1) * t.py + t.h)) / 2;
+  const cells = [];
+  for (let r = 0; r < t.rows; r++) for (let c = 0; c < t.cols; c++) cells.push({ x: x0 + (t.cols - 1 - c) * t.px, y: y0 + r * t.py });
+  return cells;
+}
+function stRange(t) {
+  const n = t.cols * t.rows, from = Math.min(Math.max(1, st.start | 0 || 1), n) - 1;
+  const count = st.count == null ? n - from : Math.max(1, Math.min(st.count | 0 || 1, n - from));
+  return { from, to: from + count, n, count };
+}
+
+// ---- caption ----
+let svgSeq = 0;
+const measureCtx = document.createElement('canvas').getContext('2d');
+function textWidth(txt, fs, font) { measureCtx.font = `bold 100px "${font}", Arial, sans-serif`; return measureCtx.measureText(txt).width / 100 * fs; }
+function stTextSvg(t) {
+  const txt = st.text.trim();
+  if (!txt) return null;
+  const NS = 'http://www.w3.org/2000/svg', [bw, bh] = bleedSize(t), cx = bw / 2, cy = bh / 2;
+  const m = Math.max(1.2, Math.min(t.w, t.h) * 0.045);           // keep the text this far inside the cut
+  let fs = st.size / 100 * Math.min(t.w, t.h);
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'tx'); svg.setAttribute('viewBox', `0 0 ${bw} ${bh}`);
+  svg.setAttribute('width', bw + 'mm'); svg.setAttribute('height', bh + 'mm');
+  const text = document.createElementNS(NS, 'text');
+  const style = (f) => {
+    text.setAttribute('font-size', f); text.setAttribute('font-family', `"${st.font}", Arial, sans-serif`); text.setAttribute('font-weight', 'bold');
+    text.setAttribute('fill', st.color); text.setAttribute('text-anchor', 'middle'); text.setAttribute('direction', 'rtl');
+    if (st.outline) { text.setAttribute('stroke', st.color === '#ffffff' ? '#000' : '#fff'); text.setAttribute('stroke-width', f * 0.14); text.setAttribute('paint-order', 'stroke'); text.setAttribute('stroke-linejoin', 'round'); }
+  };
+  if (t.shape === 'circle') {
+    // curved along the edge; shrink the letters when the text is longer than the arc
+    const R = t.w / 2;
+    let r = 0;
+    for (let i = 0; i < 3; i++) {
+      r = st.place === 'top' ? R - m - fs * 0.72 : R - m - fs * 0.18;
+      const avail = Math.PI * r * 0.86, w = textWidth(txt, fs, st.font);
+      if (w > avail) fs *= avail / w; else break;
+    }
+    const id = 'arc' + (++svgSeq), path = document.createElementNS(NS, 'path');
+    path.setAttribute('id', id); path.setAttribute('fill', 'none');
+    path.setAttribute('d', `M ${cx - r} ${cy} A ${r} ${r} 0 0 ${st.place === 'top' ? 1 : 0} ${cx + r} ${cy}`);
+    style(fs);
+    const tp = document.createElementNS(NS, 'textPath');
+    tp.setAttribute('href', '#' + id); tp.setAttribute('startOffset', '50%'); tp.textContent = txt;
+    text.appendChild(tp); svg.append(path, text);
+  } else {
+    const avail = t.w - 2 * m, w = textWidth(txt, fs, st.font);
+    if (w > avail) fs *= avail / w;
+    style(fs);
+    text.setAttribute('x', cx);
+    text.setAttribute('y', st.place === 'top' ? t.bleed + m + fs * 0.8 : t.bleed + t.h - m - fs * 0.22);
+    text.textContent = txt; svg.appendChild(text);
+  }
+  return svg;
+}
+
+// one sticker (picture + caption), the size of the cut plus bleed
+function stItem(t, I, mode) {
+  const [bw, bh] = bleedSize(t);
+  const d = el('div', 'stItem' + (t.shape === 'circle' ? ' circle' : ''), { width: bw + 'mm', height: bh + 'mm' });
+  if (I) {
+    const sc = Math.max(bw / I.iw, bh / I.ih) * st.zoom, dw = I.iw * sc, dh = I.ih * sc;
+    const im = el('img', '', { width: dw + 'mm', height: dh + 'mm', left: ((bw - dw) / 2 + st.panX) + 'mm', top: ((bh - dh) / 2 + st.panY) + 'mm' });
+    im.src = I.src; im.draggable = false; d.appendChild(im);
+  } else if (mode !== 'print') d.classList.add('ph');
+  const svg = stTextSvg(t); if (svg) d.appendChild(svg);
+  return d;
+}
+function cutEl(t, x, y, extra) {
+  return el('div', 'stCut' + (t.shape === 'circle' ? ' circle' : '') + (extra ? ' ' + extra : ''), { left: x + 'mm', top: y + 'mm', width: t.w + 'mm', height: t.h + 'mm' });
+}
+function stBuildSheet(mode) {   // 'print' | 'preview'
+  const t = tplOf(), cells = tplCells(t), R = stRange(t), sheet = el('div', 'sheet', { height: PAGE_H + 'mm' });
+  const ox = mode === 'print' ? -(+state.s.stCalX || 0) : 0, oy = mode === 'print' ? (+state.s.stCalY || 0) : 0;
+  cells.forEach((c, i) => {
+    const used = i >= R.from && i < R.to;
+    if (used && (mode !== 'print' || st.images.length || st.text.trim())) {
+      const I = st.images.length ? st.images[(i - R.from) % st.images.length] : null, d = stItem(t, I, mode);
+      d.style.left = (c.x - t.bleed + ox) + 'mm'; d.style.top = (c.y - t.bleed + oy) + 'mm';
+      sheet.appendChild(d);
+    }
+    if (mode === 'preview') {
+      sheet.appendChild(cutEl(t, c.x, c.y, used ? '' : 'empty'));
+      const n = el('div', 'stNum', { left: c.x + 'mm', width: t.w + 'mm', top: (c.y + t.h / 2 - 2) + 'mm' });
+      if (!used) { n.textContent = i + 1; sheet.appendChild(n); }
+    }
+  });
+  return sheet;
+}
+// test page on plain paper: the cut lines and numbers, to hold against a sticker sheet
+function stTestSheet() {
+  const t = tplOf(), sheet = el('div', 'sheet', { height: PAGE_H + 'mm' });
+  const ox = -(+state.s.stCalX || 0), oy = +state.s.stCalY || 0;
+  tplCells(t).forEach((c, i) => {
+    sheet.appendChild(el('div', '', { position: 'absolute', left: (c.x + ox) + 'mm', top: (c.y + oy) + 'mm', width: t.w + 'mm', height: t.h + 'mm', border: '0.3mm solid #000', borderRadius: t.shape === 'circle' ? '50%' : '0', boxSizing: 'border-box' }));
+    const n = el('div', '', { position: 'absolute', left: (c.x + ox) + 'mm', width: t.w + 'mm', top: (c.y + oy + t.h / 2 - 2) + 'mm', textAlign: 'center', fontSize: '3.5mm' });
+    n.textContent = i + 1; sheet.appendChild(n);
+  });
+  const cap = el('div', '', { position: 'absolute', left: 0, right: 0, top: '3mm', textAlign: 'center', fontSize: '3mm', direction: 'rtl' });
+  cap.textContent = `דף בדיקה: ${t.name} (${t.sub}). מניחים מעל גיליון מדבקות מול האור; הקווים צריכים לשבת על קווי החיתוך.`;
+  sheet.appendChild(cap);
+  return sheet;
+}
+
+// ---- screen ----
+let kE = 1, stRaf = 0;
+function stRenderSoon() { if (!stRaf) stRaf = requestAnimationFrame(() => { stRaf = 0; stRender(); }); }
+function miniSheet(t) {
+  const cells = tplCells(t);
+  const shapes = cells.map(c => t.shape === 'circle'
+    ? `<circle cx="${c.x + t.w / 2}" cy="${c.y + t.h / 2}" r="${t.w / 2}" fill="#f3c6d5"/>`
+    : `<rect x="${c.x}" y="${c.y}" width="${t.w}" height="${t.h}" rx="3" fill="#f3c6d5"/>`).join('');
+  return `<svg viewBox="0 0 210 297"><rect width="210" height="297" fill="#fff" stroke="#d9b8c4" stroke-width="4"/>${shapes}</svg>`;
+}
+function stBuildTemplates() {
+  const box = document.getElementById('tpls'); box.innerHTML = '';
+  TPL.forEach(t => {
+    const b = el('button', 'tpl'); b.dataset.id = t.id;
+    b.innerHTML = miniSheet(t) + `<span><b>${t.name}</b><small>${t.sub}</small></span>`;
+    b.addEventListener('click', () => { st.tpl = t.id; st.panX = st.panY = 0; st.count = null; st.start = 1; stSave(); stSync(); stRender(); });
+    box.appendChild(b);
+  });
+}
+function stSync() {
+  const t = tplOf(), R = stRange(t), $ = id => document.getElementById(id);
+  $('stText').value = st.text; $('stSize').value = st.size; $('stFont').value = st.font; $('stOutline').checked = st.outline;
+  $('stZoom').value = Math.round(st.zoom * 100);
+  $('stTestTpl').value = t.id;
+  $('stCount').value = R.count; $('stCount').max = R.n - R.from; $('stStart').value = R.from + 1; $('stStart').max = R.n;
+}
+function stRender() {
+  if (stRaf) { cancelAnimationFrame(stRaf); stRaf = 0; }
+  const t = tplOf(), R = stRange(t), [bw, bh] = bleedSize(t), $ = id => document.getElementById(id);
+  document.querySelectorAll('.tpl').forEach(b => b.classList.toggle('on', b.dataset.id === t.id));
+  document.querySelectorAll('#stPlace button').forEach(b => b.classList.toggle('on', b.dataset.v === st.place));
+  document.querySelectorAll('#stColors .sw').forEach(b => b.classList.toggle('on', b.dataset.c === st.color));
+  $('stZoomVal').textContent = Math.round(st.zoom * 100) + '%';
+  $('tplInfo').textContent = `מדבקה ${t.w}×${t.h} מ״מ. התמונה מודפסת קצת מעבר לקו החיתוך, כדי שלא יישאר שוליים לבנים. מדפיסים ${R.count} מתוך ${R.n}.`;
+
+  // the big editor: one sticker
+  const ed = $('stEditor'), oldE = ed.querySelector('.edWrap'); if (oldE) oldE.remove();
+  kE = Math.min((ed.clientWidth - 60) / (bw * MM), (ed.clientHeight - 80) / (bh * MM));
+  const wrap = el('div', 'edWrap', { position: 'absolute', left: '50%', top: '50%', width: bw + 'mm', height: bh + 'mm', transform: `translate(-50%,-50%) scale(${kE})` });
+  const it = stItem(t, st.images[0] || null, 'preview'); it.style.left = '0'; it.style.top = '0';
+  wrap.append(it, cutEl(t, t.bleed, t.bleed, 'ed'));
+  ed.insertBefore(wrap, ed.firstChild);
+
+  // the whole sheet, small
+  const sw = $('stSheetWrap'), oldS = sw.querySelector('.sheet'); if (oldS) oldS.remove();
+  const sheet = stBuildSheet('preview');
+  const ks = Math.min((sw.clientWidth - 8) / (PAGE_W * MM), (sw.clientHeight - 8) / (PAGE_H * MM));
+  sheet.style.transform = `translate(-50%,-50%) scale(${ks})`;
+  sw.appendChild(sheet);
+}
+function stRenderThumbs() {
+  const box = document.getElementById('stThumbs'); box.innerHTML = '';
+  st.images.forEach((I, i) => {
+    const d = el('div', 'th'), im = el('img'); im.src = I.src; d.appendChild(im);
+    const x = el('button'); x.textContent = '✕'; x.title = 'הסרה';
+    x.onclick = () => { st.images.splice(i, 1); stRenderThumbs(); stRender(); };
+    d.appendChild(x); box.appendChild(d);
+  });
+  document.getElementById('stAddRow').style.display = st.images.length ? '' : 'none';
+  document.getElementById('stMultiNote').style.display = st.images.length > 1 ? '' : 'none';
+}
+function stSetBusy(on) {
+  document.getElementById('stDrop').innerHTML = on ? 'טוען את הקובץ…' : 'לחצי כאן לבחירת תמונה (אפשר כמה יחד)<br>או גררי קבצים לכאן · אפשר גם להדביק (Ctrl+V)<br><small>JPG · PNG · PDF · HEIC (אייפון) · WEBP · ועוד</small>';
+}
+async function stAddFiles(files, append) {
+  files = [...files].filter(Boolean);
+  if (!files.length) return;
+  stSetBusy(true);
+  let first = !append, bad = 0;
+  for (const f of files) {
+    try {
+      const r = await fileToDataUrl(f), I = await decodeImage(r.url);
+      if (first) { st.images = []; first = false; }
+      st.images.push(I);
+    } catch (e) { console.error(e); bad++; }
+  }
+  if (state.pdfIndex < 0) document.getElementById('pdfRow').style.display = 'none';   // a PDF here is not the sugar sheet's
+  st.zoom = 1; st.panX = 0; st.panY = 0;
+  stSetBusy(false); stSync(); stRenderThumbs(); stRender();
+  if (bad) unsupported();
+}
+async function stRotate() {
+  for (let i = 0; i < st.images.length; i++) {
+    const I = st.images[i], im = new Image();
+    await new Promise(r => { im.onload = r; im.src = I.src; });
+    const c = document.createElement('canvas'); c.width = im.naturalHeight; c.height = im.naturalWidth;
+    const ctx = c.getContext('2d'); ctx.translate(c.width / 2, c.height / 2); ctx.rotate(Math.PI / 2);
+    ctx.drawImage(im, -im.naturalWidth / 2, -im.naturalHeight / 2);
+    st.images[i] = { src: c.toDataURL('image/png'), iw: c.width, ih: c.height };
+  }
+  stRenderThumbs(); stRender();
+}
+function stClear() {
+  st.images = []; st.text = ''; st.zoom = 1; st.panX = st.panY = 0; st.count = null; st.start = 1;
+  stSync(); stRenderThumbs(); stRender();
+}
+let stPrinting = false, stDone = false;
+function stPrintNow() {
+  if (!st.images.length && !st.text.trim()) { alert('קודם צריך לבחור תמונה או לכתוב כיתוב.'); return; }
+  stPrinting = true;
+  doPrint(stBuildSheet('print'));
+}
+function wireStickers() {
+  const $ = id => document.getElementById(id);
+  stBuildTemplates();
+  $('stColors').innerHTML = ST_COLORS.map(c => `<button class="sw" data-c="${c}" style="background:${c}" title="${c}"></button>`).join('');
+  $('stFont').innerHTML = ST_FONTS.map(([v, n]) => `<option value="${v}" style="font-family:'${v}'">${n}</option>`).join('');
+  document.querySelectorAll('#stColors .sw').forEach(b => b.addEventListener('click', () => { st.color = b.dataset.c; stSave(); stRender(); }));
+  document.querySelectorAll('#stPlace button').forEach(b => b.addEventListener('click', () => { st.place = b.dataset.v; stSave(); stRender(); }));
+  $('stText').addEventListener('input', e => { st.text = e.target.value; stRenderSoon(); });
+  $('stSize').addEventListener('input', e => { st.size = +e.target.value; stSave(); stRenderSoon(); });
+  $('stFont').addEventListener('change', e => { st.font = e.target.value; stSave(); stRender(); });
+  $('stOutline').addEventListener('change', e => { st.outline = e.target.checked; stSave(); stRender(); });
+  $('stZoom').addEventListener('input', e => { st.zoom = e.target.value / 100; stRenderSoon(); });
+  $('stReset').addEventListener('click', () => { st.zoom = 1; st.panX = st.panY = 0; stSync(); stRender(); });
+  $('stRot').addEventListener('click', stRotate);
+  $('stCount').addEventListener('input', e => { const v = parseInt(e.target.value); if (v > 0) { st.count = v; stRender(); } });
+  $('stCount').addEventListener('change', () => stSync());
+  $('stStart').addEventListener('input', e => { const v = parseInt(e.target.value); if (v > 0) { st.start = v; st.count = null; stRender(); } });
+  $('stStart').addEventListener('change', () => stSync());
+  $('stAll').addEventListener('click', () => { st.count = null; st.start = 1; stSync(); stRender(); });
+  const fileIn = $('stFile'); let appendNext = false;
+  $('stDrop').addEventListener('click', () => { appendNext = false; fileIn.click(); });
+  $('stAddBtn').addEventListener('click', () => { appendNext = true; fileIn.click(); });
+  fileIn.addEventListener('change', () => { stAddFiles(fileIn.files, appendNext); appendNext = false; fileIn.value = ''; });
+  $('stPrint').addEventListener('click', stPrintNow);
+  $('stCancel').addEventListener('click', () => {
+    if (!st.images.length && !st.text.trim()) return;
+    if (!confirm('לבטל את העבודה הנוכחית? התמונות והכיתוב יימחקו.')) return;
+    stClear();
+  });
+  // drag to pan, wheel to zoom (in the big editor)
+  const ed = $('stEditor'); let drag = null;
+  ed.addEventListener('pointerdown', e => { if (!st.images.length) return; drag = [e.clientX, e.clientY]; ed.setPointerCapture(e.pointerId); ed.classList.add('dragging'); });
+  ed.addEventListener('pointermove', e => {
+    if (!drag) return;
+    st.panX += (e.clientX - drag[0]) / (MM * kE); st.panY += (e.clientY - drag[1]) / (MM * kE);
+    drag = [e.clientX, e.clientY]; stRenderSoon();
+  });
+  const end = () => { drag = null; ed.classList.remove('dragging'); };
+  ed.addEventListener('pointerup', end); ed.addEventListener('pointercancel', end);
+  ed.addEventListener('wheel', e => { if (!st.images.length) return; e.preventDefault(); st.zoom = Math.min(3, Math.max(0.5, st.zoom * (e.deltaY < 0 ? 1.05 : 1 / 1.05))); stSync(); stRenderSoon(); }, { passive: false });
+  window.addEventListener('resize', () => { if (appMode === 'sticker') stRender(); });
+  $('stTestBtn').addEventListener('click', () => doPrint(stTestSheet()));
+  $('stTestTpl').innerHTML = TPL.map(t => `<option value="${t.id}">${t.name} (${t.sub})</option>`).join('');
+  $('stTestTpl').addEventListener('change', e => { st.tpl = e.target.value; stSave(); stSync(); stRender(); });
+}
+
+// =====================================================================
+// ---------- screens: home / sugar sheet / stickers ----------
+// =====================================================================
+let appMode = 'home';
+function setMode(m) {
+  appMode = m;
+  document.body.classList.remove('m-home', 'm-sugar', 'm-sticker');
+  document.body.classList.add('m-' + m);
+  document.getElementById('modeName').textContent = m === 'sticker' ? 'מדבקות' : m === 'sugar' ? 'דפי סוכר' : 'סטודיו הדפסות';
+  if (m === 'sugar') render();
+  if (m === 'sticker') { stSync(); stRender(); }
+  if (m !== 'home') document.getElementById('sentMsg').textContent = '';
+}
+function wireHome() {
+  document.querySelectorAll('.homeBtn').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.go === 'sticker' && stDone) { stDone = false; stClear(); }   // a new customer starts clean
+    document.getElementById('resumeBtn').style.display = 'none';
+    setMode(b.dataset.go);
+  }));
+  document.getElementById('resumeBtn').addEventListener('click', () => { stDone = false; document.getElementById('resumeBtn').style.display = 'none'; setMode('sticker'); });
+  document.getElementById('homeBtn').addEventListener('click', () => setMode('home'));
+  // after printing stickers, go straight back to the home screen
+  window.addEventListener('afterprint', () => {
+    if (!stPrinting) return;
+    stPrinting = false; stDone = true;
+    document.getElementById('sentMsg').textContent = '✓ המדבקות נשלחו להדפסה';
+    document.getElementById('resumeBtn').style.display = '';
+    setMode('home');
+  });
+}
+
 // ---------- splash ----------
 function hideSplash() { const sp = document.getElementById('splash'); if (!sp || sp.classList.contains('hide')) return; sp.classList.add('hide'); setTimeout(() => sp.remove(), 700); }
 document.getElementById('splash').addEventListener('click', hideSplash);
 setTimeout(hideSplash, 2200);
 
-load(); setBusy(false); syncInputs(); wire(); wireAdmin(); renderThumbs(); render();
+load(); stLoad(); setBusy(false); stSetBusy(false); syncInputs(); wire(); wireAdmin(); wireStickers(); wireHome(); renderThumbs(); setMode('home');
 </script>
 </body>
 </html>
