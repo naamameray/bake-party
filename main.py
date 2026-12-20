@@ -10853,6 +10853,7 @@ async def product_chat_text(body: ProductChatText, sess: dict = Depends(require_
 # within 24 hours of that person's last message to it; after that the email and the push still arrive.
 WA_GRAPH = "https://graph.facebook.com/v23.0"
 _wa_seen = {}
+_wa_bad_sig_logged = [0.0]
 _wa_hits = defaultdict(list)
 
 def _wa_configured():
@@ -10952,6 +10953,8 @@ def _wa_handle(msg):
     user = _wa_user_for(number)
     if not user:
         print(f"[WHATSAPP] message from a number that isn't a staff account (…{number[-4:]}), ignored")
+        _log_notify("whatsapp", "•" * max(0, len(number) - 4) + number[-4:], "הודעה נכנסת לצ'אט המוצרים", False,
+                    "המספר לא רשום באף חשבון צוות. בפאנל ← צוות, מוסיפים אותו בשדה הטלפון של העובד.")
         return
     kind = msg.get("type")
     if kind == "image":
@@ -10991,6 +10994,12 @@ async def whatsapp_webhook(request: Request):
     sig = request.headers.get("X-Hub-Signature-256", "")
     good = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     if not secret or not hmac.compare_digest(sig, good):
+        now = time_module.time()
+        if now - _wa_bad_sig_logged[0] > 600:            # at most once in 10 minutes
+            _wa_bad_sig_logged[0] = now
+            _log_notify("whatsapp", "Meta", "הודעה נכנסת לצ'אט המוצרים", False,
+                        "חסר WHATSAPP_APP_SECRET ב-Railway" if not secret else
+                        "החתימה של מטא לא תואמת. כנראה ש-WHATSAPP_APP_SECRET לא תואם ל-App secret של האפליקציה במטא (App settings ← Basic).")
         raise HTTPException(status_code=401, detail="Bad signature")
     try:
         body = json.loads(raw or b"{}")
