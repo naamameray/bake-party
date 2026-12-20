@@ -10269,7 +10269,8 @@ PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "2️⃣ צלם את הברקוד\n"
            "3️⃣ כתוב את המחיר באתר (למשל 24.90)\n"
            "אני אסדר שם, קטגוריה, משקל ותמונה, ואוסיף לאתר.\n\n"
-           "🔎 רוצה רק לבדוק אם מוצר כבר באתר? שלח תמונה וכתוב \"יש לנו?\"")
+           "🔎 רוצה רק לבדוק אם מוצר כבר באתר? שלח תמונה וכתוב \"יש לנו?\"\n"
+           "✏️ לעדכן מוצר שכבר באתר? כתוב \"לעדכן\" ואת שם המוצר או הברקוד, ואז שלח תמונה חדשה או מה לשנות.")
 _pc_lock = threading.Lock()
 _pc_gen = defaultdict(int)          # user_id -> counter of inputs, so only the last input's timer acts
 _pc_actions = {}                    # user_id -> {"type": "update_price", ...} waiting for "כן"
@@ -10374,6 +10375,8 @@ def _pc_handle_photo(user, data, channel="web"):
     url = f"/images/{name}"
     _pc_say(user["user_id"], None, url, sender="me", channel=channel)
     codes = _decode_barcodes(data)
+    if _pc_update_photo(user, url, codes, channel):
+        return
     conn = get_conn(); cur = conn.cursor()
     try:
         d = _pc_draft(cur, user["user_id"], channel)
@@ -10411,7 +10414,7 @@ def _pc_tell_existing(user, pid, price, channel):
         msg += f"\n\nלעדכן את המחיר ל-₪{price:.2f}? כתוב \"כן\""
     else:
         _pc_actions[user["user_id"]] = {"type": "existing", "product_id": pid, "old": p["price"], "at": time_module.time()}
-        msg += "\n\nאם המחיר השתנה, כתוב את המחיר החדש."
+        msg += "\n\nאם המחיר השתנה, כתוב את המחיר החדש. כדי לעדכן תמונה או פרטים, כתוב \"לעדכן\"."
     _pc_say(user["user_id"], msg, image_url=p["image"], product_id=pid, channel=channel)
 
 PC_CHECK_RE = re.compile(r"^(יש|קיים|בדוק|תבדוק|בדיקה)|יש לנו|יש את זה|קיים באתר|כבר באתר|\?\s*$")
@@ -10469,6 +10472,8 @@ def _pc_handle_text(user, text, channel="web"):
         return
     _pc_say(uid, text, sender="me", channel=channel)
     low = text.lower().strip(" .!")
+    if _pc_update_text(user, text, low, channel):
+        return
     conn = get_conn(); cur = conn.cursor()
     try:
         d = _pc_draft(cur, uid, channel, create=False)
@@ -10788,7 +10793,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     if whatsapp_admin_number():
         send_whatsapp(whatsapp_admin_number(), "\n".join(lines[:-1]), wide_url)
 
-def _pc_correct(user, pid, text, channel):
+def _pc_correct(user, pid, text, channel, notify=False):
     uid = user["user_id"]
     try:
         conn = get_conn(); cur = conn.cursor()
@@ -10829,9 +10834,291 @@ def _pc_correct(user, pid, text, channel):
         cur.close(); conn.close()
         _audit(user, "product_chat_fix", "product", pid, {"text": text[:200]})
         _pc_say(uid, (out.get("reply") or "תיקנתי ✅") + "\n" + _pc_card(p), product_id=pid, channel=channel)
+        if notify and sets:
+            threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", f"\"{text[:80]}\""), daemon=True).start()
     except Exception as e:
         print(f"[PRODUCT-CHAT] correction failed: {e}")
         _pc_say(uid, "❌ לא הצלחתי לתקן כרגע. אפשר לכתוב שוב בעוד רגע.", channel=channel)
+
+# --- Updating a product that is already in the shop: "לעדכן <name or barcode>", then a new photo or what to change ---
+PC_UPDATE_RE = re.compile(r"^(?:ל?עדכן|תעדכן|עדכון)(?=\s|:|$)(?:\s+(?:את\s+)?ה?מוצר(?=\s|:|$))?\s*[:\-]?\s*(.*)$", re.S)
+PC_DONE_WORDS = {"סיום", "סיימתי", "זהו", "זה הכל", "זה הכול", "תודה", "סגור", "סיימנו"}
+PC_UPDATE_MINUTES = 10
+_PC_SNAP_COLS = ("name", "price", "image_url", "barcode", "weight_grams", "size_unit", "units_per_package", "notes", "category_id")
+
+def _pc_update_act(uid):
+    act = _pc_actions.get(uid)
+    if act and act["type"] in ("update", "update_pick", "update_ask") and time_module.time() - act["at"] < PC_UPDATE_MINUTES * 60:
+        return act
+    return None
+
+def _pc_find_products(cur, query):
+    """(product id, candidates) for what he wrote: a barcode, else the name."""
+    q = " ".join(str(query or "").split())
+    digits = "".join(ch for ch in q if ch.isdigit())
+    if digits and len(digits) >= 6 and len(digits) >= len(q.replace(" ", "")) - 1:
+        pid = _pc_find_barcode(cur, digits)
+        return pid, []
+    cur.execute("SELECT id FROM Products WHERE LOWER(TRIM(name)) = LOWER(%s) ORDER BY hidden, id LIMIT 2;", (q,))
+    rows = cur.fetchall()
+    if len(rows) == 1:
+        return rows[0][0], []
+    m, _how, cands = _match_line({"suggested_name": q}, _load_catalog(cur), {}, {})
+    if m and not rows:
+        return m["id"], []
+    return None, [c for c in cands if c.get("score", 0) >= 0.45][:4] or cands[:4]
+
+def _pc_begin_update(user, pid, channel):
+    """Product chosen: keeps what it looked like (so "בטל" can put it back), then uses any photo, price or
+    text he sent before he said which product."""
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute(f"SELECT {', '.join(_PC_SNAP_COLS)} FROM Products WHERE id = %s;", (pid,))
+    r = cur.fetchone()
+    cur.execute("SELECT category_id FROM product_categories WHERE product_id = %s;", (pid,))
+    cats = [x[0] for x in cur.fetchall()]
+    d = _pc_draft(cur, uid, channel, create=False)
+    if d and (d["photos"] or d["price"] is not None or d["hint"]):
+        cur.execute("UPDATE product_chat_drafts SET status = 'cancelled', updated_at = NOW() WHERE id = %s;", (d["id"],))
+    else:
+        # The photos he just sent may have been answered with "already in the shop" (the barcode matched this product)
+        cur.execute("""SELECT photos FROM product_chat_drafts WHERE user_id = %s AND status = 'done' AND product_id = %s
+                         AND NOT COALESCE(created_new, FALSE) AND updated_at > NOW() - make_interval(mins => %s)
+                       ORDER BY id DESC LIMIT 1;""", (uid, pid, PC_UPDATE_MINUTES))
+        r2 = cur.fetchone()
+        photos = json.loads(r2[0] or "[]") if r2 else []
+        d = {"photos": photos, "price": None, "hint": ""} if photos else None
+    conn.commit()
+    p = _pc_product_info(cur, pid)
+    cur.close(); conn.close()
+    with _pc_lock:
+        _pc_gen[uid] += 1                          # no "what's missing" reminder for the old draft
+    snap = dict(zip(_PC_SNAP_COLS, r))
+    snap["price"] = float(snap["price"]) if snap["price"] is not None else None
+    _pc_actions[uid] = {"type": "update", "product_id": pid, "snapshot": snap, "cats": cats, "photos": [], "at": time_module.time()}
+    _audit(user, "product_chat_update_start", "product", pid, {"name": p["name"]})
+    if d:
+        if d["photos"]:
+            _pc_actions[uid]["photos"] = list(d["photos"])
+            threading.Thread(target=_pc_apply_update_photos, args=(user, pid, channel), daemon=True).start()
+        if d["price"] is not None and abs(d["price"] - p["price"]) >= 0.01:
+            _pc_set_price(user, pid, d["price"], p["price"], channel)
+        if d["hint"]:
+            threading.Thread(target=_pc_correct, args=(user, pid, d["hint"], channel, True), daemon=True).start()
+        return
+    _pc_say(uid, "✏️ מעדכנים את המוצר:\n" + _pc_card(p) +
+            "\n\nמה לעדכן? שלח תמונה חדשה 📷, או כתוב מה לשנות (למשל \"השם: ...\", \"המחיר 24.90\", \"משקל 500 גרם\")."
+            "\nכשתסיים כתוב \"סיום\". \"בטל\" מחזיר את המוצר למה שהיה.", image_url=p["image"], product_id=pid, channel=channel)
+
+def _pc_set_price(user, pid, price, old, channel):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE Products SET price = %s WHERE id = %s RETURNING name;", (price, pid))
+    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    _audit(user, "product_chat_price", "product", pid, {"price": price, "old": old})
+    _pc_say(user["user_id"], f"💰 עדכנתי את המחיר ל-₪{price:.2f} (היה ₪{old:.2f}) ✅", product_id=pid, channel=channel)
+    threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", f"מחיר ₪{old:.2f} ← ₪{price:.2f}"), daemon=True).start()
+
+def _pc_update_photo(user, url, codes, channel):
+    """A photo while updating a product: kept for a moment (the barcode photo may follow), then used.
+    False = not updating, handle it as usual."""
+    uid = user["user_id"]
+    act = _pc_update_act(uid)
+    if not act or act["type"] != "update":
+        return False
+    conn = get_conn(); cur = conn.cursor()
+    other = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None)
+    cur.execute("SELECT barcode FROM Products WHERE id = %s;", (act["product_id"],))
+    own = (cur.fetchone() or [None])[0]
+    cur.close(); conn.close()
+    own_variants = set(_barcode_variants(own)) if own else set()
+    if (other and other != act["product_id"]) or (codes and own and not any(c in own_variants for c in codes)):
+        _pc_actions.pop(uid, None)                 # a photo of another product: he moved on
+        _pc_say(uid, "סיימתי לעדכן את המוצר הקודם 👍", channel=channel)
+        return False
+    act["photos"].append(url)
+    act["at"] = time_module.time()
+    with _pc_lock:
+        _pc_gen[uid] += 1
+        gen = _pc_gen[uid]
+    def later():
+        time_module.sleep(PC_WAIT_SECONDS)
+        if _pc_gen[uid] == gen:
+            _pc_apply_update_photos(user, act["product_id"], channel)
+    threading.Thread(target=later, daemon=True).start()
+    return True
+
+def _pc_apply_update_photos(user, pid, channel):
+    """The new photos: a barcode photo next to another photo only fills in a missing barcode; the product
+    photo is cleaned up like a new product's and replaces the old one."""
+    uid = user["user_id"]
+    act = _pc_actions.get(uid)
+    urls = list(act.get("photos") or []) if act and act.get("product_id") == pid else []
+    if act:
+        act["photos"] = []
+    if not urls:
+        return
+    try:
+        shots = []
+        for u in urls[-PC_MAX_PHOTOS:]:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
+                data = f.read()
+            shots.append((data, _decode_barcodes(data)))
+        plain = [x for x in shots if not x[1]]
+        photo = (plain or shots)[0][0]
+        code = next((c[0] for _d, c in shots if c), None)
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT barcode FROM Products WHERE id = %s;", (pid,))
+        has_bc = (cur.fetchone() or [None])[0]
+        notes = []
+        if code and not has_bc and not _pc_find_barcode(cur, code):
+            cur.execute("UPDATE Products SET barcode = %s WHERE id = %s;", (code, pid))
+            notes.append(f"🔢 הוספתי ברקוד: {code}")
+        conn.commit(); cur.close(); conn.close()
+        if plain or len(shots) == 1:
+            _pc_say(uid, "⏳ מסדר את התמונה החדשה…", channel=channel)
+            url, wide = _pc_clean_photo(photo)
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, pid))
+            conn.commit(); cur.close(); conn.close()
+            _audit(user, "product_chat_photo", "product", pid, {"image": url})
+            _pc_say(uid, "\n".join(["📷 החלפתי את התמונה ✅"] + notes + ["אפשר לשלוח עוד שינוי, או \"סיום\"."]),
+                    image_url=url, product_id=pid, channel=channel)
+            threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", "תמונה חדשה", wide), daemon=True).start()
+        elif notes:
+            _audit(user, "product_chat_barcode", "product", pid, {"barcode": code})
+            _pc_say(uid, "\n".join(notes), product_id=pid, channel=channel)
+        else:
+            _pc_say(uid, "זו תמונה של ברקוד, והברקוד כבר שמור במוצר. כדי להחליף את התמונה, שלח צילום של המוצר עצמו 📷", channel=channel)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] update photo failed: {e}")
+        _pc_say(uid, "❌ לא הצלחתי להחליף את התמונה. אפשר לשלוח אותה שוב.", channel=channel)
+
+def _pc_restore(user, act, channel):
+    snap = act["snapshot"]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute(f"UPDATE Products SET {', '.join(f'{c} = %s' for c in _PC_SNAP_COLS)} WHERE id = %s;",
+                [snap[c] for c in _PC_SNAP_COLS] + [act["product_id"]])
+    cur.execute("DELETE FROM product_categories WHERE product_id = %s;", (act["product_id"],))
+    for c in act["cats"]:
+        cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (act["product_id"], c))
+    conn.commit()
+    p = _pc_product_info(cur, act["product_id"])
+    cur.close(); conn.close()
+    _audit(user, "product_chat_update_undo", "product", act["product_id"], {"restored": {k: (str(v) if v is not None else None) for k, v in snap.items()}})
+    _pc_say(user["user_id"], "↩️ החזרתי את המוצר למה שהיה:\n" + _pc_card(p), image_url=p["image"], product_id=p["id"], channel=channel)
+
+def _pc_update_text(user, text, low, channel):
+    """"לעדכן ...", choosing among a few products, and what he writes while updating. False = not about updating."""
+    uid = user["user_id"]
+    m = PC_UPDATE_RE.match(text.strip())
+    act = _pc_update_act(uid)
+    if not m and not act:
+        return False
+    if m:
+        query = m.group(1).strip(" :-\"'״")
+        if not query:
+            # "לעדכן" alone: the product he was just told is already in the shop, or the barcode in his photos
+            last = _pc_actions.get(uid)
+            pid = (last["product_id"] if last and last.get("type") in ("existing", "update_price", "update")
+                   and time_module.time() - last["at"] < PC_UPDATE_MINUTES * 60 else None)
+            if not pid:
+                conn = get_conn(); cur = conn.cursor()
+                d = _pc_draft(cur, uid, channel, create=False)
+                pid = _pc_find_barcode(cur, d["barcode"]) if d else None
+                cur.close(); conn.close()
+            if pid:
+                _pc_begin_update(user, pid, channel)
+                return True
+            _pc_actions[uid] = {"type": "update_ask", "at": time_module.time()}
+            _pc_say(uid, "איזה מוצר לעדכן? כתוב את השם שלו או את מספר הברקוד.", channel=channel)
+            return True
+        return _pc_pick_update(user, query, channel)
+    if act["type"] == "update_ask":
+        if low in PC_CANCEL_WORDS or low in PC_NO_WORDS or low in PC_DONE_WORDS:
+            _pc_actions.pop(uid, None)
+            _pc_say(uid, "בסדר 👍", channel=channel)
+            return True
+        return _pc_pick_update(user, text, channel)
+    if act["type"] == "update_pick":
+        if low in PC_CANCEL_WORDS or low in PC_NO_WORDS or low in PC_DONE_WORDS:
+            _pc_actions.pop(uid, None)
+            _pc_say(uid, "בסדר, לא עדכנתי כלום 👍", channel=channel)
+            return True
+        if low.isdigit() and 1 <= int(low) <= len(act["cands"]):
+            _pc_begin_update(user, act["cands"][int(low) - 1], channel)
+            return True
+        return _pc_pick_update(user, text, channel)
+    # act["type"] == "update"
+    act["at"] = time_module.time()
+    if low in PC_DONE_WORDS:
+        _pc_actions.pop(uid, None)
+        conn = get_conn(); cur = conn.cursor()
+        p = _pc_product_info(cur, act["product_id"])
+        cur.close(); conn.close()
+        _pc_say(uid, "סיימנו ✅ כך המוצר נראה עכשיו:\n" + _pc_card(p), image_url=p["image"], product_id=p["id"], channel=channel)
+        return True
+    if low in PC_CANCEL_WORDS:
+        _pc_actions.pop(uid, None)
+        _pc_restore(user, act, channel)
+        return True
+    price = _pc_price(text)
+    if price is not None and not re.search(r"[א-ת]{2,}", re.sub(r"מחיר|ש\"ח|ש״ח|שקלים|שקל", "", text)):
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT price FROM Products WHERE id = %s;", (act["product_id"],))
+        old = float(cur.fetchone()[0]); cur.close(); conn.close()
+        if abs(price - old) < 0.01:
+            _pc_say(uid, "זה כבר המחיר באתר 👍", channel=channel)
+        else:
+            _pc_set_price(user, act["product_id"], price, old, channel)
+        return True
+    threading.Thread(target=_pc_correct, args=(user, act["product_id"], text, channel, True), daemon=True).start()
+    return True
+
+def _pc_pick_update(user, query, channel):
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    pid, cands = _pc_find_products(cur, query)
+    cur.close(); conn.close()
+    if pid:
+        _pc_begin_update(user, pid, channel)
+        return True
+    if cands:
+        _pc_actions[uid] = {"type": "update_pick", "cands": [c["id"] for c in cands], "at": time_module.time()}
+        lines = "\n".join(f"{i}. {c['name']} (₪{c['price']:.2f})" for i, c in enumerate(cands, 1))
+        _pc_say(uid, f"איזה מהם לעדכן? כתוב את המספר:\n{lines}\n\nאם זה אף אחד מהם, כתוב שם אחר או את הברקוד.", channel=channel)
+        return True
+    _pc_actions[uid] = {"type": "update_ask", "at": time_module.time()}
+    _pc_say(uid, f"לא מצאתי מוצר בשם \"{query[:60]}\". נסה שם אחר, או כתוב את מספר הברקוד.", channel=channel)
+    return True
+
+def _pc_notify_update(pid, who, what, wide_url=None):
+    """Tells the owner what changed; a new photo comes with its Wolt-size copy so Wolt can be updated too."""
+    conn = get_conn(); cur = conn.cursor()
+    p = _pc_product_info(cur, pid)
+    cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
+    emails = [r[0] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    if not p:
+        return
+    try:
+        push_to_admins("✏️ מוצר עודכן מהצ'אט", f"{who}: {p['name'][:50]} · {what}"[:120], "/wolt-helper")
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] push failed: {e}")
+    if not wide_url:
+        return
+    lines = _pc_wolt_lines(p)
+    lines[0] = f"{who} החליף את התמונה של מוצר באתר. אם הוא בוולט, כדאי להחליף גם שם:"
+    attachments = []
+    try:
+        with open(os.path.join(IMAGES_DIR, os.path.basename(wide_url)), "rb") as f:
+            attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
+    except OSError:
+        pass
+    for to in emails:
+        _send_order_email(to, f"תמונה חדשה: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
+                          attachments=attachments or None)
+    if whatsapp_admin_number():
+        send_whatsapp(whatsapp_admin_number(), "\n".join(lines), wide_url)
 
 def _pc_user(sess):
     return {"user_id": sess["user_id"], "role": sess["role"], "name": sess.get("name")}
