@@ -747,6 +747,7 @@ try:
             updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS product_chat_drafts_user ON product_chat_drafts (user_id, status);
+        ALTER TABLE product_chat_drafts ADD COLUMN IF NOT EXISTS force_new BOOLEAN NOT NULL DEFAULT FALSE;  -- he said it's another product
     """)
     # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
     init_cur.execute("""
@@ -10377,6 +10378,17 @@ def _pc_handle_photo(user, data, channel="web"):
     codes = _decode_barcodes(data)
     if _pc_update_photo(user, url, codes, channel):
         return
+    act = _pc_actions.get(user["user_id"])
+    if act and act.get("reopen_draft") and not codes and time_module.time() - act["at"] < 120:
+        # The product photo right after a barcode photo that matched a product in the shop: kept with it, so
+        # "להוסיף" has the photos if it is really another product
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""UPDATE product_chat_drafts SET photos = (photos::jsonb || %s::jsonb)::text, updated_at = NOW()
+                       WHERE id = %s AND status = 'done' AND jsonb_array_length(photos::jsonb) < %s RETURNING id;""",
+                    (json.dumps([url]), act["reopen_draft"], PC_MAX_PHOTOS))
+        kept = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+        if kept:
+            return
     conn = get_conn(); cur = conn.cursor()
     try:
         d = _pc_draft(cur, user["user_id"], channel)
@@ -10386,8 +10398,10 @@ def _pc_handle_photo(user, data, channel="web"):
             return
         existing = next((p for p in (_pc_find_barcode(cur, c) for c in codes) if p), None)
         if existing:
-            # Already in the shop: answer right away, nothing to add
-            cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, updated_at = NOW() WHERE id = %s;", (existing, d["id"]))
+            # Already in the shop: answer right away. The photos stay with the draft, so "להוסיף" can still add it
+            # (another colour or flavour may share the barcode).
+            cur.execute("""UPDATE product_chat_drafts SET status = 'done', product_id = %s, photos = %s, barcode = COALESCE(barcode, %s),
+                           updated_at = NOW() WHERE id = %s;""", (existing, json.dumps(d["photos"] + [url]), codes[0], d["id"]))
             conn.commit()
         else:
             cur.execute("UPDATE product_chat_drafts SET photos = %s, barcode = COALESCE(barcode, %s), updated_at = NOW() WHERE id = %s;",
@@ -10398,10 +10412,10 @@ def _pc_handle_photo(user, data, channel="web"):
     if existing:
         with _pc_lock:
             _pc_gen[user["user_id"]] += 1          # cancels a "what's missing" reminder on its way
-        return _pc_tell_existing(user, existing, d["price"], channel)
+        return _pc_tell_existing(user, existing, d["price"], channel, draft_id=d["id"])
     _pc_schedule(user, channel)
 
-def _pc_tell_existing(user, pid, price, channel):
+def _pc_tell_existing(user, pid, price, channel, draft_id=None):
     """"Already in the shop" with its name and price. A new price he sends next is offered as an update."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
@@ -10415,6 +10429,9 @@ def _pc_tell_existing(user, pid, price, channel):
     else:
         _pc_actions[user["user_id"]] = {"type": "existing", "product_id": pid, "old": p["price"], "at": time_module.time()}
         msg += "\n\nאם המחיר השתנה, כתוב את המחיר החדש. כדי לעדכן תמונה או פרטים, כתוב \"לעדכן\"."
+    if draft_id:
+        _pc_actions[user["user_id"]]["reopen_draft"] = draft_id
+        msg += "\n\n🆕 זה מוצר אחר (למשל צבע או טעם אחר)? כתוב \"להוסיף\" ואעלה אותו כמוצר חדש."
     _pc_say(user["user_id"], msg, image_url=p["image"], product_id=pid, channel=channel)
 
 PC_CHECK_RE = re.compile(r"^(יש|קיים|בדוק|תבדוק|בדיקה)|יש לנו|יש את זה|קיים באתר|כבר באתר|\?\s*$")
@@ -10452,9 +10469,7 @@ def _pc_lookup(user, draft_id, channel):
         cur.close(); conn.close()
         if m:
             # Found by name only (no barcode), so it may still be a different product: he can add it anyway
-            _pc_already_there(user, draft_id, m["id"], None, channel)
-            _pc_actions[uid] = dict(_pc_actions.get(uid) or {}, reopen_draft=draft_id)
-            return _pc_say(uid, "זה מוצר אחר? כתוב \"להוסיף\" ואמשיך להוסיף אותו לאתר.", channel=channel)
+            return _pc_already_there(user, draft_id, m["id"], None, channel)
         _pc_actions[uid] = {"type": "maybe_add", "draft_id": draft_id, "at": time_module.time()}
         ask = "\n\nלהוסיף אותו לאתר? כתוב \"כן\" או \"לא\"."
         if cands:
@@ -10507,8 +10522,25 @@ def _pc_handle_text(user, text, channel="web"):
         fresh = bool(act and time_module.time() - act["at"] < 1800)
         if fresh and act.get("reopen_draft") and (low in PC_ADD_WORDS or low.startswith("להוסיף")):
             _pc_actions.pop(uid, None)
-            cur.execute("UPDATE product_chat_drafts SET status = 'collecting', product_id = NULL, updated_at = NOW() "
+            cur.execute("UPDATE product_chat_drafts SET status = 'collecting', product_id = NULL, force_new = TRUE, updated_at = NOW() "
                         "WHERE id = %s AND user_id = %s AND status = 'done';", (act["reopen_draft"], uid))
+            if act.get("price") is not None:       # a price he wrote after the "already in the shop" answer
+                cur.execute("UPDATE product_chat_drafts SET price = COALESCE(price, %s) WHERE id = %s;", (act["price"], act["reopen_draft"]))
+            # Photos or a price he sent after the "already in the shop" answer belong to the same product
+            cur.execute("""UPDATE product_chat_drafts SET status = 'cancelled', updated_at = NOW()
+                           WHERE user_id = %s AND status = 'collecting' AND id <> %s RETURNING photos, price, hint;""",
+                        (uid, act["reopen_draft"]))
+            later = cur.fetchall()
+            if later:
+                cur.execute("SELECT photos, price, hint FROM product_chat_drafts WHERE id = %s;", (act["reopen_draft"],))
+                ph, pr, hn = cur.fetchone()
+                photos = json.loads(ph or "[]")
+                for lp, lpr, lh in later:
+                    photos += json.loads(lp or "[]")
+                    pr = lpr if lpr is not None else pr
+                    hn = " ".join(x for x in (hn, lh) if x) or None
+                cur.execute("UPDATE product_chat_drafts SET photos = %s, price = %s, hint = %s WHERE id = %s;",
+                            (json.dumps(photos[-PC_MAX_PHOTOS:]), pr, hn, act["reopen_draft"]))
             conn.commit()
             return _pc_check(user, channel)
         if fresh and act["type"] == "maybe_add":
@@ -10634,20 +10666,20 @@ def _pc_already_there(user, draft_id, pid, price, channel):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = FALSE, updated_at = NOW() WHERE id = %s;", (pid, draft_id))
     conn.commit(); cur.close(); conn.close()
-    _pc_tell_existing(user, pid, price, channel)
+    _pc_tell_existing(user, pid, price, channel, draft_id=draft_id)
 
 def _pc_process(draft_id, user, channel):
     uid = user["user_id"]
     try:
         conn = get_conn(); cur = conn.cursor()
-        cur.execute("SELECT photos, barcode, price, hint FROM product_chat_drafts WHERE id = %s;", (draft_id,))
-        photos_json, barcode, price, hint = cur.fetchone()
+        cur.execute("SELECT photos, barcode, price, hint, force_new FROM product_chat_drafts WHERE id = %s;", (draft_id,))
+        photos_json, barcode, price, hint, force_new = cur.fetchone()
         price = float(price)
         photos = []
         for u in json.loads(photos_json or "[]"):
             with open(os.path.join(IMAGES_DIR, os.path.basename(u)), "rb") as f:
                 photos.append(f.read())
-        existing = _pc_find_barcode(cur, barcode)
+        existing = None if force_new else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10663,7 +10695,7 @@ def _pc_process(draft_id, user, channel):
         ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
-        existing = _pc_find_barcode(cur, barcode)
+        existing = None if force_new else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
@@ -10731,8 +10763,8 @@ def _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin):
         return reasons + ["אישור אוטומטי כבוי"]
     if ai.get("confidence") != "high":
         reasons.append("ה-AI לא היה בטוח בכל הפרטים")
-    if ai.get("note"):
-        reasons.append(f"הערת ה-AI: {ai['note']}")
+    if ai.get("needs_review"):
+        reasons.append(f"ה-AI ביקש לבדוק: {ai.get('note') or 'חלק מהפרטים לא ודאיים'}")
     if not name or name == "מוצר חדש":
         reasons.append("לא זוהה שם למוצר")
     if not (1 <= price <= 1500):

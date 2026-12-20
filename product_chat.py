@@ -29,9 +29,10 @@ ANALYZE_SCHEMA = {
         "description": {"type": "string"},
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
         "note": _nullable("string"),
+        "needs_review": {"type": "boolean"},
     },
     "required": ["product_photo_index", "barcode", "name", "category_id", "second_category_id", "size_amount",
-                 "size_unit", "units_per_package", "description", "confidence", "note"],
+                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review"],
     "additionalProperties": False,
 }
 
@@ -58,7 +59,11 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
 - confidence: "high" when the product, size and category are clear; "medium" when partly unsure; "low" when you
   could not read the packaging well.
 - note: a short Hebrew note for the shop owner when something should be checked (an unclear size, a category
-  that could be either of two, a blurry photo), otherwise null."""
+  that could be either of two, a blurry photo), otherwise null.
+- needs_review: true only when the product page would likely be wrong without a person checking: you are not
+  sure what the product is, the name or size you wrote is a guess, or the photo doesn't show the product.
+  A remark that is only about the category choice, or a barcode you could not read fully (leave it null), is a
+  note, not a reason for review: false."""
 
 
 CORRECTION_SCHEMA = {
