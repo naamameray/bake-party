@@ -135,7 +135,9 @@ CORRECTION_SCHEMA = {
 CORRECTION_PROMPT = """You help the father of a shop owner add products to the shop's catalogue by chat.
 A product was just added (details below). He wrote a message. If it asks to change something in that product,
 set is_correction true and fill ONLY the fields that change (everything else null):
-name, category_id (only an id from the list), price (in shekels), size_amount + size_unit (g / ml / none),
+name (the full new name; when he gives only a word or two, e.g. a series, colour or flavour name the bot asked about,
+"השם רובי" for a mix called Ruby, put it into the current name in the shop's style, e.g. "סוכריות לקישוט מיקס רובי
+Decolicious 120 גרם", and replace the whole name only when he clearly writes a full product name), category_id (only an id from the list), price (in shekels), size_amount + size_unit (g / ml / none),
 units_per_package, description, colors (the full new list of colours the customer chooses from; [] removes the
 choice; null if he didn't talk about colours), barcode (the digits he wrote when he gives the right barcode, e.g.
 "הברקוד 7290115254969" or just a long number).
