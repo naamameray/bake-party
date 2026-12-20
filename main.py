@@ -2663,8 +2663,11 @@ def admin_storage(sess: dict = Depends(require_admin)):
 
 @app.post("/api/admin/storage/cleanup")
 def admin_storage_cleanup(sess: dict = Depends(require_admin)):
+    return _storage_cleanup(sess)
+
+def _storage_cleanup(actor=None):
     """Deletes image files no record uses (older than 3 days) and scales down big photos in use
-    (same file name, so nothing that points to them breaks)."""
+    (same file name, so nothing that points to them breaks). actor None: the weekly automatic run."""
     conn = get_conn(); cur = conn.cursor()
     try:
         before, unused, large = _storage_report(cur)
@@ -2689,7 +2692,8 @@ def admin_storage_cleanup(sess: dict = Depends(require_admin)):
                 os.replace(tmp, path); shrunk += 1; freed += len(data) - len(out)
         except Exception as e:
             print(f"[STORAGE] shrink {os.path.basename(path)} failed: {e}")
-    _audit(sess, "storage_cleanup", "storage", None, {"deleted": deleted, "shrunk": shrunk, "freed_mb": round(freed / 1e6, 1)})
+    _audit(actor, "storage_cleanup" if actor else "storage_cleanup_auto", "storage", None,
+           {"deleted": deleted, "shrunk": shrunk, "freed_mb": round(freed / 1e6, 1)})
     conn = get_conn(); cur = conn.cursor()
     try:
         after, _, _ = _storage_report(cur)
@@ -2697,9 +2701,29 @@ def admin_storage_cleanup(sess: dict = Depends(require_admin)):
         cur.close(); conn.close()
     return {"deleted": deleted, "shrunk": shrunk, "freed": freed, "before": before, "after": after}
 
+STORAGE_AUTO_CLEAN_KEY = "storage_auto_cleaned"     # date of the last weekly automatic clean-up
+
 def run_storage_watch():
-    """Once a day: warn the admins when the images volume is over 85% full."""
+    """Once a day: once a week the clean-up runs by itself (unused photos, over 3 days old), and the admins
+    are warned when the images volume is over 85% full."""
     import shutil
+    today = datetime.now(ISRAEL_TZ).date()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        last = _setting_get(cur, STORAGE_AUTO_CLEAN_KEY)
+        due = not last or (today - date.fromisoformat(last)).days >= 7
+        if due:
+            _setting_set(cur, STORAGE_AUTO_CLEAN_KEY, today.isoformat()); conn.commit()
+    finally:
+        cur.close(); conn.close()
+    if due:
+        try:
+            res = _storage_cleanup(None)
+            if res["deleted"] or res["shrunk"]:
+                print(f"[STORAGE] weekly clean-up: {res['deleted']} deleted, {res['freed'] / 1e6:.1f}MB freed, "
+                      f"{res['after'].get('percent')}% used")
+        except Exception as e:
+            print(f"[STORAGE] weekly clean-up failed: {e}")
     du = shutil.disk_usage(IMAGES_DIR)
     pct = du.used * 100 / du.total if du.total else 0
     if pct < 85:
@@ -2714,6 +2738,9 @@ def run_storage_watch():
         cur.close(); conn.close()
     push_to_admins("💾 האחסון של התמונות כמעט מלא", f"{pct:.0f}% בשימוש. בפאנל ← צוות ומשתמשים ← \"ניקוי אחסון\".",
                    "/admin.html#staff")
+    if whatsapp_admin_number():
+        send_whatsapp(whatsapp_admin_number(), f"💾 כונן התמונות באתר מלא ב-{pct:.0f}% (נשארו {du.free / 1e6:.0f}MB), גם אחרי הניקוי השבועי. "
+                      "כדאי להגדיל אותו ב-Railway: Volume ← Settings (5GB עולה בערך $0.75 לחודש).")
 
 def _image_in_use(url):
     conn = get_conn(); cur = conn.cursor()
