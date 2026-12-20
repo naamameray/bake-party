@@ -11326,6 +11326,22 @@ def _pc_process(draft_id, user, channel):
         conn.commit(); cur.close(); conn.close()
         reason = str(e) if isinstance(e, RuntimeError) else "תקלה זמנית"
         _pc_say(uid, f"❌ לא הצלחתי להוסיף את המוצר ({reason}). אפשר לשלוח את התמונות והמחיר שוב.", channel=channel)
+        if reason == product_chat.NO_CREDIT:
+            _pc_warn_no_credit(user)
+
+_pc_credit_warned = [0.0]
+
+def _pc_warn_no_credit(user):
+    """The AI account ran out of credit: every product fails until it's topped up. The owner hears it on
+    WhatsApp (at most once an hour), unless she's the one writing to the bot."""
+    if time_module.time() - _pc_credit_warned[0] < 3600 or _pc_is_owner_phone(user) or not whatsapp_admin_number():
+        return
+    _pc_credit_warned[0] = time_module.time()
+    try:
+        send_whatsapp(whatsapp_admin_number(), "⚠️ נגמר הקרדיט בחשבון ה-AI (Anthropic), ולכן הבוט לא מצליח להוסיף מוצרים. "
+                      "צריך להטעין ב-console.anthropic.com ← Billing. אחרי זה לשלוח את המוצרים שנכשלו שוב.")
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] credit warning failed: {e}")
 
 PC_AUTO_APPROVE = os.environ.get("PRODUCT_CHAT_AUTO_APPROVE", "1").strip().lower() not in ("0", "false", "no", "off")
 

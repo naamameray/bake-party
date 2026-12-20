@@ -150,6 +150,9 @@ def _client(api_key):
     return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
 
 
+NO_CREDIT = "נגמר הקרדיט בחשבון ה-AI. המנהלת צריכה להטעין, ואז לשלוח שוב"
+
+
 def _call(content, schema, api_key, effort="medium", system=None):
     """One structured call. Raises RuntimeError with a Hebrew message on failure."""
     import anthropic
@@ -166,6 +169,9 @@ def _call(content, schema, api_key, effort="medium", system=None):
     except anthropic.RateLimitError:
         raise RuntimeError("יותר מדי בקשות ל-AI כרגע. נסו שוב בעוד דקה.")
     except anthropic.APIStatusError as e:
+        print(f"[AI] {e.status_code}: {getattr(e, 'message', e)}")
+        if "credit balance" in str(getattr(e, "message", "") or e).lower():
+            raise RuntimeError(NO_CREDIT)
         raise RuntimeError(f"שגיאה בשירות ה-AI ({e.status_code}). נסו שוב.")
     except anthropic.APIConnectionError:
         raise RuntimeError("אין חיבור לשירות ה-AI. נסו שוב.")
