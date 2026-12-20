@@ -11304,6 +11304,38 @@ async def product_chat_photo(file: UploadFile = File(...), sess: dict = Depends(
     await asyncio.to_thread(_pc_handle_photo, _pc_user(sess), data, "web")
     return {"ok": True}
 
+class ProductChatAsk(BaseModel):
+    product_id: int
+    question: str
+
+@app.post("/api/product-chat/ask")
+def product_chat_ask(body: ProductChatAsk, sess: dict = Depends(require_admin)):
+    """The owner asks whoever added a waiting product (in the chat or on WhatsApp) to check something.
+    His answer goes through the usual "fill in the details" flow: once he answers, the product goes live."""
+    q = " ".join(str(body.question or "").split())[:500]
+    if not q:
+        raise HTTPException(status_code=400, detail="צריך לכתוב שאלה")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT d.id, d.user_id, d.channel, p.pending_by FROM product_chat_drafts d JOIN Products p ON p.id = d.product_id
+                   WHERE d.product_id = %s AND d.created_new ORDER BY d.id DESC LIMIT 1;""", (body.product_id,))
+    r = cur.fetchone()
+    if not r:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=404, detail="המוצר הזה לא נוסף מהצ'אט")
+    draft_id, user_id, channel, pending = r
+    if not pending:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=400, detail="המוצר כבר באתר")
+    cur.execute("UPDATE product_chat_drafts SET review = %s, updated_at = NOW() WHERE id = %s;",
+                (json.dumps([{"code": "ai", "text": f"המנהלת ביקשה לבדוק: {q}", "ask": f"❓ {q}"}], ensure_ascii=False), draft_id))
+    conn.commit()
+    p = _pc_product_info(cur, body.product_id)
+    cur.close(); conn.close()
+    _audit(sess, "product_chat_ask", "product", body.product_id, {"question": q})
+    _pc_say(user_id, "❓ שאלה על מוצר שהעלית:\n" + _pc_card(p) + f"\n\n{q}\n\nכתוב לי את התשובה (למשל את השם או הקטגוריה הנכונים), "
+            "או \"נכון\" אם הכול בסדר. אחרי שתענה, המוצר יעלה לאתר.", image_url=p["image"], product_id=p["id"], channel=channel)
+    return {"ok": True}
+
 class ProductChatText(BaseModel):
     text: str
 
