@@ -759,6 +759,7 @@ try:
             asked_at    TIMESTAMPTZ,
             done_at     TIMESTAMPTZ
         );
+        ALTER TABLE product_chat_questions ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;   -- when the bot last sent it
         CREATE INDEX IF NOT EXISTS product_chat_questions_user ON product_chat_questions (user_id, status);
     """)
     # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
@@ -10499,6 +10500,8 @@ def _pc_handle_text(user, text, channel="web"):
         return
     _pc_say(uid, text, sender="me", channel=channel)
     low = text.lower().strip(" .!")
+    if _pc_question_resume(user, low, channel):
+        return
     if _pc_update_text(user, text, low, channel):
         return
     if _pc_review_text(user, text, low, channel):
@@ -11002,7 +11005,7 @@ def _pc_update_act(uid):
     # An open question from the owner keeps its product "being updated" until he answers ("סיום" / "דלג")
     conn = get_conn(); cur = conn.cursor()
     cur.execute("""SELECT id, product_id FROM product_chat_questions WHERE user_id = %s AND status = 'asked'
-                     AND asked_at > NOW() - INTERVAL '3 days' ORDER BY asked_at DESC LIMIT 1;""", (uid,))
+                     AND asked_at > NOW() - make_interval(mins => %s) ORDER BY asked_at DESC LIMIT 1;""", (uid, PC_UPDATE_MINUTES))
     q = cur.fetchone()
     cur.close(); conn.close()
     if not q:
@@ -11028,21 +11031,94 @@ def _pc_update_state(uid, pid, question_id=None):
 
 PC_SKIP_WORDS = {"דלג", "תדלג", "לא יודע", "לא יודעת", "אין לי", "אחר כך", "אח\"כ", "לא עכשיו"}
 
+def _pc_question_touch(act):
+    if act.get("question_id"):
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("UPDATE product_chat_questions SET asked_at = NOW() WHERE id = %s AND status = 'asked';", (act["question_id"],))
+        conn.commit(); cur.close(); conn.close()
+
+PC_RESUME_WORDS = {"שאלה", "שאלות", "המשך", "להמשיך", "מה השאלה", "מה השאלה?"}
+
+def _pc_question_resume(user, low, channel):
+    """"שאלה": sends again the question he left open (or the next one), so his next photo or text answers it."""
+    if low not in PC_RESUME_WORDS:
+        return False
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE product_chat_questions SET asked_at = NOW() - INTERVAL '1 day' WHERE user_id = %s AND status = 'asked';", (uid,))
+    cur.execute("SELECT 1 FROM product_chat_questions WHERE user_id = %s AND status IN ('asked', 'waiting') LIMIT 1;", (uid,))
+    any_left = cur.fetchone()
+    conn.commit(); cur.close(); conn.close()
+    if not any_left:
+        return False
+    _pc_ask_next(uid, force=True)
+    return True
+
+def _pc_questions_tick():
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT DISTINCT user_id FROM product_chat_questions WHERE status IN ('waiting', 'asked') AND created_at > NOW() - INTERVAL '7 days';")
+    users = [r[0] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    for u in users:
+        try:
+            _pc_ask_next(u)
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] question for user {u} failed: {e}")
+
+async def _pc_questions_loop():
+    import asyncio
+    while True:
+        await asyncio.sleep(120)
+        try:
+            await asyncio.to_thread(_pc_questions_tick)
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] questions loop: {e}")
+
+@app.on_event("startup")
+async def _start_pc_questions():
+    import asyncio
+    asyncio.create_task(_pc_questions_loop())
+
+def _pc_busy(cur, uid):
+    """He's in the middle of something (sent a message in the last few minutes, or is adding a product):
+    a new question would get mixed up with it."""
+    cur.execute("SELECT 1 FROM product_chat WHERE user_id = %s AND sender = 'me' AND created_at > NOW() - INTERVAL '4 minutes' LIMIT 1;", (uid,))
+    if cur.fetchone():
+        return True
+    cur.execute("""SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND updated_at > NOW() - INTERVAL '30 minutes'
+                     AND (status = 'processing' OR (status = 'collecting' AND (photos <> '[]' OR price IS NOT NULL))) LIMIT 1;""", (uid,))
+    return bool(cur.fetchone())
+
 def _pc_question_done(uid, question_id, status="done"):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("UPDATE product_chat_questions SET status = %s, done_at = NOW() WHERE id = %s AND status = 'asked';", (status, question_id))
     conn.commit(); cur.close(); conn.close()
 
-def _pc_ask_next(uid):
-    """Sends the next waiting question, when none is open. The product it is about becomes "being updated",
-    so a photo, a barcode photo, a price or a new name he sends goes to that product."""
+def _pc_ask_next(uid, force=False):
+    """Sends the open question, or the next one. The product it is about becomes "being updated" for the next
+    10 minutes (longer while he keeps answering), so a photo, a barcode photo, a price or a new name he sends
+    goes to that product. Nothing is sent while he's busy adding something else; a question he left
+    unanswered is sent again only once he's back (wrote in the last hour) and at most every 30 minutes.
+    The loop below retries every 2 minutes."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT 1 FROM product_chat_questions WHERE user_id = %s AND status = 'asked' AND asked_at > NOW() - INTERVAL '3 days';", (uid,))
-    if cur.fetchone():
+    cur.execute("SELECT 1 FROM product_chat_questions WHERE user_id = %s AND status = 'asked' AND asked_at > NOW() - make_interval(mins => %s);",
+                (uid, PC_UPDATE_MINUTES))
+    if cur.fetchone() or (not force and _pc_busy(cur, uid)):
         cur.close(); conn.close(); return
-    cur.execute("""UPDATE product_chat_questions SET status = 'asked', asked_at = NOW()
-                   WHERE id = (SELECT id FROM product_chat_questions WHERE user_id = %s AND status = 'waiting' ORDER BY id LIMIT 1)
-                   RETURNING id, product_id, question;""", (uid,))
+    cur.execute("SELECT id, sent_at FROM product_chat_questions WHERE user_id = %s AND status = 'asked' ORDER BY id LIMIT 1;", (uid,))
+    stale = cur.fetchone()
+    if stale and not force:
+        cur.execute("""SELECT (%s < NOW() - INTERVAL '30 minutes')
+                          AND EXISTS (SELECT 1 FROM product_chat WHERE user_id = %s AND sender = 'me' AND created_at > NOW() - INTERVAL '1 hour');""",
+                    (stale[1], uid))
+        if not cur.fetchone()[0]:
+            cur.close(); conn.close(); return
+    if stale:
+        cur.execute("UPDATE product_chat_questions SET asked_at = NOW(), sent_at = NOW() WHERE id = %s RETURNING id, product_id, question;", (stale[0],))
+    else:
+        cur.execute("""UPDATE product_chat_questions SET status = 'asked', asked_at = NOW(), sent_at = NOW()
+                       WHERE id = (SELECT id FROM product_chat_questions WHERE user_id = %s AND status = 'waiting' ORDER BY id LIMIT 1)
+                       RETURNING id, product_id, question;""", (uid,))
     q = cur.fetchone()
     cur.execute("SELECT COUNT(*) FROM product_chat_questions WHERE user_id = %s AND status = 'waiting';", (uid,))
     left = cur.fetchone()[0]
@@ -11060,7 +11136,8 @@ def _pc_ask_next(uid):
     more = f"\n(אחריה יש עוד {left} שאלות)" if left else ""
     _pc_say(uid, "❓ שאלה על מוצר שכבר באתר:\n" + _pc_card(p) + f"\n\n{q[2]}\n\n"
             "אפשר לשלוח תמונה של המוצר, תמונה של הברקוד, מחיר, או לכתוב מה לתקן. "
-            "כשהכול נכון כתוב \"סיום\". אם אין לך תשובה כתוב \"דלג\"." + more,
+            "כשהכול נכון כתוב \"סיום\". אם אין לך תשובה כתוב \"דלג\"."
+            "\n(אם עברו יותר מ-10 דקות, כתוב \"שאלה\" כדי לחזור אליה.)" + more,
             image_url=p["image"], product_id=p["id"], channel=ch[0] if ch else "web")
 
 def _pc_find_products(cur, query):
@@ -11156,6 +11233,7 @@ def _pc_update_photo(user, url, codes, channel):
         return False
     act["photos"].append(url)
     act["at"] = time_module.time()
+    _pc_question_touch(act)
     with _pc_lock:
         _pc_gen[uid] += 1
         gen = _pc_gen[uid]
@@ -11322,17 +11400,18 @@ def _pc_update_text(user, text, low, channel):
         return _pc_pick_update(user, text, channel)
     # act["type"] == "update"
     act["at"] = time_module.time()
+    _pc_question_touch(act)
     if act.get("question_id") and low in PC_SKIP_WORDS:
         _pc_actions.pop(uid, None)
         _pc_question_done(uid, act["question_id"], "skipped")
         _pc_say(uid, "בסדר, דילגתי 👍", channel=channel)
-        _pc_ask_next(uid)
+        _pc_ask_next(uid, force=True)
         return True
     if low in PC_DONE_WORDS or low in PC_OK_WORDS:
         _pc_actions.pop(uid, None)
         if act.get("question_id"):
             _pc_question_done(uid, act["question_id"])
-            threading.Timer(1.5, _pc_ask_next, args=(uid,)).start()
+            threading.Timer(1.5, _pc_ask_next, args=(uid, True)).start()
         conn = get_conn(); cur = conn.cursor()
         p = _pc_product_info(cur, act["product_id"])
         cur.close(); conn.close()
@@ -11344,7 +11423,7 @@ def _pc_update_text(user, text, low, channel):
         _pc_restore(user, act, channel)
         if act.get("question_id"):
             _pc_question_done(uid, act["question_id"], "skipped")
-            threading.Timer(1.5, _pc_ask_next, args=(uid,)).start()
+            threading.Timer(1.5, _pc_ask_next, args=(uid, True)).start()
         return True
     price = _pc_price(text)
     if price is not None and not re.search(r"[א-ת]{2,}", re.sub(r"מחיר|ש\"ח|ש״ח|שקלים|שקל", "", text)):
