@@ -749,6 +749,17 @@ try:
         CREATE INDEX IF NOT EXISTS product_chat_drafts_user ON product_chat_drafts (user_id, status);
         ALTER TABLE product_chat_drafts ADD COLUMN IF NOT EXISTS force_new BOOLEAN NOT NULL DEFAULT FALSE;  -- he said it's another product
         ALTER TABLE product_chat_drafts ADD COLUMN IF NOT EXISTS review TEXT;  -- JSON: what he still has to fill in before it goes live
+        CREATE TABLE IF NOT EXISTS product_chat_questions (    -- the owner's questions about products already in the shop, one at a time
+            id          SERIAL PRIMARY KEY,
+            user_id     INT NOT NULL,
+            product_id  INT NOT NULL,
+            question    TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'waiting',          -- waiting / asked / done / skipped
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            asked_at    TIMESTAMPTZ,
+            done_at     TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS product_chat_questions_user ON product_chat_questions (user_id, status);
     """)
     # Catalog check (🩺): the last reports, and findings the admin marked "not a problem"
     init_cur.execute("""
@@ -10988,7 +10999,69 @@ def _pc_update_act(uid):
     act = _pc_actions.get(uid)
     if act and act["type"] in ("update", "update_pick", "update_ask") and time_module.time() - act["at"] < PC_UPDATE_MINUTES * 60:
         return act
-    return None
+    # An open question from the owner keeps its product "being updated" until he answers ("סיום" / "דלג")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT id, product_id FROM product_chat_questions WHERE user_id = %s AND status = 'asked'
+                     AND asked_at > NOW() - INTERVAL '3 days' ORDER BY asked_at DESC LIMIT 1;""", (uid,))
+    q = cur.fetchone()
+    cur.close(); conn.close()
+    if not q:
+        return None
+    return _pc_update_state(uid, q[1], question_id=q[0])
+
+def _pc_update_state(uid, pid, question_id=None):
+    """Starts "updating" a product: keeps what it looked like, so "בטל" can put it back."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute(f"SELECT {', '.join(_PC_SNAP_COLS)} FROM Products WHERE id = %s;", (pid,))
+    r = cur.fetchone()
+    cur.execute("SELECT category_id FROM product_categories WHERE product_id = %s;", (pid,))
+    cats = [x[0] for x in cur.fetchall()]
+    cur.close(); conn.close()
+    if not r:
+        return None
+    snap = dict(zip(_PC_SNAP_COLS, r))
+    snap["price"] = float(snap["price"]) if snap["price"] is not None else None
+    act = {"type": "update", "product_id": pid, "snapshot": snap, "cats": cats, "photos": [], "at": time_module.time(),
+           "question_id": question_id}
+    _pc_actions[uid] = act
+    return act
+
+PC_SKIP_WORDS = {"דלג", "תדלג", "לא יודע", "לא יודעת", "אין לי", "אחר כך", "אח\"כ", "לא עכשיו"}
+
+def _pc_question_done(uid, question_id, status="done"):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE product_chat_questions SET status = %s, done_at = NOW() WHERE id = %s AND status = 'asked';", (status, question_id))
+    conn.commit(); cur.close(); conn.close()
+
+def _pc_ask_next(uid):
+    """Sends the next waiting question, when none is open. The product it is about becomes "being updated",
+    so a photo, a barcode photo, a price or a new name he sends goes to that product."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT 1 FROM product_chat_questions WHERE user_id = %s AND status = 'asked' AND asked_at > NOW() - INTERVAL '3 days';", (uid,))
+    if cur.fetchone():
+        cur.close(); conn.close(); return
+    cur.execute("""UPDATE product_chat_questions SET status = 'asked', asked_at = NOW()
+                   WHERE id = (SELECT id FROM product_chat_questions WHERE user_id = %s AND status = 'waiting' ORDER BY id LIMIT 1)
+                   RETURNING id, product_id, question;""", (uid,))
+    q = cur.fetchone()
+    cur.execute("SELECT COUNT(*) FROM product_chat_questions WHERE user_id = %s AND status = 'waiting';", (uid,))
+    left = cur.fetchone()[0]
+    cur.execute("SELECT channel FROM product_chat WHERE user_id = %s AND sender = 'me' ORDER BY id DESC LIMIT 1;", (uid,))
+    ch = cur.fetchone()
+    conn.commit()
+    p = _pc_product_info(cur, q[1]) if q else None
+    cur.close(); conn.close()
+    if not q:
+        return
+    if not p:
+        _pc_question_done(uid, q[0], "skipped")
+        return _pc_ask_next(uid)
+    _pc_update_state(uid, p["id"], question_id=q[0])
+    more = f"\n(אחריה יש עוד {left} שאלות)" if left else ""
+    _pc_say(uid, "❓ שאלה על מוצר שכבר באתר:\n" + _pc_card(p) + f"\n\n{q[2]}\n\n"
+            "אפשר לשלוח תמונה של המוצר, תמונה של הברקוד, מחיר, או לכתוב מה לתקן. "
+            "כשהכול נכון כתוב \"סיום\". אם אין לך תשובה כתוב \"דלג\"." + more,
+            image_url=p["image"], product_id=p["id"], channel=ch[0] if ch else "web")
 
 def _pc_find_products(cur, query):
     """(product id, candidates) for what he wrote: a barcode, else the name."""
@@ -11031,9 +11104,7 @@ def _pc_begin_update(user, pid, channel):
     cur.close(); conn.close()
     with _pc_lock:
         _pc_gen[uid] += 1                          # no "what's missing" reminder for the old draft
-    snap = dict(zip(_PC_SNAP_COLS, r))
-    snap["price"] = float(snap["price"]) if snap["price"] is not None else None
-    _pc_actions[uid] = {"type": "update", "product_id": pid, "snapshot": snap, "cats": cats, "photos": [], "at": time_module.time()}
+    _pc_update_state(uid, pid)
     _audit(user, "product_chat_update_start", "product", pid, {"name": p["name"]})
     if d:
         if d["photos"]:
@@ -11045,7 +11116,8 @@ def _pc_begin_update(user, pid, channel):
             threading.Thread(target=_pc_correct, args=(user, pid, d["hint"], channel, True), daemon=True).start()
         return
     _pc_say(uid, "✏️ זה עדכון של מוצר שכבר באתר. מצאתי אותו:\n" + _pc_card(p) +
-            "\n\nמה לעדכן? שלח תמונה חדשה 📷, או כתוב מה לשנות (למשל \"השם: ...\", \"המחיר 24.90\", \"משקל 500 גרם\")."
+            "\n\nמה לעדכן? אפשר לשלוח כמו במוצר חדש: תמונה של המוצר 📷, תמונה של הברקוד 🔢 ומחיר. אבדוק הכול ואתקן גם את השם אם צריך."
+            "\nאפשר גם לכתוב מה לשנות (למשל \"השם: ...\", \"משקל 500 גרם\")."
             "\nכשתסיים כתוב \"סיום\". \"בטל\" מחזיר את המוצר למה שהיה.", image_url=p["image"], product_id=pid, channel=channel)
 
 def _pc_set_price(user, pid, price, old, channel):
@@ -11076,7 +11148,9 @@ def _pc_update_photo(user, url, codes, channel):
     own = (cur.fetchone() or [None])[0]
     cur.close(); conn.close()
     own_variants = set(_barcode_variants(own)) if own else set()
-    if (other and other != act["product_id"]) or (codes and own and not any(c in own_variants for c in codes)):
+    # A barcode of another product means he moved on, unless this product has no barcode yet (colours may share one)
+    if codes and ((own and not any(c in own_variants for c in codes)) or (not own and other and other != act["product_id"]
+                                                                          and not act.get("question_id"))):
         _pc_actions.pop(uid, None)                 # a photo of another product: he moved on
         _pc_say(uid, "סיימתי לעדכן את המוצר הקודם 👍", channel=channel)
         return False
@@ -11112,20 +11186,21 @@ def _pc_apply_update_photos(user, pid, channel):
         photo = (plain or shots)[0][0]
         code = next((c[0] for _d, c in shots if c), None)
         conn = get_conn(); cur = conn.cursor()
-        cur.execute("SELECT barcode FROM Products WHERE id = %s;", (pid,))
-        has_bc = (cur.fetchone() or [None])[0]
+        cur.execute("SELECT barcode, image_url FROM Products WHERE id = %s;", (pid,))
+        has_bc, has_image = cur.fetchone() or (None, None)
         notes = []
-        if code and not has_bc and not _pc_find_barcode(cur, code):
+        if code and not has_bc:       # another colour may share it: that's fine
             cur.execute("UPDATE Products SET barcode = %s WHERE id = %s;", (code, pid))
             notes.append(f"🔢 הוספתי ברקוד: {code}")
         conn.commit(); cur.close(); conn.close()
-        if plain or len(shots) == 1:
-            _pc_say(uid, "⏳ מסדר את התמונה החדשה…", channel=channel)
+        if plain or not has_image:
+            _pc_say(uid, "⏳ מסדר את התמונה ובודק את הפרטים…", channel=channel)
             url, wide = _pc_clean_photo(photo)
             conn = get_conn(); cur = conn.cursor()
             cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, pid))
             conn.commit(); cur.close(); conn.close()
             _audit(user, "product_chat_photo", "product", pid, {"image": url})
+            notes += _pc_update_check(user, pid, [d for d, _c in shots])
             conn = get_conn(); cur = conn.cursor()
             p = _pc_product_info(cur, pid)
             cur.close(); conn.close()
@@ -11135,12 +11210,60 @@ def _pc_apply_update_photos(user, pid, channel):
             threading.Thread(target=_pc_notify_update, args=(pid, user.get("name") or "", "תמונה חדשה", wide), daemon=True).start()
         elif notes:
             _audit(user, "product_chat_barcode", "product", pid, {"barcode": code})
-            _pc_say(uid, "\n".join(notes), product_id=pid, channel=channel)
+            _pc_say(uid, "\n".join(notes + ["הכול תקין? כתוב \"סיום\". אפשר גם לשלוח עוד שינוי."]), product_id=pid, channel=channel)
         else:
             _pc_say(uid, "זו תמונה של ברקוד, והברקוד כבר שמור במוצר. כדי להחליף את התמונה, שלח צילום של המוצר עצמו 📷", channel=channel)
     except Exception as e:
         print(f"[PRODUCT-CHAT] update photo failed: {e}")
         _pc_say(uid, "❌ לא הצלחתי להחליף את התמונה. אפשר לשלוח אותה שוב.", channel=channel)
+
+def _pc_update_check(user, pid, photos):
+    """After a new photo of an existing product: the AI reads the packaging like for a new product. A name that
+    isn't clear or easy to search for is replaced by a better one; missing details (size, units, description,
+    category, barcode) are filled in. Details already saved are not changed. Returns lines for the reply."""
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        return []
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        p = _pc_product_info(cur, pid)
+        cur.close(); conn.close()
+        hint = (f"זה עדכון של מוצר שכבר באתר. השם הנוכחי: \"{p['name']}\". אם הוא ברור, מדויק ונוח לחיפוש, החזר אותו בדיוק כמו שהוא. "
+                "אם לא (חסר סוג המוצר, המותג, הצבע/הטעם או הגודל, או שהוא זהה לשם של מוצר אחר), כתוב שם טוב יותר.")
+        ai = product_chat.analyze(photos, p["price"], hint, _flat_categories(), [], api_key)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] update check failed: {e}")
+        return []
+    sets, vals, notes = [], [], []
+    new = " ".join(str(ai.get("name") or "").split())[:300]
+    if new and new != p["name"] and new != "מוצר חדש" and ai.get("confidence") == "high":
+        sets.append("name = %s"); vals.append(new)
+        notes.append(f"📝 שיניתי את השם ל: {new}\n(היה: {p['name']}. לא נכון? כתוב \"השם: ...\")")
+    unit = ai.get("size_unit")
+    if not p["weight"] and unit in ("g", "ml") and ai.get("size_amount"):
+        sets += ["weight_grams = %s", "size_unit = %s"]; vals += [int(round(ai["size_amount"])), unit]
+        notes.append("⚖️ הוספתי משקל/נפח")
+    if not p["units"] and ai.get("units_per_package"):
+        sets.append("units_per_package = %s"); vals.append(int(ai["units_per_package"]))
+        notes.append(f"📦 הוספתי כמות באריזה: {ai['units_per_package']}")
+    if not p["description"] and ai.get("description"):
+        sets.append("notes = %s"); vals.append(ai["description"].strip()[:1000])
+    if not p["category_id"] and ai.get("category_id"):
+        sets.append("category_id = %s"); vals.append(ai["category_id"])
+        notes.append("🗂 הוספתי קטגוריה")
+    if not p["barcode"] and ai.get("barcode"):
+        sets.append("barcode = %s"); vals.append(ai["barcode"])
+        notes.append(f"🔢 הוספתי ברקוד: {ai['barcode']}")
+    if sets:
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute(f"UPDATE Products SET {', '.join(sets)} WHERE id = %s;", vals + [pid])
+        if not p["category_id"] and ai.get("category_id"):
+            cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, ai["category_id"]))
+        conn.commit(); cur.close(); conn.close()
+        _audit(user, "product_chat_update_check", "product", pid, {"name": new if new != p["name"] else None, "fields": len(sets)})
+    if ai.get("note") and (ai.get("needs_review") or ai.get("confidence") != "high"):
+        notes.append(f"🔎 {ai['note']}")
+    return notes
 
 def _pc_restore(user, act, channel):
     snap = act["snapshot"]
@@ -11199,8 +11322,17 @@ def _pc_update_text(user, text, low, channel):
         return _pc_pick_update(user, text, channel)
     # act["type"] == "update"
     act["at"] = time_module.time()
-    if low in PC_DONE_WORDS:
+    if act.get("question_id") and low in PC_SKIP_WORDS:
         _pc_actions.pop(uid, None)
+        _pc_question_done(uid, act["question_id"], "skipped")
+        _pc_say(uid, "בסדר, דילגתי 👍", channel=channel)
+        _pc_ask_next(uid)
+        return True
+    if low in PC_DONE_WORDS or low in PC_OK_WORDS:
+        _pc_actions.pop(uid, None)
+        if act.get("question_id"):
+            _pc_question_done(uid, act["question_id"])
+            threading.Timer(1.5, _pc_ask_next, args=(uid,)).start()
         conn = get_conn(); cur = conn.cursor()
         p = _pc_product_info(cur, act["product_id"])
         cur.close(); conn.close()
@@ -11210,6 +11342,9 @@ def _pc_update_text(user, text, low, channel):
     if low in PC_CANCEL_WORDS:
         _pc_actions.pop(uid, None)
         _pc_restore(user, act, channel)
+        if act.get("question_id"):
+            _pc_question_done(uid, act["question_id"], "skipped")
+            threading.Timer(1.5, _pc_ask_next, args=(uid,)).start()
         return True
     price = _pc_price(text)
     if price is not None and not re.search(r"[א-ת]{2,}", re.sub(r"מחיר|ש\"ח|ש״ח|שקלים|שקל", "", text)):
@@ -11335,6 +11470,40 @@ def product_chat_ask(body: ProductChatAsk, sess: dict = Depends(require_admin)):
     _pc_say(user_id, "❓ שאלה על מוצר שהעלית:\n" + _pc_card(p) + f"\n\n{q}\n\nכתוב לי את התשובה (למשל את השם או הקטגוריה הנכונים), "
             "או \"נכון\" אם הכול בסדר. אחרי שתענה, המוצר יעלה לאתר.", image_url=p["image"], product_id=p["id"], channel=channel)
     return {"ok": True}
+
+class ProductChatQuestion(BaseModel):
+    product_id: int
+    question: str
+
+class ProductChatQuestions(BaseModel):
+    items: List[ProductChatQuestion]
+
+@app.post("/api/product-chat/questions")
+def product_chat_questions(body: ProductChatQuestions, sess: dict = Depends(require_admin)):
+    """The owner's questions about products already in the shop (a missing barcode, a name that isn't clear).
+    Each goes to whoever added the product in the chat, one at a time: the next is sent after "סיום" or "דלג"."""
+    if not body.items or len(body.items) > 100:
+        raise HTTPException(status_code=400, detail="צריך בין שאלה אחת ל-100")
+    conn = get_conn(); cur = conn.cursor()
+    queued, missing, users = 0, [], set()
+    for it in body.items:
+        q = " ".join(str(it.question or "").split())[:500]
+        cur.execute("SELECT user_id FROM product_chat_drafts WHERE product_id = %s AND created_new ORDER BY id DESC LIMIT 1;", (it.product_id,))
+        r = cur.fetchone()
+        if not r or not q:
+            missing.append(it.product_id); continue
+        cur.execute("SELECT 1 FROM product_chat_questions WHERE product_id = %s AND status IN ('waiting', 'asked');", (it.product_id,))
+        if cur.fetchone():
+            cur.execute("UPDATE product_chat_questions SET question = question || ' ' || %s WHERE product_id = %s AND status IN ('waiting', 'asked');",
+                        (q, it.product_id))
+        else:
+            cur.execute("INSERT INTO product_chat_questions (user_id, product_id, question) VALUES (%s, %s, %s);", (r[0], it.product_id, q))
+        queued += 1; users.add(r[0])
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "product_chat_questions", "product", None, {"count": queued, "not_from_chat": missing})
+    for u in users:
+        _pc_ask_next(u)
+    return {"ok": True, "queued": queued, "not_from_chat": missing}
 
 class ProductChatText(BaseModel):
     text: str
