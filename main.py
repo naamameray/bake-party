@@ -7988,7 +7988,7 @@ def run_wolt_weekly_new_products(now=None, force=False):
             return {"skipped": "off"}
         if not force and (now.weekday() == 5 or not (WOLT_AGENT_HOURS[0] <= now.hour < WOLT_AGENT_HOURS[1])):
             return {"skipped": "quiet_hours"}
-        if not _email_configured():
+        if not _email_configured() and not (_wa_configured() and whatsapp_admin_number()):
             return {"skipped": "email_not_configured"}
         # Same default as the manual export: products added to the site since the shop connected to Wolt
         cur.execute("SELECT MIN(connected_at) FROM wolt_connection WHERE status = 'active';")
@@ -8046,7 +8046,7 @@ def run_wolt_weekly_new_products(now=None, force=False):
         photos_note = "התמונות גדולות מדי למייל ולכן לא צורפו. אפשר להוריד אותן מהעוזר לוולט באתר."
     lines = [(f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + " הקובץ המצורף מוכן לשליחה להדסה מוולט.",
              "המחיר בקובץ הוא המחיר באתר ועוד 30%, מעוגל למעלה (ל-.00, ל-.50 או ל-.90).",
-             "מה לעשות: להעביר את המייל הזה (עם הקובץ) לצוות הפלטפורמה של וולט."]
+             "מה לעשות: להעביר את הקובץ המצורף לצוות הפלטפורמה של וולט (הדסה)."]
     if no_image:
         lines.append(f"ל-{no_image} מוצרים אין תמונה בקובץ.")
     if photos_note:
@@ -8068,16 +8068,20 @@ def run_wolt_weekly_new_products(now=None, force=False):
             return {"skipped": "email_failed", "products": len(rows)}
         lines[0] = (f"נוסף לאתר מוצר חדש שעוד אין בוולט: {rows[0]['name']}." if len(rows) == 1 else f"נוספו לאתר {len(rows)} מוצרים חדשים שעוד אין בוולט.") + f" הקובץ נשלח ישר אל {wolt_to}, וזה העותק שלך."
         lines[2] = "אין צורך לעשות כלום."
-    for to in admins:
+    # WhatsApp first (the admin's number, WHATSAPP_NOTIFY_TO); email when WhatsApp isn't set up or refused it
+    # (Meta allows a business to write first only within 24 hours of the person's last message)
+    wa_to = whatsapp_admin_number() if _wa_configured() else ""
+    wa_ok = bool(wa_to) and send_whatsapp(wa_to, text="🛵 " + "\n".join(lines), document=(name, blob))
+    for to in ([] if wa_ok else admins):
         if _send_order_email(to, (f"🛵 מוצר חדש לוולט: {rows[0]['name']}" if len(rows) == 1 else f"🛵 {len(rows)} מוצרים חדשים לוולט – Bake & Party"), lines,
                              SITE_URL.rstrip("/") + "/wolt-helper", button="לעוזר וולט באתר", attachments=[(name, blob)]):
             sent += 1
-    if not sent and not wolt_to:
+    if not sent and not wolt_to and not wa_ok:
         return {"skipped": "email_failed", "products": len(rows)}
     conn = get_conn(); cur = conn.cursor()
     cur.execute("UPDATE Products SET wolt_exported_at = NOW() WHERE id = ANY(%s);", ([_pid_from_sku(r["sku"]) for r in rows],))
     conn.commit(); cur.close(); conn.close()
-    summary = {"products": len(rows), "without_image": no_image, "maybe_on_wolt": len(maybe), "emails": sent, "to_wolt": bool(wolt_to)}
+    summary = {"products": len(rows), "without_image": no_image, "maybe_on_wolt": len(maybe), "emails": sent, "whatsapp": wa_ok, "to_wolt": bool(wolt_to)}
     _audit(None, "wolt_weekly_new_products", "wolt", None, summary)
     return summary
 
@@ -8130,7 +8134,8 @@ def wolt_weekly_run_now(sess: dict = Depends(require_admin)):
              "too_many": f"נמצאו {r.get('products')} מוצרים \"חדשים\", יותר מדי: כנראה האתר לא רואה מה יש בוולט. לא נשלח כלום"}
     if r.get("skipped"):
         return {"ok": r["skipped"] == "nothing_new", "text": texts.get(r["skipped"], r["skipped"])}
-    return {"ok": True, "text": f"✓ נשלח מייל עם {r['products']} מוצרים חדשים" + (" לוולט, ועותק אלייך" if r.get("to_wolt") else ""), **r}
+    return {"ok": True, "text": f"✓ נשלחו {r['products']} מוצרים חדשים" + (" לוולט במייל" if r.get("to_wolt") else "")
+            + (", ואלייך בווטסאפ" if r.get("whatsapp") else (", ועותק אלייך במייל" if r.get("to_wolt") else " אלייך במייל")), **r}
 
 def _wolt_known():
     """What the last menu check saw on Wolt: (skus, names, items), or None when there is no check yet."""
