@@ -10525,14 +10525,11 @@ def _pc_is_owner_phone(user):
     return bool(owner and _wa_number((user or {}).get("phone")) == owner)
 
 def _pc_match(user):
-    """Look for the product in the shop (by barcode or name) before adding it: always for the owner (an admin
-    account, or whoever writes from the WHATSAPP_NOTIFY_TO number), for employees only when
+    """Look for the product in the shop (by barcode or name) before adding it: only when
     PRODUCT_CHAT_MATCH_EXISTING is on."""
-    user = user or {}
-    if PC_MATCH_EXISTING or user.get("role") == "admin":
-        return True
-    owner = whatsapp_admin_number()
-    return bool(owner and _wa_number(user.get("phone")) == owner)
+    # For now every photo is a new product for everyone, the owner too (she asked: no matching, no updates
+    # unless she writes "לעדכן"). PRODUCT_CHAT_MATCH_EXISTING=1 turns matching back on.
+    return PC_MATCH_EXISTING
 
 def _pc_check(user, channel):
     uid = user["user_id"]
@@ -10667,15 +10664,20 @@ def _pc_handle_photo(user, data, channel="web"):
     _pc_schedule(user, channel)
 
 PC_EXTRA_PHOTO_MINUTES = 4     # a photo without a barcode this soon after a product was added belongs to it
+# Off for now: products in a series (same barcode, same look) got each other's photos. Every photo starts a new
+# product. PRODUCT_CHAT_EXTRA_PHOTO=1 turns it back on.
+PC_EXTRA_PHOTO = _pc_flag("PRODUCT_CHAT_EXTRA_PHOTO")
 
 def _pc_extra_photo(user, url, data, channel, codes=()):
     """One more photo right after a product started or was added (e.g. the side with the ingredients and
     kashrut), while nothing new is being collected: it goes with that product, not a new one. The AI reads
     printed details from it into the description; a photo of a different product starts a new one.
     False = not that case, handle the photo as usual."""
+    if not PC_EXTRA_PHOTO:
+        return False
     uid = user["user_id"]
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND photos <> '[]';", (uid,))
+    cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND (photos <> '[]' OR price IS NOT NULL);", (uid,))
     collecting = cur.fetchone()
     cur.execute("""SELECT d.id, COALESCE(d.barcode, p.barcode) FROM product_chat_drafts d LEFT JOIN Products p ON p.id = d.product_id
                    WHERE d.user_id = %s AND ((d.status = 'processing' AND d.updated_at > NOW() - INTERVAL '2 minutes')
