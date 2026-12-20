@@ -2607,7 +2607,7 @@ _IMG_RE = re.compile(r"/images/([A-Za-z0-9_.-]+)")
 def _images_in_use(cur):
     """Every file name some record points to (plus the "-wide" Wolt copy of each)."""
     used = set()
-    for sql in ("SELECT image_url FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
+    for sql in ("SELECT image_url FROM Products", "SELECT suggested_image FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
                 "SELECT avatar_url FROM users", "SELECT image_url FROM order_items",
                 "SELECT url FROM photo_library", "SELECT original_url FROM photo_library",
                 "SELECT value FROM settings", # drafts that were replaced or skipped keep their files for two weeks only
@@ -4681,7 +4681,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
     cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out,
-                          staff_reviewed_at IS NOT NULL, suggested_image, suggested_image_source FROM Products
+                          staff_reviewed_at IS NOT NULL, suggested_image, suggested_image_source, created_at FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
     rows = cur.fetchall()
     uploads = {}
@@ -4704,6 +4704,7 @@ def staff_products(sess: dict = Depends(require_staff)):
             "active": not r[6], "barcode": r[7], "pending_by": r[8],
             "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9]),
             **({"suggested_image": r[12], "suggested_image_source": r[13]} if r[12] and sess.get("role") == "admin" else {}),
+            **({"created_at": r[14].isoformat()} if r[14] else {}),
             **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat(), "reviewed": bool(r[11])}
                if r[0] in uploads else {})} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
@@ -10915,26 +10916,62 @@ def _pc_suggest_image(pid, url, source=None):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("UPDATE Products SET suggested_image = %s, suggested_image_source = %s WHERE id = %s;", (local, src[:200], pid))
     conn.commit(); cur.close(); conn.close()
+    _pc_send_suggested_image(pid, local, src[:200])
 
 class SuggestedImageBody(BaseModel):
     use: bool      # True: the product gets the suggested photo; False: keep ours and drop the suggestion
 
-@app.post("/api/admin/products/{product_id}/suggested-image")
-def admin_suggested_image(product_id: int, body: SuggestedImageBody, sess: dict = Depends(require_admin)):
+def _apply_suggested_image(product_id, use, actor):
+    """Puts the suggested manufacturer photo on the product (use=True) or drops the suggestion.
+    Returns the product's photo after it, or None when there was no suggestion (already decided)."""
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT suggested_image, suggested_image_source, image_url FROM Products WHERE id = %s;", (product_id,))
     r = cur.fetchone()
     if not r or not r[0]:
         cur.close(); conn.close()
-        raise HTTPException(status_code=404, detail="אין תמונה מוצעת למוצר הזה")
-    if body.use:
+        return None
+    if use:
         cur.execute("""UPDATE Products SET image_url = %s, image_credit = %s, suggested_image = NULL, suggested_image_source = NULL
                        WHERE id = %s;""", (r[0], f"תמונה: {r[1]}" if r[1] else None, product_id))
     else:
         cur.execute("UPDATE Products SET suggested_image = NULL, suggested_image_source = NULL WHERE id = %s;", (product_id,))
     conn.commit(); cur.close(); conn.close()
-    _audit(sess, "product_suggested_image", "product", product_id, {"used": body.use, "was": r[2], "source": r[1]})
-    return {"ok": True, "image": r[0] if body.use else r[2]}
+    _audit(actor, "product_suggested_image", "product", product_id, {"used": use, "was": r[2], "source": r[1]})
+    return r[0] if use else (r[2] or "")
+
+@app.post("/api/admin/products/{product_id}/suggested-image")
+def admin_suggested_image(product_id: int, body: SuggestedImageBody, sess: dict = Depends(require_admin)):
+    img = _apply_suggested_image(product_id, body.use, sess)
+    if img is None:
+        raise HTTPException(status_code=404, detail="אין תמונה מוצעת למוצר הזה")
+    return {"ok": True, "image": img}
+
+def _pc_send_suggested_image(pid, local, src):
+    """WhatsApp to the owner: the manufacturer photo with two buttons, so she decides right there."""
+    to = whatsapp_admin_number()
+    if not to or not _wa_configured():
+        return False
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT name FROM Products WHERE id = %s;", (pid,)); r = cur.fetchone(); cur.close(); conn.close()
+    if not r:
+        return False
+    text = (f"🖼 מצאתי תמונה של היצרן{(' (' + src + ')') if src else ''} עבור:\n{r[0]}\n\n"
+            "להחליף אליה את התמונה שצילמו? אם לא תבחרי, נשארת התמונה שלנו (וההצעה מחכה גם באפליקציית המוצרים).")
+    body = {"messaging_product": "whatsapp", "to": to, "type": "interactive", "interactive": {
+        "type": "button",
+        "header": {"type": "image", "image": {"link": SITE_URL + local}},
+        "body": {"text": text[:1000]},
+        "action": {"buttons": [{"type": "reply", "reply": {"id": f"sugimg:use:{pid}", "title": "✅ להחליף"}},
+                               {"type": "reply", "reply": {"id": f"sugimg:skip:{pid}", "title": "להשאיר את שלנו"}}]}}}
+    try:
+        _wa_request("POST", f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages", body)
+        _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), "תמונת יצרן מוצעת: " + r[0][:40], True)
+        return True
+    except Exception as e:
+        detail = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
+        print(f"[WHATSAPP] suggested photo not sent: {detail}")
+        _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), "תמונת יצרן מוצעת: " + r[0][:40], False, detail)
+        return False
 
 # --- Search words: other names customers search by, for every product ---
 SEARCH_TERMS_AUTO_KEY = "search_terms_auto"     # set once the owner filled the catalogue: new products get theirs too
@@ -12116,6 +12153,17 @@ def _wa_handle(msg):
             _pc_handle_text(user, media["caption"], "whatsapp")
     elif kind == "text":
         _pc_handle_text(user, (msg.get("text") or {}).get("body"), "whatsapp")
+    elif kind == "interactive" and ((msg.get("interactive") or {}).get("button_reply") or {}).get("id", "").startswith("sugimg:"):
+        # the owner's answer to a manufacturer photo: only her (the admin, or the alerts number)
+        _, action, pid = msg["interactive"]["button_reply"]["id"].split(":", 2)
+        if user.get("role") != "admin" and number != whatsapp_admin_number():
+            return
+        img = _apply_suggested_image(int(pid), action == "use", {"user_id": user["user_id"], "name": user.get("name")})
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT name FROM Products WHERE id = %s;", (int(pid),)); r = cur.fetchone(); cur.close(); conn.close()
+        name = r[0] if r else "המוצר"
+        send_whatsapp(number, "כבר החלטת על התמונה של המוצר הזה 🙂" if img is None else
+                      (f"✅ התמונה של {name} הוחלפה לתמונת היצרן." if action == "use" else f"👍 נשארה התמונה שלנו ל{name}."))
     else:
         _pc_say(user["user_id"], "אני מבין רק תמונות והודעות כתובות 🙂\n\n" + PC_HELP, channel="whatsapp")
 
