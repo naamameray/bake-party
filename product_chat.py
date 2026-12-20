@@ -30,9 +30,10 @@ ANALYZE_SCHEMA = {
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
         "note": _nullable("string"),
         "needs_review": {"type": "boolean"},
+        "colors": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["product_photo_index", "barcode", "name", "category_id", "second_category_id", "size_amount",
-                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review"],
+                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review", "colors"],
     "additionalProperties": False,
 }
 
@@ -63,7 +64,13 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
 - needs_review: true only when the product page would likely be wrong without a person checking: you are not
   sure what the product is, the name or size you wrote is a guess, or the photo doesn't show the product.
   A remark that is only about the category choice, or a barcode you could not read fully (leave it null), is a
-  note, not a reason for review: false."""
+  note, not a reason for review: false.
+- colors: when the photos show the SAME consumable product in several colours that are each sold separately, so a
+  customer would pick a colour (e.g. edible markers / food pens, food colouring gels or powders, sprinkles,
+  chocolate melts, edible glitter, candles in several colours), list every colour you can see, in short Hebrew
+  ("אדום", "כחול", "זהב"), one per item, no duplicates. Then the name should not include a single colour.
+  Empty list for everything else: one colour only, a mixed-colour pack sold as one item, tools, trays, pans,
+  moulds, cutters, plates, and sugar paste / fondant (it is sold by numbers and letters, handled separately)."""
 
 
 CORRECTION_SCHEMA = {
@@ -77,10 +84,11 @@ CORRECTION_SCHEMA = {
         "size_unit": {"anyOf": [{"type": "string", "enum": ["g", "ml", "none"]}, {"type": "null"}]},
         "units_per_package": _nullable("integer"),
         "description": _nullable("string"),
+        "colors": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]},
         "reply": {"type": "string"},
     },
     "required": ["is_correction", "name", "category_id", "price", "size_amount", "size_unit",
-                 "units_per_package", "description", "reply"],
+                 "units_per_package", "description", "colors", "reply"],
     "additionalProperties": False,
 }
 
@@ -88,7 +96,8 @@ CORRECTION_PROMPT = """You help the father of a shop owner add products to the s
 A product was just added (details below). He wrote a message. If it asks to change something in that product,
 set is_correction true and fill ONLY the fields that change (everything else null):
 name, category_id (only an id from the list), price (in shekels), size_amount + size_unit (g / ml / none),
-units_per_package, description.
+units_per_package, description, colors (the full new list of colours the customer chooses from; [] removes the
+choice; null if he didn't talk about colours).
 reply: one short, warm Hebrew sentence that says what you changed, or, if the message isn't a correction,
 a short Hebrew answer that reminds him how to add a product (photo of the product, photo of the barcode, price)."""
 
@@ -153,6 +162,8 @@ def analyze(photos, price, hint, categories, examples, api_key=None):
         out["product_photo_index"] = 0
     bc = "".join(ch for ch in str(out.get("barcode") or "") if ch.isdigit())
     out["barcode"] = bc if 8 <= len(bc) <= 14 else None
+    if not isinstance(out.get("colors"), list):
+        out["colors"] = []
     return out
 
 
