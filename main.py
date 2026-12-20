@@ -142,7 +142,9 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_credit TEXT;")
     # JSON list of colours the customer picks from (edible pens, sugar paste...); NULL = no choice
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS color_options TEXT;")
-    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")   # JSON: the colours that ran out
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")
+    # The owner's weekly second look at what employees added: when she marked it checked
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS staff_reviewed_at TIMESTAMPTZ;")   # JSON: the colours that ran out
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON Products(barcode);")
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -4653,9 +4655,19 @@ def staff_products(sess: dict = Depends(require_staff)):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
-    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out FROM Products
+    cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out,
+                          staff_reviewed_at IS NOT NULL FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
-    rows = cur.fetchall(); cur.close(); conn.close()
+    rows = cur.fetchall()
+    uploads = {}
+    if sess.get("role") == "admin":
+        # Who added it in the product chat (employees only) and when: the owner's weekly check
+        cur.execute("""SELECT DISTINCT ON (d.product_id) d.product_id, u.name, d.created_at
+                       FROM product_chat_drafts d JOIN users u ON u.id = d.user_id
+                       WHERE d.created_new AND d.product_id IS NOT NULL AND u.role <> 'admin'
+                       ORDER BY d.product_id, d.id;""")
+        uploads = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    cur.close(); conn.close()
     def main_of(cid):
         seen = set()
         while cid in cats and cats[cid]["parent"] and cid not in seen:
@@ -4665,7 +4677,9 @@ def staff_products(sess: dict = Depends(require_staff)):
     out = [{"id": r[0], "name": r[1], "price": float(r[2]), "in_stock": (r[3] or 0) > 0, "image": r[4] or None,
             "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
             "active": not r[6], "barcode": r[7], "pending_by": r[8],
-            "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9])} for r in rows]
+            "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9]),
+            **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat(), "reviewed": bool(r[11])}
+               if r[0] in uploads else {})} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
@@ -4742,11 +4756,13 @@ def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_sta
            "inactive": "UPDATE Products SET hidden = TRUE WHERE id = ANY(%s) RETURNING id;",
            "in_stock": "UPDATE Products SET stock_quantity = 100 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) <= 0 RETURNING id;",
            "out_of_stock": "UPDATE Products SET stock_quantity = 0 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) > 0 RETURNING id;",
-           "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;"}.get(body.action)
+           "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;",
+           "reviewed": "UPDATE Products SET staff_reviewed_at = NOW() WHERE id = ANY(%s) RETURNING id;",
+           "unreviewed": "UPDATE Products SET staff_reviewed_at = NULL WHERE id = ANY(%s) RETURNING id;"}.get(body.action)
     if not sql:
         raise HTTPException(status_code=400, detail="פעולה לא מוכרת")
-    if body.action == "delete" and sess.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="רק המנהלת יכולה למחוק מוצרים")
+    if body.action in ("delete", "reviewed", "unreviewed") and sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="רק המנהלת יכולה למחוק מוצרים" if body.action == "delete" else "רק למנהלת")
     conn = get_conn(); cur = conn.cursor()
     cur.execute(sql, (ids,))
     changed = [r[0] for r in cur.fetchall()]
@@ -10365,6 +10381,10 @@ PC_HELP = ("שלום! 👋 כך מוסיפים מוצר:\n"
            "✏️ לעדכן מוצר שכבר באתר? כתוב \"לעדכן\" ואת שם המוצר או הברקוד, ואז שלח תמונה חדשה או מה לשנות.")
 _pc_lock = threading.Lock()
 _pc_gen = defaultdict(int)          # user_id -> counter of inputs, so only the last input's timer acts
+# WhatsApp photos still downloading, per sender number. The price (a text) arrives faster than the photo sent
+# before it, so the product waits for them: otherwise its last photo starts the next product.
+_pc_wa_inflight = defaultdict(int)
+_pc_wa_skipped = {}                 # sender number -> the user whose check waited for a photo
 _pc_actions = {}                    # user_id -> {"type": "update_price", ...} waiting for "כן"
 _pc_hits = defaultdict(list)
 
@@ -10424,6 +10444,10 @@ def _pc_schedule(user, channel):
         time_module.sleep(PC_WAIT_SECONDS)
         if _pc_gen[user["user_id"]] != gen:
             return
+        n = _wa_number(user.get("phone")) if channel == "whatsapp" else ""
+        if n and _pc_wa_inflight[n] > 0:
+            _pc_wa_skipped[n] = user     # a photo is on its way; the check runs again once it lands
+            return
         _pc_check(user, channel)
     threading.Thread(target=later, daemon=True).start()
 
@@ -10435,6 +10459,8 @@ def _pc_flag(name):
 
 PC_MATCH_EXISTING = _pc_flag("PRODUCT_CHAT_MATCH_EXISTING")
 PC_QUESTIONS = _pc_flag("PRODUCT_CHAT_QUESTIONS")
+# Look the barcode up on the web (Claude web search) before naming the product. PRODUCT_CHAT_WEB_LOOKUP=0 turns it off.
+PC_WEB_LOOKUP = os.environ.get("PRODUCT_CHAT_WEB_LOOKUP", "1").strip().lower() not in ("0", "false", "no", "off")
 
 def _pc_match(user):
     """Look for the product in the shop (by barcode or name) before adding it: always for the owner (an admin
@@ -10886,7 +10912,14 @@ def _pc_process(draft_id, user, channel):
         examples = [f"{n} — {c}" for n, c in cur.fetchall()]
         cur.close(); conn.close()
         categories = _flat_categories()
-        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key)
+        web = None
+        if barcode and PC_WEB_LOOKUP:
+            # The name stores use for this barcode, so customers who search for it find it
+            try:
+                web = product_chat.web_lookup(barcode, api_key)
+            except Exception as e:
+                print(f"[PRODUCT-CHAT] web lookup failed: {e}")
+        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key, web=web)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
         existing = None if force_new or not _pc_match(user) else _pc_find_barcode(cur, barcode)
@@ -10947,9 +10980,9 @@ def _pc_process(draft_id, user, channel):
             msg = "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר.\n" + _pc_card(p)
         _pc_say(uid, msg, image_url=url, product_id=pid, channel=channel)
         if he_answers:
-            # The owner hears about it once it's complete (or sees it waiting in the app)
-            threading.Thread(target=push_to_admins, args=("⏳ מוצר מהצ'אט מחכה לפרטים", f"{who}: {name[:50]} · {texts[0][:60]}", "/app#pending"),
-                             daemon=True).start()
+            # The owner hears why it's waiting (WhatsApp + email), and again once he completes it
+            threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
+                             kwargs={"reasons": texts, "waiting_for": who}, daemon=True).start()
         else:
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
                              kwargs={"reasons": texts, "auto": not is_admin and not needs_review}, daemon=True).start()
@@ -11088,8 +11121,9 @@ def _pc_wolt_lines(p):
         lines.append(f"גודל: {_pc_size_text(p)}")
     return lines
 
-def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False):
-    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up."""
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None):
+    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up.
+    waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
     cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
@@ -11097,13 +11131,19 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     cur.close(); conn.close()
     if not p:
         return
-    title = "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else "")
+    title = ("⏳ מוצר מהצ'אט מחכה לפרטים" if waiting_for else "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else ""))
     try:
         push_to_admins(title, f"{who}: {p['name'][:60]} · ₪{p['price']:.2f}", "/app#pending" if p["pending"] else "/wolt-helper")
     except Exception as e:
         print(f"[PRODUCT-CHAT] push failed: {e}")
     lines = _pc_wolt_lines(p)
-    if p["pending"]:
+    if waiting_for and p["pending"]:
+        lines[0] = "מוצר חדש מהצ'אט מחכה להשלמת פרטים:"
+        lines.insert(1, f"⏳ המוצר עוד לא באתר: ביקשתי מ{waiting_for} להשלים פרטים. כשישלים, הוא יעלה לבד ותקבלי הודעה. "
+                        "אפשר גם לאשר או לתקן בעצמך באפליקציית המוצרים.")
+        for i, r in enumerate(reasons or []):
+            lines.insert(2 + i, f"• מה לא ברור: {r}")
+    elif p["pending"]:
         lines.insert(1, "⏳ המוצר מחכה לאישור שלך באפליקציית המוצרים לפני שהוא מופיע באתר.")
         for i, r in enumerate(reasons or []):
             lines.insert(2 + i, f"• למה לבדוק: {r}")
@@ -11121,7 +11161,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     except OSError:
         pass
     for to in emails:
-        _send_order_email(to, f"מוצר חדש: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
+        _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp_admin_number():
         send_whatsapp(whatsapp_admin_number(), "\n".join(lines[:-1]), wide_url)
@@ -11980,6 +12020,10 @@ async def whatsapp_webhook(request: Request):
                     _wa_seen[m["id"]] = now
                     msgs.append(m)
     if msgs:
+        photos = [_wa_number(m.get("from")) for m in msgs if m.get("type") == "image"]
+        with _pc_lock:
+            for n in photos:
+                _pc_wa_inflight[n] += 1
         def run():
             for m in msgs:                                       # in order: a photo before its caption's price
                 try:
@@ -11987,6 +12031,14 @@ async def whatsapp_webhook(request: Request):
                 except Exception as e:
                     print(f"[WHATSAPP] handling a message failed: {e}")
                     _log_notify("whatsapp", "צ'אט המוצרים", "טיפול בהודעה נכנסת", False, str(e)[:200])
+                finally:
+                    if m.get("type") == "image":
+                        n = _wa_number(m.get("from"))
+                        with _pc_lock:
+                            _pc_wa_inflight[n] = max(0, _pc_wa_inflight[n] - 1)
+                            user = _pc_wa_skipped.pop(n, None) if _pc_wa_inflight[n] == 0 else None
+                        if user:
+                            _pc_schedule(user, "whatsapp")    # the check a text skipped while it was downloading
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
 
