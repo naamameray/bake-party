@@ -10678,7 +10678,8 @@ def _pc_extra_photo(user, url, data, channel, codes=()):
     cur.execute("SELECT 1 FROM product_chat_drafts WHERE user_id = %s AND status = 'collecting' AND photos <> '[]';", (uid,))
     collecting = cur.fetchone()
     cur.execute("""SELECT d.id, COALESCE(d.barcode, p.barcode) FROM product_chat_drafts d LEFT JOIN Products p ON p.id = d.product_id
-                   WHERE d.user_id = %s AND (d.status = 'processing' OR (d.status = 'done' AND d.created_new))
+                   WHERE d.user_id = %s AND ((d.status = 'processing' AND d.updated_at > NOW() - INTERVAL '2 minutes')
+                                             OR (d.status = 'done' AND d.created_new))
                    AND d.created_at > NOW() - (%s || ' minutes')::interval ORDER BY d.id DESC LIMIT 1;""",
                 (uid, str(PC_EXTRA_PHOTO_MINUTES)))
     r = cur.fetchone(); cur.close(); conn.close()
@@ -10698,9 +10699,13 @@ def _pc_extra_photo_apply(user, draft_id, url, data, channel):
     pid = None
     for _ in range(60):                       # the product may still be on its way (about half a minute)
         conn = get_conn(); cur = conn.cursor()
-        cur.execute("SELECT status, product_id FROM product_chat_drafts WHERE id = %s;", (draft_id,))
-        st, pid = cur.fetchone() or (None, None); cur.close(); conn.close()
+        cur.execute("""SELECT status, product_id, updated_at < NOW() - INTERVAL '2 minutes'
+                       FROM product_chat_drafts WHERE id = %s;""", (draft_id,))
+        st, pid, stale = cur.fetchone() or (None, None, True); cur.close(); conn.close()
         if st != "processing":
+            break
+        if stale:                             # stuck (e.g. the server restarted mid-way): don't hold the photo
+            pid = None
             break
         time_module.sleep(2)
     def as_new():
@@ -11448,7 +11453,7 @@ def _pc_wolt_lines(p):
     return lines
 
 def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None, whatsapp=True):
-    """Push + email with the Wolt-sized photo attached, and WhatsApp when it's set up.
+    """Push, and WhatsApp with the Wolt-sized photo when it's set up (email only when WhatsApp isn't).
     waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
@@ -11486,7 +11491,8 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
             attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
     except OSError:
         pass
-    for to in emails:
+    # WhatsApp (or the bot's own reply to her) already carries the details and the Wolt photo: no email then
+    for to in ([] if whatsapp_admin_number() else emails):
         _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp and whatsapp_admin_number():
@@ -12072,7 +12078,7 @@ def _pc_notify_update(pid, who, what, wide_url=None):
             attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
     except OSError:
         pass
-    for to in emails:
+    for to in ([] if whatsapp_admin_number() else emails):          # WhatsApp carries it: no email then
         _send_order_email(to, f"תמונה חדשה: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp_admin_number():
