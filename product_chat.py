@@ -45,7 +45,9 @@ TERMS_RULES = """other words and names customers might type in the site search t
   sprinkles: "ספרינקלס", "סוכריות קישוט", "נונפרל"), the English name and the brand in English and in Hebrew letters,
   common misspellings (e.g. "פונדנט" / "פודנט", "שוקלד"), singular and plural, and what it is used for when people
   search by that ("לעוגת יום הולדת", "לקאפקייקס"). 6 to 12 short terms, one to three words each, in Hebrew mostly,
-  no duplicates, nothing misleading (no other brands, flavours, colours or sizes than this product has)."""
+  no duplicates, nothing misleading (no other brands, flavours, colours or sizes than this product has).
+  Include dietary words that are printed on the packaging, because people search by them ("ללא גלוטן", "פרווה",
+  "טבעוני", "ללא סוכר"), and never one that isn't printed."""
 
 ANALYZE_PROMPT = """You add new products to the catalogue of Bake & Party, a family baking and party supply shop in Israel.
 The shop owner's father photographed a new product on the shelf. You get the photos (numbered from 0) and the price.
@@ -66,7 +68,12 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
 - units_per_package: how many pieces are in the package when it is printed or obvious (e.g. 12 candles,
   100 cupcake liners), otherwise null.
 - description: one or two short, plain Hebrew sentences for the product page (what it is and what it is used for),
-  based only on what is visible. No prices, no made-up claims about kashrut, allergens or origin.
+  based only on what is visible. No prices. Then, on a new line, every one of these that is PRINTED on the packaging
+  in the photos, copied as printed, never guessed or inferred from the product type: kashrut and its certifier
+  (e.g. "כשר בד\"ץ ..."), חלבי / פרווה / בשרי, ללא גלוטן, טבעוני, ללא סוכר / ללא תוספת סוכר, ללא חלב, ללא אגוזים,
+  allergens ("מכיל: ...", "עלול להכיל: ..."), country of origin ("ארץ ייצור: ..."), storage and shelf life notes
+  ("לשמור במקום קריר ויבש"). Write them as a short list joined with " · ". Leave out anything you can't read clearly.
+  If none are printed or readable, add nothing (never write "לא כשר" or "מכיל גלוטן" because it isn't printed).
 - confidence: "high" when the product, size and category are clear; "medium" when partly unsure; "low" when you
   could not read the packaging well.
 - note: a short Hebrew note for the shop owner when something should be checked (an unclear size, a category
