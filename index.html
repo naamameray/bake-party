@@ -1348,13 +1348,15 @@
             if (!words.length) return [];
             const scored = [];
             allProducts.forEach(p => {
-                const name = normalize(p.name), hay = name + ' ' + normalize(p.category) + ' ' + normalize(p.notes);
-                const nameWords = name.split(' ');
+                // search_terms: other names for it (English, slang, common misspellings), written by the AI
+                const name = normalize(p.name), terms = normalize(p.search_terms), hay = name + ' ' + normalize(p.category) + ' ' + normalize(p.notes);
+                const nameWords = name.split(' '), allWords = terms ? nameWords.concat(terms.replace(/,/g, ' ').split(' ')) : nameWords;
                 let score = 0;
                 for (const w of words) {
                     if (name.includes(w)) score += name.startsWith(w) ? 4 : 3;
+                    else if (terms.includes(w)) score += 2.5;
                     else if (hay.includes(w)) score += 1;
-                    else if (w.length >= 3 && nameWords.some(nw => Math.abs(nw.length - w.length) <= 1 && getEditDistance(w, nw) <= 1)) score += 2;
+                    else if (w.length >= 3 && allWords.some(nw => Math.abs(nw.length - w.length) <= 1 && getEditDistance(w, nw) <= 1)) score += 2;
                     else return;      // every word must match
                 }
                 scored.push([score + (p.in_stock ? 0.5 : 0), p]);
@@ -2373,6 +2375,7 @@
                             <label class="ef-field"><span>קטגוריה נוספת</span><select id="edit-detail-cat2" class="cat-combo">${opts}</select></label>
                         </div>
                         <label class="ef-field"><span>הערות / תיאור</span><textarea id="edit-detail-notes" rows="2" placeholder="לא חובה">${esc(p.notes || '')}</textarea></label>
+                        <label class="ef-field"><span>מילות חיפוש (שמות נוספים, מופרדים בפסיק)</span><textarea id="edit-detail-terms" rows="2" placeholder="למשל: ספרינקלס, סוכריות קישוט">${esc(p.search_terms || '')}</textarea></label>
                         <input type="file" id="edit-detail-file" accept="image/*" hidden>
                         <input type="file" id="edit-detail-camera" accept="image/*" capture="environment" hidden>
                         <div class="ef-actions">
@@ -2629,7 +2632,7 @@
                     size_unit: v('edit-detail-unit') || 'g',
                     units_per_package: v('edit-detail-units') ? parseInt(v('edit-detail-units')) : null,
                     barcode: v('edit-detail-barcode').trim() || null,
-                    category_ids, notes: v('edit-detail-notes').trim() || null,
+                    category_ids, notes: v('edit-detail-notes').trim() || null, search_terms: v('edit-detail-terms').trim(),
                     stock_quantity: document.getElementById('edit-detail-stock').checked ? 100 : 0 };
                 if (editPendingImage) { body.image_url = editPendingImage; body.image_credit = editPendingCredit; }
                 else if (editPendingFile) { body.image_url = await uploadImage(editPendingFile, false); body.image_credit = null; }

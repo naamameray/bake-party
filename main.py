@@ -144,7 +144,12 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS color_options TEXT;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS colors_out TEXT;")
     # The owner's weekly second look at what employees added: when she marked it checked
-    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS staff_reviewed_at TIMESTAMPTZ;")   # JSON: the colours that ran out
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS staff_reviewed_at TIMESTAMPTZ;")
+    # Other names customers search by (comma separated, made by the AI; '' = done and nothing to add)
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS search_terms TEXT;")
+    # A manufacturer / importer photo found by the barcode, waiting for the admin to pick it or not
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS suggested_image TEXT;")
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS suggested_image_source TEXT;")   # JSON: the colours that ran out
     init_cur.execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON Products(barcode);")
     init_cur.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -2874,6 +2879,20 @@ def _colors_out(raw, colors_raw):
     have = _colors(colors_raw)
     return [c for c in have if isinstance(vals, list) and c in vals]
 
+def _search_terms(vals, name=""):
+    """A list (or comma separated text) of search words -> clean comma separated text: no duplicates, nothing
+    that is already the product's name, short. '' when there's nothing."""
+    if isinstance(vals, str):
+        vals = re.split(r"[,\n،]+", vals)
+    out, seen, nm = [], set(), " ".join(str(name or "").split()).lower()
+    for v in vals if isinstance(vals, list) else []:
+        v = " ".join(str(v or "").replace(",", " ").split())[:40]
+        k = v.lower()
+        if len(v) < 2 or k in seen or k == nm:
+            continue
+        seen.add(k); out.append(v)
+    return ", ".join(out[:15])
+
 def _colors_json(vals):
     c = _colors(vals if isinstance(vals, list) else [])
     return json.dumps(c, ensure_ascii=False) if c else None
@@ -2909,6 +2928,7 @@ def _serialize_products(rows):
             "size_unit": (p[16] if len(p) > 16 else None) or "g",
             "colors": _colors(p[17]) if len(p) > 17 else [],
             "colors_out": _colors_out(p[18], p[17]) if len(p) > 18 else [],
+            "search_terms": (p[19] or "") if len(p) > 19 else "",
         })
     return data
 
@@ -2954,7 +2974,7 @@ def get_products():
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out, p.search_terms
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2972,7 +2992,7 @@ def get_new_products(limit: int = 8):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url,
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out, p.search_terms
         FROM Products p
         LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.category_id IS NOT NULL AND NOT p.hidden
@@ -2997,7 +3017,7 @@ def get_category_products(category_id: int):
         SELECT p.id, p.name, p.price, p.stock_quantity, c.name, p.image_url, 
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
-               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out
+               p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.size_unit, p.color_options, p.colors_out, p.search_terms
         FROM Products p 
         LEFT JOIN Categories c ON p.category_id = c.id 
         WHERE p.category_id IN (SELECT id FROM subtree) 
@@ -3025,6 +3045,7 @@ class ProductUpdateBody(BaseModel):
     barcode: Optional[str] = None
     notes: Optional[str] = None
     colors: Optional[List[str]] = None       # [] removes the colour choice
+    search_terms: Optional[str] = None       # other names for the site search, comma separated
 
 
 @app.get("/api/admin/products")
@@ -3039,8 +3060,8 @@ def admin_list_products(search: str = "", only_unsorted: bool = False,
         # By name, or by barcode / supplier item code (saved from supplier invoices).
         # Every word must appear, in any order ("שוקולד מריר" finds "מריר שוקולד 70%").
         for w in search.split()[:8]:
-            conditions.append("(p.name ILIKE %s OR p.barcode LIKE %s OR p.supplier_sku ILIKE %s)")
-            params += [f"%{w}%", f"%{w}%", f"%{w}%"]
+            conditions.append("(p.name ILIKE %s OR p.barcode LIKE %s OR p.supplier_sku ILIKE %s OR p.search_terms ILIKE %s)")
+            params += [f"%{w}%", f"%{w}%", f"%{w}%", f"%{w}%"]
     if only_unsorted:
         conditions.append("p.category_id IS NULL")
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
@@ -3087,6 +3108,8 @@ def admin_update_product(product_id: int, body: ProductUpdateBody, sess: dict = 
     if "barcode" in fields:
         # Digits only (spaces or dashes typed by hand would stop the barcode search from finding it)
         fields["barcode"] = "".join(ch for ch in str(fields["barcode"] or "") if ch.isdigit())[:40] or None
+    if "search_terms" in fields:
+        fields["search_terms"] = _search_terms(fields["search_terms"] or "", fields.get("name") or "")
     if "colors" in fields:
         fields["color_options"] = _colors_json(fields.pop("colors") or [])
         if fields["color_options"]:
@@ -3230,7 +3253,7 @@ def get_product_detail(product_id: int):
                p.category_id, p.weight_grams, p.units_per_package, p.notes,
                (SELECT array_agg(category_id) FROM product_categories WHERE product_id = p.id),
                p.is_on_sale, p.sale_price, p.sale_label, p.image_credit, p.barcode, p.hidden, p.size_unit,
-               p.pending_by IS NOT NULL, p.color_options, p.colors_out
+               p.pending_by IS NOT NULL, p.color_options, p.colors_out, p.search_terms
         FROM Products p LEFT JOIN Categories c ON p.category_id = c.id
         WHERE p.id = %s;
         """,
@@ -3259,6 +3282,7 @@ def get_product_detail(product_id: int):
         "pending": bool(r[18]),     # added by an employee, waiting for the admin's approval
         "colors": _colors(r[19]),   # the customer picks one when ordering
         "colors_out": _colors_out(r[20], r[19]),   # those that ran out (shown, can't be picked)
+        "search_terms": r[21] or "",   # other names the site search finds it by
         "has_stock": r[3] > 0,      # the stock itself, also for an inactive / waiting product (the edit form)
     }
 
@@ -3844,6 +3868,7 @@ async def _start_background_jobs():
     asyncio.create_task(_wolt_items_loop())
     asyncio.create_task(_wolt_weekly_loop())
     asyncio.create_task(_social_loop())
+    asyncio.create_task(_search_terms_loop())
     _lib_kick()     # read the names of library photos that weren't read yet
 
 class PushSubBody(BaseModel):
@@ -4656,7 +4681,7 @@ def staff_products(sess: dict = Depends(require_staff)):
     cur.execute("SELECT id, name, parent_id, sort_order FROM Categories;")
     cats = {r[0]: {"name": r[1], "parent": r[2], "sort": r[3] or 0} for r in cur.fetchall()}
     cur.execute("""SELECT id, name, price, stock_quantity, image_url, category_id, hidden, barcode, pending_by, color_options, colors_out,
-                          staff_reviewed_at IS NOT NULL FROM Products
+                          staff_reviewed_at IS NOT NULL, suggested_image, suggested_image_source FROM Products
                    WHERE category_id IS NOT NULL ORDER BY COALESCE(sort_order, id), id;""")
     rows = cur.fetchall()
     uploads = {}
@@ -4678,6 +4703,7 @@ def staff_products(sess: dict = Depends(require_staff)):
             "category_id": r[5], "category": cats.get(r[5], {}).get("name"), "main_id": main_of(r[5]),
             "active": not r[6], "barcode": r[7], "pending_by": r[8],
             "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9]),
+            **({"suggested_image": r[12], "suggested_image_source": r[13]} if r[12] and sess.get("role") == "admin" else {}),
             **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat(), "reviewed": bool(r[11])}
                if r[0] in uploads else {})} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
@@ -10874,6 +10900,118 @@ def _pc_clean_photo(data):
         f.write(out["wide"])
     return f"/images/{base}.jpg", f"/images/{base}-wide.jpg"
 
+def _pc_suggest_image(pid, url, source=None):
+    """Downloads the manufacturer's photo found for the barcode and keeps it as a suggestion on the product.
+    The admin sees it in the staff app and picks it or not; the photo they took stays until then."""
+    import urllib.parse
+    try:
+        data = _fetch_image(url)
+        local = _save_image_bytes(data)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] manufacturer photo not saved ({url}): {e}")
+        return
+    host = urllib.parse.urlparse(str(source or url)).hostname or ""
+    src = (host[4:] if host.startswith("www.") else host) or str(source or "")[:120]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE Products SET suggested_image = %s, suggested_image_source = %s WHERE id = %s;", (local, src[:200], pid))
+    conn.commit(); cur.close(); conn.close()
+
+class SuggestedImageBody(BaseModel):
+    use: bool      # True: the product gets the suggested photo; False: keep ours and drop the suggestion
+
+@app.post("/api/admin/products/{product_id}/suggested-image")
+def admin_suggested_image(product_id: int, body: SuggestedImageBody, sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT suggested_image, suggested_image_source, image_url FROM Products WHERE id = %s;", (product_id,))
+    r = cur.fetchone()
+    if not r or not r[0]:
+        cur.close(); conn.close()
+        raise HTTPException(status_code=404, detail="אין תמונה מוצעת למוצר הזה")
+    if body.use:
+        cur.execute("""UPDATE Products SET image_url = %s, image_credit = %s, suggested_image = NULL, suggested_image_source = NULL
+                       WHERE id = %s;""", (r[0], f"תמונה: {r[1]}" if r[1] else None, product_id))
+    else:
+        cur.execute("UPDATE Products SET suggested_image = NULL, suggested_image_source = NULL WHERE id = %s;", (product_id,))
+    conn.commit(); cur.close(); conn.close()
+    _audit(sess, "product_suggested_image", "product", product_id, {"used": body.use, "was": r[2], "source": r[1]})
+    return {"ok": True, "image": r[0] if body.use else r[2]}
+
+# --- Search words: other names customers search by, for every product ---
+SEARCH_TERMS_AUTO_KEY = "search_terms_auto"     # set once the owner filled the catalogue: new products get theirs too
+_terms_job = {"running": False, "done": 0, "total": 0, "error": None}
+_terms_lock = threading.Lock()
+
+def run_search_terms_fill(max_products=None):
+    """Writes search words for products that have none yet, ~30 per AI call. Stops on the first AI error."""
+    with _terms_lock:
+        if _terms_job["running"]:
+            return
+        _terms_job.update(running=True, done=0, error=None)
+    try:
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise RuntimeError("ה-AI לא מוגדר בשרת (ANTHROPIC_API_KEY)")
+        import product_chat
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM Products WHERE search_terms IS NULL AND category_id IS NOT NULL;")
+        _terms_job["total"] = min(cur.fetchone()[0], max_products or 10**9)
+        skipped = [0]
+        while _terms_job["done"] < _terms_job["total"]:
+            cur.execute("""SELECT p.id, p.name, c.name, p.notes FROM Products p LEFT JOIN Categories c ON c.id = p.category_id
+                           WHERE p.search_terms IS NULL AND p.category_id IS NOT NULL AND p.id <> ALL(%s)
+                           ORDER BY p.hidden, p.id LIMIT 30;""", (skipped,))
+            rows = cur.fetchall()
+            if not rows:
+                break
+            got = product_chat.search_terms_batch(
+                [{"id": r[0], "name": r[1], "category": r[2], "description": (r[3] or "")[:300]} for r in rows], api_key)
+            for r in rows:
+                if r[0] in got:
+                    cur.execute("UPDATE Products SET search_terms = %s WHERE id = %s AND search_terms IS NULL;",
+                                (_search_terms(got[r[0]], r[1]), r[0]))
+                else:
+                    skipped.append(r[0])     # the AI left it out: try again next time
+            conn.commit()
+            _terms_job["done"] += len(rows)
+        cur.close(); conn.close()
+    except Exception as e:
+        _terms_job["error"] = str(e)
+        print(f"[SEARCH-TERMS] {e}")
+    finally:
+        _terms_job["running"] = False
+
+@app.post("/api/admin/search-terms/fill")
+def admin_search_terms_fill(sess: dict = Depends(require_admin)):
+    """Fills search words for every product that has none (in the background), and from now on for new ones."""
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, SEARCH_TERMS_AUTO_KEY, "1"); conn.commit(); cur.close(); conn.close()
+    threading.Thread(target=run_search_terms_fill, daemon=True).start()
+    _audit(sess, "search_terms_fill", "products", None, None)
+    return {"ok": True}
+
+@app.get("/api/admin/search-terms/status")
+def admin_search_terms_status(sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT COUNT(*) FILTER (WHERE search_terms IS NOT NULL AND search_terms <> ''),
+                          COUNT(*) FILTER (WHERE search_terms IS NULL) FROM Products WHERE category_id IS NOT NULL;""")
+    have, missing = cur.fetchone(); cur.close(); conn.close()
+    return {**_terms_job, "with_terms": have, "missing": missing}
+
+async def _search_terms_loop():
+    """Products added any other way (the add form, invoices, Wolt) get their search words a few times a day,
+    once the owner turned it on with the first fill."""
+    import asyncio
+    await asyncio.sleep(400)
+    while True:
+        try:
+            conn = get_conn(); cur = conn.cursor()
+            on = _setting_get(cur, SEARCH_TERMS_AUTO_KEY) == "1"; cur.close(); conn.close()
+            if on and os.environ.get("ANTHROPIC_API_KEY"):
+                await asyncio.get_event_loop().run_in_executor(None, run_search_terms_fill, 300)
+        except Exception as e:
+            print(f"[SEARCH-TERMS] loop error: {e}")
+        await asyncio.sleep(6 * 3600)
+
 def _pc_find_barcode(cur, bc):
     if not bc:
         return None
@@ -10948,12 +11086,12 @@ def _pc_process(draft_id, user, channel):
         needs_review = bool(review_reasons)
         colors = _colors(ai.get("colors") or [])
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
-                                             barcode, size_unit, hidden, pending_by, color_options)
-                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                                             barcode, size_unit, hidden, pending_by, color_options, search_terms)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
                     (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
                      _with_color_note((ai.get("description") or "").strip()[:900], colors), barcode,
                      unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None,
-                     _colors_json(colors)))
+                     _colors_json(colors), _search_terms(ai.get("search_terms") or [], name)))
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
@@ -10962,6 +11100,10 @@ def _pc_process(draft_id, user, channel):
         cur.execute("""UPDATE product_chat_drafts SET status = 'done', product_id = %s, created_new = TRUE, review = %s, updated_at = NOW()
                        WHERE id = %s;""", (pid, json.dumps(review_reasons, ensure_ascii=False) if asks else None, draft_id))
         conn.commit()
+        if web and web.get("image") and not web.get("variants"):
+            # a manufacturer / importer photo: only offered to the admin, never put on the product by itself
+            threading.Thread(target=_pc_suggest_image, args=(pid, web["image"], web.get("image_source") or web.get("source")),
+                             daemon=True).start()
         p = _pc_product_info(cur, pid)
         cur.close(); conn.close()
         texts = [r["text"] for r in review_reasons]
