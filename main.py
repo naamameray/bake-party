@@ -7499,6 +7499,15 @@ def _wolt_menu():
                 print(f"[WOLT] restoring the last menu check failed: {e}")
     return _wolt_menu_job
 
+def _json_sets(o):
+    """json.dumps fallback: a set inside the menu check result (e.g. in a check's details) is saved as a list."""
+    if isinstance(o, (set, frozenset)):
+        try:
+            return sorted(o)
+        except TypeError:
+            return list(o)
+    raise TypeError(f"{type(o).__name__} is not JSON serializable")
+
 def _wolt_menu_save():
     j = _wolt_menu()
     d = {k: v for k, v in j.items() if k not in ("wolt_skus", "wolt_names", "wolt_avail")}
@@ -7507,7 +7516,8 @@ def _wolt_menu_save():
     try:
         conn = get_conn(); cur = conn.cursor()
         cur.execute("""INSERT INTO wolt_menu_cache (id, data, at) VALUES (1, %s, NOW())
-                       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, at = NOW();""", (json.dumps(d, ensure_ascii=False),))
+                       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, at = NOW();""",
+                    (json.dumps(d, ensure_ascii=False, default=_json_sets),))
         conn.commit(); cur.close(); conn.close()
     except Exception as e:
         print(f"[WOLT] saving the menu check failed: {e}")
