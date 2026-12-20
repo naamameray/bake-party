@@ -281,6 +281,36 @@ def distinct_name(photos, name, other_name, other_photo=None, api_key=None):
     return _call(content, DISTINCT_SCHEMA, api_key, effort="low", system=DISTINCT_PROMPT)
 
 
+EXTRA_SCHEMA = {
+    "type": "object",
+    "properties": {"same_product": {"type": "boolean"}, "details": {"type": "string"},
+                   "search_terms": {"type": "array", "items": {"type": "string"}}},
+    "required": ["same_product", "details", "search_terms"],
+    "additionalProperties": False,
+}
+
+EXTRA_PROMPT = """A product was just added to the catalogue of Bake & Party (a baking and party supply shop in Israel)
+from its photos, and then one more photo came, usually the back or side of the same package (ingredients,
+kashrut, nutrition) or another angle. You get the product as it was saved, its main photo, and the new photo.
+- same_product: true when the new photo shows the same product or its packaging (another side, a close-up).
+  false when it clearly shows a different product (then it will be added as a new one).
+- details: what is PRINTED on the packaging in the new photo and is not in the description yet, copied as printed,
+  never guessed: kashrut and its certifier, חלבי / פרווה / בשרי, ללא גלוטן, טבעוני, ללא סוכר, allergens
+  ("מכיל: ...", "עלול להכיל: ..."), country of origin ("ארץ ייצור: ..."), storage notes. Short Hebrew items
+  joined with " · ". Empty string when there is nothing new or nothing readable. Not the ingredients list itself.
+- search_terms: dietary words from details that people search by ("ללא גלוטן", "פרווה"), else []."""
+
+
+def extra_photo(product, main_photo, new_photo, api_key=None):
+    """{"same_product", "details", "search_terms"} for a photo that came right after the product was added."""
+    content = []
+    if main_photo:
+        content += [{"type": "text", "text": "The product's main photo:"}, _image_block(main_photo)]
+    content += [{"type": "text", "text": "The new photo:"}, _image_block(new_photo),
+                {"type": "text", "text": "The product as saved:\n" + json.dumps(product, ensure_ascii=False)}]
+    return _call(content, EXTRA_SCHEMA, api_key, effort="low", system=EXTRA_PROMPT)
+
+
 TERMS_SCHEMA = {
     "type": "object",
     "properties": {"products": {"type": "array", "items": {
