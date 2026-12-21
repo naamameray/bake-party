@@ -10,6 +10,7 @@ A second call handles a correction written in words after a product was added ("
 """
 import json
 import os
+import threading
 
 from invoice_ai import INVOICE_AI_MODEL, _image_block, _nullable
 
@@ -30,12 +31,13 @@ ANALYZE_SCHEMA = {
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
         "note": _nullable("string"),
         "needs_review": {"type": "boolean"},
+        "only_size_missing": {"type": "boolean"},
         "colors": {"type": "array", "items": {"type": "string"}},
         "search_terms": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["product_photo_index", "barcode", "name", "category_id", "second_category_id", "size_amount",
-                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review", "colors",
-                 "search_terms"],
+                 "size_unit", "units_per_package", "description", "confidence", "note", "needs_review", "only_size_missing",
+                 "colors", "search_terms"],
     "additionalProperties": False,
 }
 
@@ -82,6 +84,12 @@ One photo shows the product, another usually shows its barcode. Fill in the cata
   sure what the product is, the name or size you wrote is a guess, or the photo doesn't show the product.
   A remark that is only about the category choice, or a barcode you could not read fully (leave it null), is a
   note, not a reason for review: false.
+- only_size_missing: true when the ONLY thing unclear is the net weight / volume / count (it is not printed or not
+  readable), while what the product is, its name and its category are clear. false otherwise.
+- When "Already in the shop with this barcode" is given, this barcode is shared by a series (colours, shapes, mixes
+  of one line): the product in the photos is another one of that series. Name it from what the photos show (colour,
+  shape, mix, inscription), in the same style as those names but different from all of them, and keep the series'
+  brand and size when they look the same. A shared barcode alone is not a reason for review.
 - When "Found on the web for this barcode" is given, it is how stores list this barcode: use its wording, brand and
   size for the name (in the shop's Hebrew style above), so customers who search for it find it. The photos always
   win: one barcode is sometimes shared by several products (colours, flavours, inscriptions, models), so take the
@@ -152,6 +160,30 @@ def _client(api_key):
 
 NO_CREDIT = "נגמר הקרדיט בחשבון ה-AI. המנהלת צריכה להטעין, ואז לשלוח שוב"
 
+# What the AI calls of one product cost, so the real price per product can be seen (USD per million tokens,
+# Claude Opus 5.5; web search $10 per 1,000). Override with PRODUCT_CHAT_PRICES="in,out,cache_read,cache_write".
+_PRICES = [float(x) for x in os.environ.get("PRODUCT_CHAT_PRICES", "4,20,0.2,5").split(",")]
+_track = threading.local()
+
+
+def track_start():
+    _track.usd = 0.0
+
+
+def track_total():
+    return round(getattr(_track, "usd", 0.0), 4)
+
+
+def _add_usage(msg):
+    u = getattr(msg, "usage", None)
+    if u is None or not hasattr(_track, "usd"):
+        return
+    p_in, p_out, p_read, p_write = _PRICES
+    g = lambda k: getattr(u, k, 0) or 0
+    searches = getattr(getattr(u, "server_tool_use", None), "web_search_requests", 0) or 0
+    _track.usd += (g("input_tokens") * p_in + g("output_tokens") * p_out + g("cache_read_input_tokens") * p_read
+                   + g("cache_creation_input_tokens") * p_write) / 1e6 + searches * 0.01
+
 
 def _call(content, schema, api_key, effort="medium", system=None):
     """One structured call. Raises RuntimeError with a Hebrew message on failure."""
@@ -164,6 +196,7 @@ def _call(content, schema, api_key, effort="medium", system=None):
         kwargs["system"] = system
     try:
         msg = client.beta.messages.create(**kwargs)
+        _add_usage(msg)
     except anthropic.AuthenticationError:
         raise RuntimeError("מפתח ה-AI לא תקין (ANTHROPIC_API_KEY)")
     except anthropic.RateLimitError:
@@ -189,7 +222,7 @@ def web_lookup(barcode, api_key=None):
     reliable was found. Uses Claude's web search (a few searches per product)."""
     import anthropic, re
     client = _client(api_key)
-    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}]
+    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 2}]
     messages = [{"role": "user", "content": f"Barcode: {barcode}"}]
     container = None
     msg = None
@@ -200,6 +233,7 @@ def web_lookup(barcode, api_key=None):
             kwargs["container"] = container
         try:
             msg = client.beta.messages.create(**kwargs)
+            _add_usage(msg)
         except anthropic.APIError as e:
             print(f"[PRODUCT-CHAT] web lookup failed: {e}")
             return None
@@ -227,7 +261,7 @@ def web_lookup(barcode, api_key=None):
     return res
 
 
-def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
+def analyze(photos, price, hint, categories, examples, api_key=None, web=None, siblings=None):
     """photos: [bytes]; price: float; hint: free text he wrote (may be empty);
     categories: [(id, "parent > name")]; examples: ["name — category", ...] products already in the shop.
     Returns the dict of ANALYZE_SCHEMA, with category ids checked against the list."""
@@ -240,11 +274,14 @@ def analyze(photos, price, hint, categories, examples, api_key=None, web=None):
         f"Price on the site: {price} ₪\n"
         + (f"He also wrote: {hint}\n" if hint else "")
         + ("Found on the web for this barcode: " + json.dumps(web, ensure_ascii=False) + "\n" if web else "")
-        + "\nCategory list (id: name):\n" + cat_text
-        + ("\n\nSome product names already in the shop (name — category), for the naming style:\n" + "\n".join(examples)
+        + ("Already in the shop with this barcode: " + json.dumps(siblings, ensure_ascii=False) + "\n" if siblings else "")
+        + ("\nSome product names already in the shop (name — category), for the naming style:\n" + "\n".join(examples)
            if examples else "")
         + "\n\nFill in the catalogue entry.")})
-    out = _call(content, ANALYZE_SCHEMA, api_key, system=ANALYZE_PROMPT)
+    # The instructions and the category list are the same for every product: cached, so they cost a tenth
+    system = [{"type": "text", "text": ANALYZE_PROMPT + "\n\nCategory list (id: name):\n" + cat_text,
+               "cache_control": {"type": "ephemeral"}}]
+    out = _call(content, ANALYZE_SCHEMA, api_key, system=system)
     valid = {cid for cid, _ in categories}
     if out.get("category_id") not in valid:
         out["category_id"] = None
@@ -356,3 +393,30 @@ def correction(product, text, categories, api_key=None):
     if out.get("category_id") not in {cid for cid, _ in categories}:
         out["category_id"] = None
     return out
+
+
+PICK_SCHEMA = {
+    "type": "object",
+    "properties": {"number": {"type": "integer"}},
+    "required": ["number"],
+    "additionalProperties": False,
+}
+
+PICK_PROMPT = """The father of a shop owner adds products to the shop by chat, one after another. He just wrote a message
+that corrects or completes one of the products he added recently (or answers a question the bot asked about one).
+You get his message and the products, numbered. Answer the number of the product the message is about, judging by
+what it says (a product type, a size, a count, a colour, a name). Answer 0 when it could be about more than one of
+them or you can't tell: then he will be asked."""
+
+
+def pick_product(text, products, api_key=None):
+    """products: [{"name", "description", "size", "asked"}] (most recent first). Returns 1-based index or 0."""
+    lines = []
+    for i, p in enumerate(products, 1):
+        lines.append(f"{i}. {p.get('name')}" + (f" — {p['size']}" if p.get("size") else "")
+                     + (f" — {str(p.get('description') or '')[:160]}" if p.get("description") else "")
+                     + (f" (the bot asked him: {p['asked'][:200]})" if p.get("asked") else ""))
+    content = [{"type": "text", "text": "His message: " + text + "\n\nProducts:\n" + "\n".join(lines)}]
+    out = _call(content, PICK_SCHEMA, api_key, effort="low", system=PICK_PROMPT)
+    n = out.get("number")
+    return n if isinstance(n, int) and 0 <= n <= len(products) else 0
