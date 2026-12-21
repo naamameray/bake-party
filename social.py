@@ -735,6 +735,22 @@ DAD = ("אבא (מהתמונות)", "the real man shown in the reference photos 
                          "keep his face, age, hair and build exactly as in the photos")
 RECIPE_CLIPS = 3          # each Gemini clip is 8 seconds: 3 clips + our end card is about 27 seconds
 
+# Different kinds of scripts, so the videos don't all feel the same. The app picks one not used recently.
+RECIPE_FORMATS = {
+    "wow_reveal": "WOW REVEAL: open on the finished result ('זה לא מה שאתם חושבים'), then how, then the cut / reveal.",
+    "mistakes": "3 MISTAKES: 'שלוש טעויות שכולם עושים עם ...' - the common mistakes and the right way, fast and confident.",
+    "secret": "THE SECRET: a pro secret most home bakers don't know (a temperature, a ratio, a product that changes everything).",
+    "cheap_vs_pro": "HOME vs BAKERY: 'עוגה של מאפייה ב-200 שקל? בבית זה יוצא ככה' - the same pro look at home.",
+    "customer_question": "A CUSTOMER ASKED: 'לקוחה שאלה אותי בחנות...' - answering a real-sounding question from the store.",
+    "challenge": "CHALLENGE: 'יש לי שתי דקות להפוך עוגה פשוטה לעוגת יום הולדת מטורפת' - a time or budget challenge.",
+    "myth": "MYTH vs FACT: 'אומרים ש... זה לא נכון' - breaking a common baking myth and showing the truth.",
+    "holiday": "HOLIDAY / EVENT: something for the coming holiday or a birthday / party, festive and useful.",
+    "kids": "WITH THE KIDS: a decorating idea parents can do with their kids this weekend (the adult does anything hot).",
+    "satisfying": "SATISFYING: few words, the most satisfying close-up action (pouring a mirror glaze, piping, cracking, peeling).",
+    "product_trick": "ONE PRODUCT, 3 USES: one product from the store used in three clever ways.",
+    "story": "A SHORT STORY: a funny little family moment in the kitchen that ends with the impressive result.",
+}
+
 RECIPE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -788,14 +804,17 @@ Ingredients: ONLY the store's products.
 - Basic home ingredients are fine without the catalogue: flour, eggs, sugar, butter, milk, oil, water, salt, vanilla, baking powder.
 - "product_ids": 1-3 catalogue ids WITH a photo (marked 📷) that are the heroes of the video; they are shown on screen.
 
-The 3 clips of 8 seconds, each with ONE spoken line (8-14 Hebrew words, it must fit in ~6 seconds of calm speech):
-  1. HOOK in the first second: show or promise the wow result, or a surprising line ("זה לא זכוכית. זה סוכר."), a challenge, a question.
-  2. The "how": the one key step + the pro tip, with the most satisfying visual (pouring, cracking, peeling, cutting).
-  3. The REVEAL + a light funny punchline + a share line ("תשלחו את זה למי שחייב/ת לכם עוגה"), and that it's all at Bake & Party
-     (say "בייק אנד פארטי").
+The 3 clips of 8 seconds, each with ONE spoken line (8-14 Hebrew words, it must fit in ~6 seconds of calm speech).
+Follow the SCRIPT FORMAT given in the message; whatever the format:
+  1. A HOOK in the first second that makes people stop (never the same opening as the recent posts).
+  2. The value: the key step / the tip / the answer, with the most satisfying visual.
+  3. The payoff + a share line in your own words (vary it!), and that it's all at Bake & Party (say "בייק אנד פארטי").
+- Variety: the recent posts are listed; do NOT reuse their technique, hook, joke or punchline (e.g. no "my wife thought...").
 - Be precise and factually correct, like a professional pastry chef: name every technique, material and result exactly
   (e.g. a geode cake imitates a crystal stone (אבן / גביש), not a diamond; isomalt is not glass). The words, the caption,
-  the title and what is seen in the video must all match exactly.
+  the title and what is seen in the video must all match exactly. Never a joke that names something wrong (no "it looks
+  like a diamond" for a geode). Every step must really work at home: correct order, temperatures and setting times.
+- The video_scene and every clip's action must show exactly what is said (the same cake, the same products, the same tools).
 - Personality and light humour (self-irony, a cute aside) make it human, but the WOW is the star.
 - Spoken Hebrew must be natural and easy to pronounce: short words, no abbreviations, no English, numbers written as words.
 - The caption has the full recipe so people save the post: a hook line, מצרכים (catalogue products by name + basics), 3-7 short
@@ -808,7 +827,7 @@ The 3 clips of 8 seconds, each with ONE spoken line (8-14 Hebrew words, it must 
 
 
 def write_recipe(profile, candidates, recent, today: date, character="man", allow_prices=True, note=None, previous=None,
-                 catalog=None):
+                 catalog=None, fmt=None):
     """A talking recipe video: Claude writes the recipe, the 3 spoken lines and the scene. Same shape as write_post().
     catalog: every product in stock [{id, name, category, price, photo}], so the recipe uses only what we sell."""
     who_he, who_en = DAD if character == "dad" else (CHARACTERS.get(character) or CHARACTERS["man"])
@@ -819,6 +838,8 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
         "Upcoming: " + (", ".join(f"{n} (in {d} days)" for n, d in hol) if hol else "no holiday soon"),
         f"Prices in the caption: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
         f"## Character: {who_he} = {who_en}", "",
+        "## Script format for THIS video (follow it; it decides the hook and the structure of the 3 lines)",
+        RECIPE_FORMATS.get(fmt) or RECIPE_FORMATS["wow_reveal"], "",
         "## Store catalogue: everything in stock (id | name | category | price | 📷 = has a photo)",
         *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}{' | 📷' if c.get('photo') else ''}"
           for c in (catalog or candidates)], "",
@@ -850,7 +871,8 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
                      "appearance": ("the same real man as in the first frame (the store owner's father): his face and look unchanged"
                                     if character == "dad" else ((out.get("appearance") or "").strip() or who_en)[:600]),
                      "video_scene": (out.get("video_scene") or "").strip()[:1500],
-                     "clips": clips, "story_he": (out.get("story_he") or "").strip()[:300]}
+                     "clips": clips, "story_he": (out.get("story_he") or "").strip()[:300],
+                     "format": fmt if fmt in RECIPE_FORMATS else "wow_reveal"}
     return out
 
 
