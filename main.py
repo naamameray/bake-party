@@ -10180,6 +10180,22 @@ def _social_still(paths, design):
 
 AI_NOTE = "🤖 הסרטון נוצר בעזרת AI"
 
+def _social_pick_format():
+    """A script format for the next talking recipe video that wasn't used in the last few ones."""
+    import random
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT design FROM social_posts WHERE design LIKE '%%"video_style": "recipe"%%'
+                   ORDER BY created_at DESC LIMIT 6;""")
+    recent = set()
+    for (d,) in cur.fetchall():
+        try:
+            recent.add((json.loads(d or "{}") or {}).get("format"))
+        except ValueError:
+            pass
+    cur.close(); conn.close()
+    fresh = [f for f in social.RECIPE_FORMATS if f not in recent]
+    return random.choice(fresh or list(social.RECIPE_FORMATS))
+
 def _social_catalog():
     """Every product in stock, so a recipe uses only what the store sells (📷 = has a photo, can be shown in the video)."""
     conn = get_conn(); cur = conn.cursor()
@@ -10250,7 +10266,7 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
         if character not in ok_chars:
             character = "dad" if st["dad_photos"] else random.choice(list(social.CHARACTERS))
         post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"], note, prev,
-                                   catalog=_social_catalog())
+                                   catalog=_social_catalog(), fmt=_social_pick_format())
         if AI_NOTE not in post["caption"]:
             post["caption"] = post["caption"] + "\n\n" + AI_NOTE
         media = "video"
