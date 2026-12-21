@@ -147,6 +147,10 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS staff_reviewed_at TIMESTAMPTZ;")
     # Other names customers search by (comma separated, made by the AI; '' = done and nothing to add)
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS search_terms TEXT;")
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS size_missing BOOLEAN NOT NULL DEFAULT FALSE;")  # chat: weight not on the label
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_redo TEXT;")   # chat: original photo to clean again (AI studio was down)
+    init_cur.execute("""CREATE TABLE IF NOT EXISTS barcode_lookups (    -- web lookups by barcode, so one barcode is searched once
+        barcode TEXT PRIMARY KEY, result TEXT, at TIMESTAMPTZ NOT NULL DEFAULT NOW());""")
     # A manufacturer / importer photo found by the barcode, waiting for the admin to pick it or not
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS suggested_image TEXT;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS suggested_image_source TEXT;")   # JSON: the colours that ran out
@@ -2607,7 +2611,7 @@ _IMG_RE = re.compile(r"/images/([A-Za-z0-9_.-]+)")
 def _images_in_use(cur):
     """Every file name some record points to (plus the "-wide" Wolt copy of each)."""
     used = set()
-    for sql in ("SELECT image_url FROM Products", "SELECT suggested_image FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
+    for sql in ("SELECT image_url FROM Products", "SELECT suggested_image FROM Products", "SELECT image_redo FROM Products", "SELECT image_url FROM Categories", "SELECT photo_url FROM reviews",
                 "SELECT avatar_url FROM users", "SELECT image_url FROM order_items",
                 "SELECT url FROM photo_library", "SELECT original_url FROM photo_library",
                 "SELECT value FROM settings", # drafts that were replaced or skipped keep their files for two weeks only
@@ -3896,6 +3900,7 @@ async def _start_background_jobs():
     asyncio.create_task(_wolt_weekly_loop())
     asyncio.create_task(_social_loop())
     asyncio.create_task(_search_terms_loop())
+    asyncio.create_task(_pc_evening_loop())
     _pc_resume_interrupted()
     _lib_kick()     # read the names of library photos that weren't read yet
 
@@ -10846,6 +10851,8 @@ def _pc_handle_text(user, text, channel="web"):
         return
     if _pc_update_text(user, text, low, channel):
         return
+    if _pc_pick_text(user, text, low, channel):
+        return
     if _pc_review_text(user, text, low, channel):
         return
     conn = get_conn(); cur = conn.cursor()
@@ -10974,6 +10981,82 @@ def _pc_handle_text(user, text, channel="web"):
     # A message after a product was added: a correction for it
     threading.Thread(target=_pc_correct, args=(user, last, text, channel), daemon=True).start()
 
+PC_PICK_MINUTES = 30
+
+def _pc_recent_targets(cur, uid):
+    """Products a message of his may be about: the ones he added in the last 30 minutes (newest first, up to 4)
+    and the one that waits for his answer. Returns (product ids, open review or None)."""
+    open_ = _pc_open_review(cur, uid)
+    cur.execute("""SELECT d.product_id, MAX(d.id) FROM product_chat_drafts d
+                   WHERE d.user_id = %s AND d.status = 'done' AND d.created_new AND d.product_id IS NOT NULL
+                     AND d.updated_at > NOW() - make_interval(mins => %s)
+                   GROUP BY d.product_id ORDER BY MAX(d.id) DESC LIMIT 4;""", (uid, PC_PICK_MINUTES))
+    pids = [r[0] for r in cur.fetchall()]
+    if open_ and open_[1] not in pids:
+        pids.append(open_[1])
+    return pids, open_
+
+def _pc_pick_text(user, text, low, channel):
+    """A correction when more than one product could be meant (he sent the next product, or an old one waits for
+    his answer): the AI picks the product the message is about, and when it can't tell the bot asks "על איזה
+    מוצר?". False = only one product could be meant: handled as before."""
+    uid = user["user_id"]
+    act = _pc_actions.get(uid)
+    if act and act.get("type") == "pick_fix":
+        _pc_actions.pop(uid, None)
+        if low.isdigit() and 1 <= int(low) <= len(act["cands"]) and time_module.time() - act["at"] < 1800:
+            threading.Thread(target=_pc_apply_fix, args=(user, act["cands"][int(low) - 1], act["text"], channel),
+                             daemon=True).start()
+            return True
+    if act and act.get("type") in ("update_price", "maybe_add", "existing") and time_module.time() - act["at"] < 1800:
+        return False
+    if (low in PC_CANCEL_WORDS or low in PC_YES_WORDS or low in PC_NO_WORDS or low in PC_OK_WORDS or low in PC_ADD_WORDS
+            or any(w == low or low.startswith(w) for w in PC_OTHER_WORDS) or any(w in low for w in PC_NO_BARCODE)):
+        return False
+    if _pc_price(text) is not None and not re.search(r"[א-ת]{3,}", re.sub(r"מחיר|שקלים|שקל", "", text)):
+        return False                               # a bare price starts the next product
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return False
+    conn = get_conn(); cur = conn.cursor()
+    d = _pc_draft(cur, uid, channel, create=False)
+    pids, open_ = ([], None) if d and (d["photos"] or d["price"] is not None) else _pc_recent_targets(cur, uid)
+    cur.close(); conn.close()
+    if len(pids) < 2:
+        return False
+    threading.Thread(target=_pc_pick_then_fix, args=(user, text, pids, open_, channel), daemon=True).start()
+    return True
+
+def _pc_pick_then_fix(user, text, pids, open_, channel):
+    uid = user["user_id"]
+    conn = get_conn(); cur = conn.cursor()
+    infos = [_pc_product_info(cur, pid) for pid in pids]
+    cur.close(); conn.close()
+    pairs = [(pid, p) for pid, p in zip(pids, infos) if p]
+    asked = {}
+    if open_:
+        asked[open_[1]] = " ".join(r.get("ask") or r.get("text") or "" for r in open_[2])
+    n = 0
+    try:
+        n = product_chat.pick_product(text, [{"name": p["name"], "size": _pc_size_text(p), "description": p["description"],
+                                              "asked": asked.get(pid)} for pid, p in pairs],
+                                      os.environ.get("ANTHROPIC_API_KEY"))
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] pick failed: {e}")
+    if n:
+        return _pc_apply_fix(user, pairs[n - 1][0], text, channel)
+    _pc_actions[uid] = {"type": "pick_fix", "cands": [pid for pid, _ in pairs], "text": text, "at": time_module.time()}
+    _pc_say(uid, "על איזה מוצר זה? כתוב את המספר:\n" + "\n".join(f"{i}. {p['name']}" for i, (_, p) in enumerate(pairs, 1)),
+            channel=channel)
+
+def _pc_apply_fix(user, pid, text, channel):
+    """The correction goes to this product: as his answer when it's the one waiting for his answer."""
+    conn = get_conn(); cur = conn.cursor()
+    open_ = _pc_open_review(cur, user["user_id"])
+    cur.close(); conn.close()
+    if open_ and open_[1] == pid and _pc_review_text(user, text, text.lower().strip(" .!"), channel, force=True):
+        return
+    _pc_correct(user, pid, text, channel)
+
 def _pc_product_info(cur, pid):
     cur.execute("""SELECT p.id, p.name, p.price, p.category_id, p.weight_grams, p.size_unit, p.units_per_package,
                           p.notes, p.barcode, p.image_url, p.hidden, p.pending_by, p.color_options
@@ -11008,16 +11091,27 @@ def _pc_card(p):
     lines.append(f"🔢 ברקוד: {p['barcode'] or 'לא נקרא'}")
     return "\n".join(lines)
 
-def _pc_clean_photo(data):
+_studio_warned = [0.0]
+
+def _pc_clean_photo(data, with_redo=False):
     """(site url, wide url): the AI studio when it's set up (removes price stickers), else the local cut-out,
-    else the photo as it is on a white square."""
+    else the photo as it is on a white square. with_redo: also returns True when the AI studio is set up but
+    failed (e.g. out of credit): then the photo is kept as it is (the local cut-out left hands in), and it is
+    cleaned again by the AI studio once it works."""
     import photo_studio, social
     out = None
+    studio_failed = False
     if social.gemini_key():
         try:
             out = photo_studio.ai_process(data)
         except Exception as e:
-            print(f"[PRODUCT-CHAT] AI studio failed, trying the local clean-up: {e}")
+            print(f"[PRODUCT-CHAT] AI studio failed, keeping the photo to clean later: {e}")
+            studio_failed = out is None
+            if any(w in str(e).lower() for w in ("credit", "prepayment", "billing", "quota", "(402)", "(429)")):
+                _pc_warn_studio(str(e))
+    if studio_failed and with_redo:
+        url = _save_square_copy(data)
+        return url, url[:-4] + "-wide.jpg", True
     if out is None and photo_studio.available():
         try:
             out = photo_studio.process(data)
@@ -11025,13 +11119,101 @@ def _pc_clean_photo(data):
             print(f"[PRODUCT-CHAT] local clean-up failed, using the photo as it is: {e}")
     if out is None:
         url = _save_square_copy(data)
-        return url, url[:-4] + "-wide.jpg"
+        return (url, url[:-4] + "-wide.jpg") + ((False,) if with_redo else ())
     base = uuid.uuid4().hex
     with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
         f.write(out["square"])
     with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
         f.write(out["wide"])
-    return f"/images/{base}.jpg", f"/images/{base}-wide.jpg"
+    return (f"/images/{base}.jpg", f"/images/{base}-wide.jpg") + ((False,) if with_redo else ())
+
+def _pc_warn_studio(err):
+    """The AI studio (Google Gemini) is out of credit: photos aren't cleaned. The owner hears it on WhatsApp,
+    at most every 3 hours. The photos are cleaned again by themselves once it works."""
+    if time_module.time() - _studio_warned[0] < 3 * 3600 or not whatsapp_admin_number():
+        return
+    _studio_warned[0] = time_module.time()
+    try:
+        send_whatsapp(whatsapp_admin_number(), "⚠️ נגמר הקרדיט ב-Google AI Studio, ולכן התמונות של המוצרים לא מנוקות כרגע. "
+                      "צריך להטעין ב-aistudio.google.com ← Billing. המוצרים עולים בינתיים עם התמונה המקורית, "
+                      "ואחרי ההטענה התמונות ינוקו מחדש לבד.")
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] studio warning failed: {e}")
+
+def run_image_redo(limit=20):
+    """Products that went up with the original photo while the AI studio was down: cleaned now, if it works.
+    Only when the product still has that photo (not one someone changed since)."""
+    import photo_studio, social
+    if not social.gemini_key():
+        return 0
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT id, image_url, image_redo FROM Products WHERE image_redo IS NOT NULL ORDER BY id LIMIT %s;", (limit,))
+    rows = cur.fetchall(); cur.close(); conn.close()
+    done = 0
+    for pid, cur_url, src in rows:
+        try:
+            with open(os.path.join(IMAGES_DIR, os.path.basename(src)), "rb") as f:
+                data = f.read()
+        except OSError:
+            data = None
+        if data is None:
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE Products SET image_redo = NULL WHERE id = %s;", (pid,)); conn.commit(); cur.close(); conn.close()
+            continue
+        try:
+            out = photo_studio.ai_process(data)
+        except Exception as e:
+            print(f"[PHOTO-REDO] still failing, trying later: {e}")
+            break                                    # still down: the next run tries again
+        base = uuid.uuid4().hex
+        with open(os.path.join(IMAGES_DIR, f"{base}.jpg"), "wb") as f:
+            f.write(out["square"])
+        with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
+            f.write(out["wide"])
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("""UPDATE Products SET image_url = CASE WHEN image_url = %s THEN %s ELSE image_url END, image_redo = NULL
+                       WHERE id = %s;""", (cur_url, f"/images/{base}.jpg", pid))
+        conn.commit(); cur.close(); conn.close()
+        done += 1
+    if done:
+        print(f"[PHOTO-REDO] cleaned {done} photos again")
+    return done
+
+PC_EVENING_HOUR = 20
+
+async def _pc_evening_loop():
+    """Every 20 minutes: photos to clean again (the AI studio was down). Once a day at 20:00 Israel time: the
+    owner gets the list of today's chat products that went up without a weight (it wasn't on the label)."""
+    import asyncio
+    from zoneinfo import ZoneInfo
+    await asyncio.sleep(300)
+    while True:
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, run_image_redo)
+            now = datetime.now(ZoneInfo("Asia/Jerusalem"))
+            conn = get_conn(); cur = conn.cursor()
+            sent = _setting_get(cur, "pc_size_list_day")
+            cur.close(); conn.close()
+            if now.hour >= PC_EVENING_HOUR and sent != now.date().isoformat():
+                await asyncio.get_event_loop().run_in_executor(None, _pc_send_size_list, now.date().isoformat())
+        except Exception as e:
+            print(f"[PRODUCT-CHAT] evening loop error: {e}")
+        await asyncio.sleep(1200)
+
+def _pc_send_size_list(day):
+    conn = get_conn(); cur = conn.cursor()
+    _setting_set(cur, "pc_size_list_day", day); conn.commit()
+    cur.execute("""SELECT id, name FROM Products WHERE size_missing AND weight_grams IS NULL AND units_per_package IS NULL
+                     AND NOT hidden ORDER BY id;""")
+    rows = cur.fetchall(); cur.close(); conn.close()
+    if not rows or not whatsapp_admin_number():
+        return
+    lines = [f"⚖️ {len(rows)} מוצרים מהצ'אט עלו בלי משקל (הוא לא הופיע על התווית):"]
+    lines += [f"• {wolt_sku(pid)} {name[:60]}" for pid, name in rows[:40]]
+    if len(rows) > 40:
+        lines.append(f"ועוד {len(rows) - 40}…")
+    lines.append("אפשר להשלים באפליקציית המוצרים. מוצר שמשלימים לו משקל יוצא מהרשימה.")
+    send_whatsapp(whatsapp_admin_number(), "\n".join(lines))
 
 def _pc_suggest_image(pid, url, source=None):
     """Downloads the manufacturer's photo found for the barcode and keeps it as a suggestion on the product.
@@ -11221,8 +11403,41 @@ def _pc_already_there(user, draft_id, pid, price, channel):
     conn.commit(); cur.close(); conn.close()
     _pc_tell_existing(user, pid, price, channel, draft_id=draft_id)
 
+PC_LOOKUP_CACHE_DAYS = 90
+
+def _pc_barcode_siblings(barcode):
+    """Names of products already in the shop with this barcode (a series sharing one barcode)."""
+    if not barcode:
+        return []
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT name FROM Products WHERE barcode = ANY(%s) ORDER BY id DESC LIMIT 12;", (list(_barcode_variants(barcode)),))
+    names = [r[0] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return names
+
+def _pc_web_lookup_cached(barcode, api_key):
+    """The web lookup, searched once per barcode (also "not found", so it isn't searched again for 90 days)."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT result FROM barcode_lookups WHERE barcode = %s AND at > NOW() - make_interval(days => %s);",
+                (barcode, PC_LOOKUP_CACHE_DAYS))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if r:
+        return json.loads(r[0]) if r[0] else None
+    try:
+        web = product_chat.web_lookup(barcode, api_key)
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] web lookup failed: {e}")
+        return None                       # an error isn't cached: it's tried again next time
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""INSERT INTO barcode_lookups (barcode, result) VALUES (%s, %s)
+                   ON CONFLICT (barcode) DO UPDATE SET result = EXCLUDED.result, at = NOW();""",
+                (barcode, json.dumps(web, ensure_ascii=False) if web else None))
+    conn.commit(); cur.close(); conn.close()
+    return web
+
 def _pc_process(draft_id, user, channel):
     uid = user["user_id"]
+    product_chat.track_start()
     try:
         conn = get_conn(); cur = conn.cursor()
         cur.execute("SELECT photos, barcode, price, hint, force_new FROM product_chat_drafts WHERE id = %s;", (draft_id,))
@@ -11245,21 +11460,20 @@ def _pc_process(draft_id, user, channel):
         examples = [f"{n} — {c}" for n, c in cur.fetchall()]
         cur.close(); conn.close()
         categories = _flat_categories()
+        siblings = _pc_barcode_siblings(barcode)
         web = None
-        if barcode and PC_WEB_LOOKUP:
-            # The name stores use for this barcode, so customers who search for it find it
-            try:
-                web = product_chat.web_lookup(barcode, api_key)
-            except Exception as e:
-                print(f"[PRODUCT-CHAT] web lookup failed: {e}")
-        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key, web=web)
+        if barcode and PC_WEB_LOOKUP and not siblings:
+            # The name stores use for this barcode, so customers who search for it find it. A barcode that's
+            # already in the shop is a series (colours / mixes): the photo names it, no search needed.
+            web = _pc_web_lookup_cached(barcode, api_key)
+        ai = product_chat.analyze(photos, price, hint, categories, examples, api_key, web=web, siblings=siblings)
         barcode = barcode or ai.get("barcode")
         conn = get_conn(); cur = conn.cursor()
         existing = None if force_new or not _pc_match(user) else _pc_find_barcode(cur, barcode)
         cur.close(); conn.close()
         if existing:
             return _pc_already_there(user, draft_id, existing, price, channel)
-        url, wide = _pc_clean_photo(photos[ai["product_photo_index"]])
+        url, wide, redo = _pc_clean_photo(photos[ai["product_photo_index"]], with_redo=True)
         name = " ".join(str(ai.get("name") or "").split())[:300] or "מוצר חדש"
         name = _pc_distinct_name(name, photos, api_key)
         unit = ai.get("size_unit")
@@ -11282,12 +11496,15 @@ def _pc_process(draft_id, user, channel):
         needs_review = bool(review_reasons)
         colors = _colors(ai.get("colors") or [])
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
-                                             barcode, size_unit, hidden, pending_by, color_options, search_terms)
-                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                                             barcode, size_unit, hidden, pending_by, color_options, search_terms,
+                                             size_missing, image_redo)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
                     (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
                      _with_color_note((ai.get("description") or "").strip()[:900], colors), barcode,
                      unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None,
-                     _colors_json(colors), _search_terms(ai.get("search_terms") or [], name)))
+                     _colors_json(colors), _search_terms(ai.get("search_terms") or [], name),
+                     bool(ai.get("only_size_missing")) and not weight and not ai.get("units_per_package"),
+                     json.loads(photos_json or "[]")[ai["product_photo_index"]] if redo else None))
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
@@ -11306,7 +11523,8 @@ def _pc_process(draft_id, user, channel):
         self_owner = channel == "whatsapp" and _pc_is_owner_phone(user)
         _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence"),
                                                               "auto_approved": not is_admin and not needs_review,
-                                                              "review_reasons": texts})
+                                                              "review_reasons": texts, "cost_usd": product_chat.track_total(),
+                                                              "web_lookup": bool(web), "shared_barcode": bool(siblings)})
         if not needs_review:
             msg = "✅ נוסף לאתר!\n" + _pc_card(p)
             if ai.get("note"):
@@ -11368,7 +11586,8 @@ def _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin):
         return reasons
     if not PC_AUTO_APPROVE:
         return reasons + [{"code": "off", "text": "אישור אוטומטי כבוי", "ask": None}]
-    if ai.get("confidence") != "high" or ai.get("needs_review"):
+    if (ai.get("confidence") != "high" or ai.get("needs_review")) and not ai.get("only_size_missing"):
+        # Only the weight missing doesn't hold it: it goes live and is on the owner's evening list
         what = ai.get("note") or "חלק מהפרטים לא היו ברורים לי בתמונה"
         reasons.append({"code": "ai", "text": f"ה-AI לא היה בטוח: {what}",
                         "ask": f"🔎 {what}\nכתוב לי את הפרטים הנכונים (למשל \"השם: ...\", \"משקל 200 גרם\"), או \"נכון\" אם הכול בסדר."})
@@ -11395,14 +11614,15 @@ def _pc_open_review(cur, uid):
     r = cur.fetchone()
     return (r[0], r[1], json.loads(r[2])) if r else None
 
-def _pc_review_text(user, text, low, channel):
-    """His answer about a product that waits for details. False = not about it."""
+def _pc_review_text(user, text, low, channel, force=False):
+    """His answer about a product that waits for details. False = not about it.
+    force: the message was already found to be about it (see _pc_pick_text)."""
     uid = user["user_id"]
     conn = get_conn(); cur = conn.cursor()
     open_ = _pc_open_review(cur, uid)
     d = _pc_draft(cur, uid, channel, create=False)
     cur.close(); conn.close()
-    if not open_ or (d and (d["photos"] or d["price"] is not None)) or low in PC_CANCEL_WORDS:
+    if not open_ or (d and (d["photos"] or d["price"] is not None) and not force) or low in PC_CANCEL_WORDS:
         return False
     draft_id, pid, reasons = open_
     codes = {r["code"] for r in reasons}
