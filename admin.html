@@ -2374,9 +2374,30 @@
                 el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
                     <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${p.media === 'video' ? '🎬 ' : ''}${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
                     <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
-                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4">⬇️ הורדת הסרטון</a>` : ''}</div>`;
+                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}</div>`;
+                const hs = el.querySelector('.soc-h-share');
+                if (hs) hs.onclick = ev => { ev.preventDefault(); socShareVideo(p, hs, el.querySelector('.soc-h-msg'), p.caption + '\n\n' + (p.hashtags || '')); };
                 hist.appendChild(el);
             });
+        }
+        async function socShareVideo(p, btn, sm, text) {
+            // TikTok has no auto-posting without its approval: copy the text, then hand the video to the phone's share sheet
+            text = (text || '').trim();
+            let copied = false;
+            try { await navigator.clipboard.writeText(text); copied = true; } catch (e) {}
+            btn.disabled = true; sm.textContent = '⏳ מכין את הסרטון...';
+            try {
+                const blob = await (await fetch(p.video_url)).blob();
+                const file = new File([blob], `bakeparty-reel-${p.id}.mp4`, { type: 'video/mp4' });
+                if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                    await navigator.share({ files: [file], text });
+                    sm.textContent = copied ? '✓ הטקסט מועתק. בטיקטוק: לחיצה ארוכה על שדה הכיתוב ← הדבק.' : 'את הטקסט אפשר להעתיק מתיבת הטקסט כאן.';
+                } else {
+                    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+                    sm.textContent = (copied ? '✓ הטקסט מועתק והסרטון ירד. ' : '✓ הסרטון ירד. ') + 'עכשיו מעלים אותו בטיקטוק ומדביקים את הטקסט.';
+                }
+            } catch (e) { sm.textContent = e.name === 'AbortError' ? (copied ? '✓ הטקסט מועתק.' : '') : 'לא הצלחתי לשתף: ' + e.message; }
+            btn.disabled = false;
         }
         function renderSocDraft(p) {
             const box = document.getElementById('soc-draft');
@@ -2399,7 +2420,9 @@
                     ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון${isRecipe && CHAR[p.character] ? ' (' + CHAR[p.character] + ')' : ''}:</b> ${escHtml(p.story)}
                         ${isRecipe && p.lines && p.lines.length ? `<ol style="margin:6px 0 0; padding-inline-start:20px;">${p.lines.map(l => `<li>🗣️ "${escHtml(l)}"</li>`).join('')}</ol>` : ''}</div>` : ''}
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
-                    ${p.media === 'video' && p.video_url ? `<a class="btn" href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4" style="display:block; text-align:center; margin-top:6px; background:#111; color:#fff; text-decoration:none;">⬇️ הורדת הסרטון (לטיקטוק / וואטסאפ)</a>` : ''}
+                    ${p.media === 'video' && p.video_url ? `<button class="btn" type="button" id="soc-share" style="margin-top:6px; background:#111; color:#fff;">📲 לטיקטוק: העתקת הטקסט + שליחת הסרטון</button>
+                        <div id="soc-share-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">בטלפון: הטקסט מועתק, ונפתחת רשימת אפליקציות. בוחרים טיקטוק, ובמסך הכיתוב לוחצים לחיצה ארוכה ← הדבק.</div>
+                        <a href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4" style="display:inline-block; font-size:0.85em; margin-top:4px;">⬇️ או רק להוריד את הסרטון</a>` : ''}
                     ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
                     ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
                     ${p.media !== 'video' && p.ai_error ? `<div style="background:#fff4e5; border:1px solid #f0b46a; border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.85em;">⚠️ ${escHtml(p.ai_error)}</div>
@@ -2464,6 +2487,9 @@
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
+            const share = box.querySelector('#soc-share');
+            if (share) share.onclick = () => socShareVideo(p, share, box.querySelector('#soc-share-msg'),
+                box.querySelector('#soc-caption').value.trim() + '\n\n' + box.querySelector('#soc-tags').value.trim());
             const vRetry = box.querySelector('#soc-video-retry');
             if (vRetry) vRetry.onclick = async () => {
                 if (!confirm(`ליצור את הסרטון? עולה ${vidCost} בגוגל`)) return;
