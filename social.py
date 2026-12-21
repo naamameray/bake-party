@@ -576,7 +576,9 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
 OMNI_MODEL = os.environ.get("OMNI_VIDEO_MODEL") or "gemini-omni-1.2-flash"
 VIDEO_TIERS = {"lite": {"resolution": "720p", "duration": "8s"}, "fast": {"resolution": "1080p", "duration": "8s"}}
 AVOID = {"funny": "Do not show any text, letters, subtitles or watermarks. No real people. Nothing scary or violent.",
-         "elegant": "Do not show any text, letters, subtitles or watermarks. No people, faces or hands. Keep the products undistorted."}
+         "elegant": "Do not show any text, letters, subtitles or watermarks. No people, faces or hands. Keep the products undistorted.",
+         "recipe": "Do not show any text, letters, subtitles or watermarks. The same single person all the time, a fictional "
+                   "character (not a celebrity). Keep the products undistorted. Nothing dangerous in the kitchen."}
 
 
 def _video_from(inter):
@@ -716,6 +718,209 @@ def finish_video(clip_mp4, out_path, logo_path, theme="pink", headline=""):
     return out_path
 
 
+# ---------------------------------------------------------------- talking recipe videos (a real-looking person tells a recipe)
+
+CHARACTERS = {
+    "man": ("אבא", "a friendly Israeli dad in his late 30s, short dark hair and a short beard, casual t-shirt and a slightly "
+                   "too-small apron, warm smile, very confident in the kitchen (more than he should be)"),
+    "woman": ("אמא", "a warm, funny Israeli mom in her mid 30s, hair tied up, casual sweater with flour on the sleeve, "
+                     "lively expressive face, does three things at once and still keeps her cool"),
+    "kid": ("ילד/ה", "a cheerful Israeli kid about 9 years old, curly hair, a chef hat that is a bit too big and a colourful apron, "
+                     "very serious about being 'the head chef'"),
+}
+RECIPE_CLIPS = 3          # each Gemini clip is 8 seconds: 3 clips + our end card is about 27 seconds
+
+RECIPE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "topic": {"type": "string", "description": "short Hebrew label of the recipe video, for the history (3-6 words)"},
+        "product_ids": {"type": "array", "items": {"type": "integer"},
+                        "description": "1-3 ids from the candidate list that are used in the recipe and shown in the video"},
+        "recipe_title": {"type": "string", "description": "Hebrew name of the recipe, 2-5 words"},
+        "caption": {"type": "string", "description": "Hebrew post text WITHOUT hashtags: one funny opening line, then the full short recipe "
+                                                     "(מצרכים as a short list, then 3-6 numbered steps), then one easy call to action"},
+        "hashtags": {"type": "array", "items": {"type": "string"}, "description": "8-15 hashtags, each starting with #"},
+        "scene": {"type": "string", "description": "ENGLISH prompt for a still photo of the finished dish with the chosen products next to it "
+                                                   "(commercial food photography, no people, no text)"},
+        "appearance": {"type": "string", "description": "ENGLISH: the person's exact look (age, hair, clothes, apron colour), based on the "
+                                                        "character given, so every clip shows the SAME person"},
+        "video_scene": {"type": "string", "description": "ENGLISH prompt for the FIRST FRAME: photorealistic vertical 9:16 smartphone video "
+                                                         "frame of the person in a real, bright, homey Israeli kitchen, looking into the camera, "
+                                                         "holding or standing next to the products (shown exactly as in the photos)"},
+        "clips": {"type": "array", "minItems": RECIPE_CLIPS, "maxItems": RECIPE_CLIPS,
+                  "items": {"type": "object", "additionalProperties": False,
+                            "properties": {
+                                "say": {"type": "string", "description": "what the person SAYS in this 8-second clip, in natural spoken "
+                                                                         "everyday Hebrew, 8-14 words, ONE short sentence or two"},
+                                "action": {"type": "string", "description": "ENGLISH: what the person does while talking (gestures, the "
+                                                                            "funny moment, camera), physically simple and realistic"}},
+                            "required": ["say", "action"]}},
+        "story_he": {"type": "string", "description": "In simple Hebrew, 1-2 short sentences for the owner: what happens in the video"},
+        "theme": {"type": "string", "enum": ["pink", "blue", "gold", "green", "purple"],
+                  "description": "end-card colours: blue = Hanukkah / winter, gold = birthdays, green = Passover / spring, purple = Purim, pink = everyday"},
+    },
+    "required": ["topic", "product_ids", "recipe_title", "caption", "hashtags", "scene", "appearance", "video_scene", "clips",
+                 "story_he", "theme"],
+}
+
+RECIPE_SYSTEM = """You write a short, FUNNY and CUTE talking recipe Reel (Instagram + Facebook) for a small family baking & party supply store in Israel.
+A realistic person (the character given) talks straight to the phone camera in Hebrew and shows a simple recipe that uses the store's products.
+Rules:
+- A real, simple recipe that works at home with the chosen products plus basic home ingredients (flour, eggs, sugar, butter, milk...).
+  Pick products that really belong in that recipe (sprinkles, food colouring, chocolate, moulds, cupcake cases, decorations...).
+- Never invent prices, discounts, stock or opening hours. Mention a price only if allowed, and then only the exact price given (in the caption, never in speech).
+- The video is exactly 3 clips of 8 seconds, each with ONE short spoken line (8-14 Hebrew words, it must fit in ~6 seconds of calm speech):
+  1. A hook in the first second and what we are making today.
+  2. The quick "how", with one small funny moment (a tiny mishap, an over-the-top reaction, a cute aside), never dangerous.
+  3. The result + a punchline, and that everything is at Bake & Party (say "בייק אנד פארטי").
+- Humour: warm, family-friendly, self-ironic, the kind people send to friends. Kids and parents should both smile.
+- The character's personality comes through (the over-confident dad, the multitasking mom, the bossy little head chef).
+- Spoken Hebrew must be natural and easy to pronounce: short words, no abbreviations, no English, no numbers written as digits (write them as words).
+- Safe kitchen: no knives or hot ovens near a child, no open flames except birthday candles held by an adult.
+- The person is a fictional, AI-made character: never a celebrity or a real, known person.
+- Pick an idea DIFFERENT from the recent posts listed. Seasonal hooks (upcoming holidays) are welcome.
+- Hashtags: mix Hebrew and a few English, relevant to the recipe and products, plus #bakeparty.
+- If the owner gave a note for this version, follow it."""
+
+
+def write_recipe(profile, candidates, recent, today: date, character="man", allow_prices=True, note=None, previous=None):
+    """A talking recipe video: Claude writes the recipe, the 3 spoken lines and the scene. Same shape as write_post()."""
+    who_he, who_en = CHARACTERS.get(character) or CHARACTERS["man"]
+    hol = upcoming_holidays(today)
+    lines = [
+        "## Business profile", profile or "(none yet)", "",
+        f"## Today: {today.isoformat()}",
+        "Upcoming: " + (", ".join(f"{n} (in {d} days)" for n, d in hol) if hol else "no holiday soon"),
+        f"Prices in the caption: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
+        f"## Character: {who_he} = {who_en}", "",
+        "## Candidate products (id | name | category | price)",
+        *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" for c in candidates], "",
+        "## Recent posts (do not repeat)",
+        *([f"- {r}" for r in recent] or ["(none)"]),
+    ]
+    if previous:
+        lines += ["", "## The previous version the owner did not want", previous]
+    if note:
+        lines += ["", "## Owner's note for this version", note]
+    out = _claude(RECIPE_SYSTEM, "\n".join(lines), RECIPE_SCHEMA, 6000)
+    valid = {c["id"] for c in candidates}
+    out["product_ids"] = [i for i in out.get("product_ids", []) if i in valid][:3] or [candidates[0]["id"]]
+    tags = []
+    for t in out.get("hashtags") or []:
+        t = "#" + t.strip().lstrip("#").replace(" ", "_")
+        if len(t) > 1 and t not in tags:
+            tags.append(t)
+    out["hashtags"] = tags[:20]
+    out["caption"] = out["caption"].strip()
+    clips = [{"say": (c.get("say") or "").strip()[:160], "action": (c.get("action") or "").strip()[:600]}
+             for c in (out.get("clips") or [])][:RECIPE_CLIPS]
+    title = (out.get("recipe_title") or "").strip()[:60]
+    out["design"] = {"headline": title, "subline": "", "badge": "", "video_style": "recipe", "character": character,
+                     "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
+                     "scene": (out.get("scene") or "").strip()[:1500],
+                     "appearance": ((out.get("appearance") or "").strip() or who_en)[:600],
+                     "video_scene": (out.get("video_scene") or "").strip()[:1500],
+                     "clips": clips, "story_he": (out.get("story_he") or "").strip()[:300]}
+    return out
+
+
+def recipe_frame_prompt(design):
+    """The first frame of a talking recipe video (Gemini image model, with the product photos)."""
+    return ((design.get("video_scene") or "A person in a bright home kitchen, smiling into the camera, with these products on the counter.")
+            + " The person: " + (design.get("appearance") or "") + "."
+            " Photorealistic, like a real vertical 9:16 smartphone video frame (not a cartoon, not 3D animation): natural skin, "
+            "real home kitchen, soft daylight, the person framed from the waist up in the centre, looking into the camera, mouth "
+            "relaxed. The store's products from the attached photos are clearly visible on the counter or in hand, exactly as in "
+            "the photos (same shape, colours, print and packaging). A fictional person, not a celebrity. No text, no letters, no logos.")
+
+
+def recipe_clip_prompt(design, clip, index, total):
+    """What Gemini Omni should do in one 8-second clip: the same person says one Hebrew line, lip-synced."""
+    return (f"Clip {index + 1} of {total} of a funny talking recipe Reel. Photorealistic, handheld smartphone look, the SAME person "
+            f"as in the image ({design.get('appearance') or ''}) in the same kitchen. "
+            f"The person looks into the camera and speaks Hebrew with a natural Israeli accent, warm and funny comic timing, "
+            f"clear and not too fast, with accurate lip sync. They say exactly this Hebrew line, word for word, and nothing else: "
+            f"\"{clip.get('say', '')}\" "
+            f"While talking: {clip.get('action', '')}. "
+            "Audio: only this one voice, plus quiet natural kitchen sounds; no music under the speech, no other speakers. "
+            "Keep the products exactly as they look.")
+
+
+def last_frame(mp4_bytes):
+    """The last frame of a clip as JPEG: the next clip starts from it, so it is the same person in the same place."""
+    import subprocess
+    import tempfile
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as td:
+        src, out = os.path.join(td, "c.mp4"), os.path.join(td, "f.jpg")
+        with open(src, "wb") as f:
+            f.write(mp4_bytes)
+        r = subprocess.run([ff, "-y", "-loglevel", "error", "-sseof", "-0.25", "-i", src, "-frames:v", "1", "-q:v", "2", out],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0 or not os.path.isfile(out):
+            raise SocialError("לא הצלחתי להמשיך את הסרטון מהקטע הקודם")
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def _subtitle_png(text, path):
+    """Hebrew subtitles for one clip (most people watch Reels muted): white text on a dark rounded box."""
+    from PIL import Image, ImageDraw
+    VW = 1080
+    im = Image.new("RGBA", (VW, 1920), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    lines = None
+    for size in (58, 52, 46, 40):
+        font = _font(True, size)
+        lines = _wrap(d, text, font, VW - 200, 3)
+        if lines:
+            break
+    if not lines:
+        lines = _wrap(d, text, font, VW - 200, 99)[:3]
+    lh = int(font.size * 1.3)
+    top = 1180 - lh * len(lines)
+    d.rounded_rectangle((70, top - 26, VW - 70, top + lh * len(lines) + 14), radius=34, fill=(0, 0, 0, 150))
+    for i, ln in enumerate(lines):
+        _draw_rtl(d, (VW // 2, top + i * lh), ln, font, (255, 255, 255))
+    im.save(path)
+
+
+def join_clips(clips, lines):
+    """The 8-second clips -> one 1080x1920 video with Hebrew subtitles on each clip. Returns MP4 bytes."""
+    import subprocess
+    import tempfile
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as td:
+        inputs, fc, cat = [], [], ""
+        for i, data in enumerate(clips):
+            cp, sp = os.path.join(td, f"c{i}.mp4"), os.path.join(td, f"s{i}.png")
+            with open(cp, "wb") as f:
+                f.write(data)
+            _subtitle_png(lines[i] if i < len(lines) else "", sp)
+            has_audio = "Audio:" in subprocess.run([ff, "-i", cp], capture_output=True, text=True).stderr
+            inputs += ["-i", cp, "-i", sp]
+            v, s = 2 * i, 2 * i + 1
+            fc.append(f"[{v}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[b{i}];"
+                      f"[b{i}][{s}:v]overlay=0:0:shortest=1[v{i}]")
+            if has_audio:
+                fc.append(f"[{v}:a]aresample=44100,aformat=channel_layouts=stereo[a{i}]")
+            else:
+                fc.append(f"anullsrc=r=44100:cl=stereo,atrim=0:8[a{i}]")
+            cat += f"[v{i}][a{i}]"
+        fc.append(f"{cat}concat=n={len(clips)}:v=1:a=1[v][a]")
+        out = os.path.join(td, "joined.mp4")
+        cmd = [ff, "-y", "-loglevel", "error", *inputs, "-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", out]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            print(f"[SOCIAL] ffmpeg join: {r.stderr[-600:]}")
+            raise SocialError("חיבור הקטעים של הסרטון נכשל")
+        with open(out, "rb") as f:
+            return f.read()
+
+
 # ---------------------------------------------------------------- Meta Graph API
 
 def meta_token():
@@ -785,7 +990,9 @@ def publish_facebook_video(acc, video_url, text):
     return vid, (f"https://www.facebook.com/{acc['page_id']}/videos/{vid}" if vid else None)
 
 
-def publish_instagram(acc, image_url, text, video=False):
+def publish_instagram(acc, image_url, text, video=False, ai=False):
+    """ai=True: Instagram's "AI info" label (is_ai_generated, required for realistic AI people). If Meta rejects the
+    field, the post still goes out: the caption already says it was made with AI."""
     if not acc.get("ig_id"):
         raise SocialError("לא נמצא חשבון אינסטגרם עסקי שמחובר לדף הפייסבוק")
     tok = acc["page_token"]
@@ -794,7 +1001,15 @@ def publish_instagram(acc, image_url, text, video=False):
         params.update({"media_type": "REELS", "video_url": image_url, "share_to_feed": "true", "thumb_offset": "6500"})
     else:
         params["image_url"] = image_url
-    c = _graph("POST", f"{acc['ig_id']}/media", params, timeout=120)
+    if ai:
+        try:
+            c = _graph("POST", f"{acc['ig_id']}/media", {**params, "is_ai_generated": "true"}, timeout=120)
+        except SocialError as e:
+            if "is_ai_generated" not in str(e):
+                raise
+            c = _graph("POST", f"{acc['ig_id']}/media", params, timeout=120)
+    else:
+        c = _graph("POST", f"{acc['ig_id']}/media", params, timeout=120)
     cid = c.get("id")
     for _ in range(60 if video else 20):     # Instagram downloads and processes the media first
         st = _graph("GET", cid, {"fields": "status_code", "access_token": tok}).get("status_code")

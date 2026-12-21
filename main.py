@@ -9940,7 +9940,7 @@ def catalog_audit_file(sess: dict = Depends(require_admin)):
 import social
 
 SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1", "social_video_days": "1,3",
-                   "social_video_style": "funny", "social_video_tier": "lite"}
+                   "social_video_style": "funny", "social_video_tier": "lite", "social_recipe_character": "random"}
 
 def _social_settings(cur):
     cur.execute("SELECT key, value FROM settings WHERE key LIKE 'social_%%';")
@@ -9950,7 +9950,9 @@ def _social_settings(cur):
             "allow_prices": d.get("social_prices", SOCIAL_DEFAULTS["social_prices"]) == "1",
             # Python weekdays (Mon=0 ... Sun=6) on which the daily draft is a short video (Reel)
             "video_days": [int(x) for x in (d.get("social_video_days", SOCIAL_DEFAULTS["social_video_days"]) or "").split(",") if x.strip().isdigit()],
-            "video_style": d.get("social_video_style") or SOCIAL_DEFAULTS["social_video_style"],   # funny / elegant
+            "video_style": d.get("social_video_style") or SOCIAL_DEFAULTS["social_video_style"],   # funny / elegant / recipe
+            # who tells the recipe in talking recipe videos: random / man / woman / kid
+            "recipe_character": d.get("social_recipe_character") or SOCIAL_DEFAULTS["social_recipe_character"],
             "video_tier": d.get("social_video_tier") or SOCIAL_DEFAULTS["social_video_tier"],      # lite (cheap) / fast (better)
             "profile": d.get("social_profile") or ""}
 
@@ -10005,7 +10007,10 @@ def _social_post_row(r):
             "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
             "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
             "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or "",
-            "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error")}
+            "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error"),
+            "video_style": (json.loads(r[20] or "{}") or {}).get("video_style"),
+            "character": (json.loads(r[20] or "{}") or {}).get("character"),
+            "lines": [c.get("say", "") for c in ((json.loads(r[20] or "{}") or {}).get("clips") or [])]}
 
 _SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
                            fb_link, ig_link, error, decided_at, decided_by, media, video_url, video_status, video_error,
@@ -10025,6 +10030,8 @@ def _social_product_paths(product_ids):
             if os.path.isfile(p)]
 
 def _social_frame_prompt(design, style):
+    if style == "recipe":
+        return social.recipe_frame_prompt(design)
     if style == "funny":
         return ((design.get("video_scene") or "The products as cute 3D cartoon characters with big googly eyes on a bright, colourful party set.")
                 + " Vertical 9:16, products in the centre, keeping their real shape, colours and packaging so they are recognisable."
@@ -10061,8 +10068,22 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
                 scene = f.read()
         else:
             scene = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, style), "9:16")
-        clip = social.ai_video(scene, (design.get("motion") or "Slow cinematic push-in, gentle sparkles in the air.")
-                               + " No on-screen text, no spoken words.", tier=st["video_tier"], style=style)
+        if style == "recipe":
+            # A talking recipe: one 8-second clip per spoken line; each clip starts from the last frame of the one
+            # before, so it stays the same person in the same kitchen. Then joined, with Hebrew subtitles.
+            lines = design.get("clips") or []
+            if not lines:
+                raise social.SocialError("לסרטון הזה לא נכתב תסריט. צרו טיוטה חדשה.")
+            clips, frame = [], scene
+            for i, c in enumerate(lines):
+                part = social.ai_video(frame, social.recipe_clip_prompt(design, c, i, len(lines)), tier=st["video_tier"], style=style)
+                clips.append(part)
+                if i < len(lines) - 1:
+                    frame = social.last_frame(part)
+            clip = social.join_clips(clips, [c.get("say", "") for c in lines])
+        else:
+            clip = social.ai_video(scene, (design.get("motion") or "Slow cinematic push-in, gentle sparkles in the air.")
+                                   + " No on-screen text, no spoken words.", tier=st["video_tier"], style=style)
         name = f"social-{uuid.uuid4().hex}.mp4"
         social.finish_video(clip, os.path.join(IMAGES_DIR, name), os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"),
                             design.get("theme") or "pink", design.get("headline") or "")
@@ -10132,7 +10153,9 @@ def _social_still(paths, design):
             why = f"התמונה המעוצבת של גוגל AI לא נוצרה, אז נוצרה התמונה הפשוטה. הסיבה: {str(e)[:300]}"
     return social.compose_image(paths, logo, **design), why
 
-def social_generate(origin="manual", note=None, replace_id=None, media=None):
+AI_NOTE = "🤖 הסרטון נוצר בעזרת AI"
+
+def social_generate(origin="manual", note=None, replace_id=None, media=None, style=None, character=None):
     """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
     marked 'replaced'. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
     conn = get_conn(); cur = conn.cursor()
@@ -10165,17 +10188,36 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None):
         cands.sort(key=lambda c: not os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(c["image"]).replace(".jpg", "-wide.jpg"))))
         prev = None
         if replace_id:
-            cur.execute("SELECT caption, media FROM social_posts WHERE id = %s;", (replace_id,))
+            cur.execute("SELECT caption, media, design FROM social_posts WHERE id = %s;", (replace_id,))
             pr = cur.fetchone(); prev = pr[0] if pr else None
             if pr and media is None:
                 media = pr[1]
+            if pr:      # a new version of a talking recipe video stays a talking recipe video, with the same person
+                pd = json.loads(pr[2] or "{}") or {}
+                if pd.get("video_style") == "recipe" and style is None:
+                    style, character = "recipe", character or pd.get("character")
     finally:
         cur.close(); conn.close()
     if not cands:
         raise social.SocialError("אין מוצרים במלאי עם תמונה שעוד לא פורסמו לאחרונה")
     profile = st["profile"] or _social_build_profile()
     today = datetime.now(ISRAEL_TZ).date()
-    post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, st["video_style"])
+    style = style if style in ("funny", "elegant", "recipe") else st["video_style"]
+    if style == "recipe" and media == "image":
+        style = "funny"      # a picture post: the talking recipe is only for videos
+    if style == "recipe" and not media and today.weekday() not in st["video_days"]:
+        style = "funny"      # the daily draft is a picture today
+    if style == "recipe":
+        import random
+        character = character if character in social.CHARACTERS else st["recipe_character"]
+        if character not in social.CHARACTERS:
+            character = random.choice(list(social.CHARACTERS))
+        post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"], note, prev)
+        if AI_NOTE not in post["caption"]:
+            post["caption"] = post["caption"] + "\n\n" + AI_NOTE
+        media = "video"
+    else:
+        post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, style)
     by_id = {c["id"]: c for c in cands}
     paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
     jpg, why = _social_still(paths, post["design"])
@@ -10211,8 +10253,9 @@ def social_publish(post_id, who):
     """Publishes an approved draft to Facebook and Instagram. Retrying a failed/partial post only redoes
     the platform that failed. The status change is atomic, so a double tap can't post twice."""
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT media, video_url, video_status FROM social_posts WHERE id = %s;", (post_id,))
+    cur.execute("SELECT media, video_url, video_status, design FROM social_posts WHERE id = %s;", (post_id,))
     v = cur.fetchone()
+    ai_people = bool(v) and (json.loads(v[3] or "{}") or {}).get("video_style") == "recipe"
     if v and v[0] == "video" and not v[1]:
         cur.close(); conn.close()
         raise HTTPException(status_code=409, detail="הסרטון עוד בהכנה" if v[2] == "rendering"
@@ -10239,7 +10282,7 @@ def social_publish(post_id, who):
             errors.append("פייסבוק: " + str(e))
     if acc and not ig_id:
         try:
-            ig_id, ig_link = social.publish_instagram(acc, url, text, video=is_video)
+            ig_id, ig_link = social.publish_instagram(acc, url, text, video=is_video, ai=is_video and ai_people)
         except social.SocialError as e:
             errors.append("אינסטגרם: " + str(e))
     status = "published" if fb_id and ig_id else ("partial" if fb_id or ig_id else "failed")
@@ -10305,10 +10348,13 @@ class SocialSettingsBody(BaseModel):
     profile: Optional[str] = None
     video_style: Optional[str] = None
     video_tier: Optional[str] = None
+    recipe_character: Optional[str] = None
 
 class SocialNoteBody(BaseModel):
     note: Optional[str] = None
     media: Optional[str] = None
+    style: Optional[str] = None          # funny / elegant / recipe (talking recipe video)
+    character: Optional[str] = None      # for recipe: random / man / woman / kid
 
 class SocialEditBody(BaseModel):
     caption: str
@@ -10322,7 +10368,7 @@ def admin_social(sess: dict = Depends(require_admin)):
     conn = get_conn(); cur = conn.cursor()
     st = _social_settings(cur)
     cur.execute("""UPDATE social_posts SET video_status = 'failed', video_error = 'יצירת הסרטון נקטעה (השרת התחיל מחדש). נסו שוב.'
-                   WHERE video_status = 'rendering' AND video_started_at < NOW() - INTERVAL '20 minutes';""")
+                   WHERE video_status = 'rendering' AND video_started_at < NOW() - INTERVAL '50 minutes';""")
     conn.commit()
     cur.execute(_SOCIAL_SELECT + " WHERE status <> 'replaced' ORDER BY created_at DESC LIMIT 40;")
     posts = [_social_post_row(r) for r in cur.fetchall()]
@@ -10344,8 +10390,10 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_prices", "1" if body.allow_prices else "0")
     if body.profile is not None:
         _setting_set(cur, "social_profile", body.profile.strip()[:8000])
-    if body.video_style in ("funny", "elegant"):
+    if body.video_style in ("funny", "elegant", "recipe"):
         _setting_set(cur, "social_video_style", body.video_style)
+    if body.recipe_character in ("random", "man", "woman", "kid"):
+        _setting_set(cur, "social_recipe_character", body.recipe_character)
     if body.video_tier in ("lite", "fast"):
         _setting_set(cur, "social_video_tier", body.video_tier)
     if body.video_days is not None:
@@ -10372,7 +10420,8 @@ def admin_social_profile_rebuild(sess: dict = Depends(require_admin)):
 def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_admin)):
     try:
         return social_generate("manual", (body.note or "").strip()[:500] or None,
-                               media=body.media if body.media in ("image", "video") else None)
+                               media=body.media if body.media in ("image", "video") else None,
+                               style=body.style, character=body.character)
     except social.SocialError as e:
         _social_err(e)
 
