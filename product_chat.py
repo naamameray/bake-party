@@ -55,7 +55,10 @@ ANALYZE_PROMPT = """You add new products to the catalogue of Bake & Party, a fam
 The shop owner's father photographed a new product on the shelf. You get the photos (numbered from 0) and the price.
 One photo shows the product, another usually shows its barcode. Fill in the catalogue entry:
 
-- product_photo_index: the number of the photo that best shows the whole product from the front (not the barcode close-up).
+- product_photo_index: the number of the photo that best shows the whole product the way a customer sees it on the
+  shelf: from the front or side, with the product / its contents visible. Never the barcode close-up, and not a
+  photo taken from above of a lid or a label sticker (with nutrition table / barcode) when another photo shows the
+  product from the side. A lid / label photo only when it is the only photo of the product.
 - barcode: the digits under the barcode if you can read every one of them, exactly as printed (keep leading zeros).
   null if not visible or any digit is unclear. Never guess digits.
 - name: a short Hebrew name the way this shop names products: product type + brand/flavour/colour + size,
