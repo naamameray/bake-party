@@ -637,6 +637,12 @@
                         <select id="soc-new-media" style="width:auto; margin:0;"><option value="">לפי היום</option><option value="image">🖼️ תמונה</option><option value="video">🎬 סרטון</option></select>
                         <button class="btn" type="button" id="soc-new" style="max-width:220px;">✨ צור טיוטה עכשיו</button>
                     </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; background:var(--pink-light,#fde4ec); border-radius:12px; padding:8px 10px;">
+                        <span style="font-weight:bold;">🗣️ סרטון מתכון מדבר:</span>
+                        <select id="soc-new-char" style="width:auto; margin:0;"><option value="random">🎲 דמות אקראית</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select>
+                        <button class="btn" type="button" id="soc-new-recipe" style="max-width:260px;">🗣️ צור סרטון מתכון</button>
+                        <span style="color:var(--muted); font-size:0.8em; flex-basis:100%;">דמות שנראית אמיתית מספרת בעברית מתכון קצר ומצחיק עם המוצרים מהאתר (כ-30 שניות, עם כתוביות). קודם מקבלים את התסריט ותמונת פתיחה בלי תשלום, ומשלמים רק כשמאשרים ליצור את הסרטון.</span>
+                    </div>
                     <p id="soc-msg" style="font-weight:bold; margin:6px 0 0;"></p>
                 </div>
                 <div class="card">
@@ -651,7 +657,9 @@
                     <div style="margin:6px 0;">🎬 בימים האלה הטיוטה תהיה <b>סרטון קצר (רילס)</b> במקום תמונה:
                         <div id="soc-vdays" style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;"></div></div>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">סגנון הסרטונים
-                        <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option></select></label>
+                        <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option><option value="recipe">🗣️ מתכון מדבר (דמות אמיתית מספרת מתכון מצחיק)</option></select></label>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">מי מספר את המתכון
+                        <select id="soc-rchar" style="width:auto; margin:0;"><option value="random">🎲 כל פעם מישהו אחר</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select></label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">איכות
                         <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">רגיל 720p (בערך 2 ₪ לסרטון)</option><option value="fast">איכות גבוהה 1080p (בערך 3 ₪ לסרטון)</option></select></label>
                     <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
@@ -2346,6 +2354,7 @@
             document.getElementById('soc-profile').value = st.profile;
             document.getElementById('soc-vstyle').value = st.video_style;
             document.getElementById('soc-vtier').value = st.video_tier;
+            document.getElementById('soc-rchar').value = st.recipe_character || 'random';
             const warn = [];
             if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
             if (!socData.gemini_key) warn.push('🎨 לתמונות AI ולסרטונים מונפשים חסר GEMINI_API_KEY ב-Railway (בינתיים התמונה מעוצבת אצלנו, בלי סרטונים)');
@@ -2365,7 +2374,7 @@
                 el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
                     <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${p.media === 'video' ? '🎬 ' : ''}${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
                     <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
-                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a>` : ''}</div>`;
+                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4">⬇️ הורדת הסרטון</a>` : ''}</div>`;
                 hist.appendChild(el);
             });
         }
@@ -2374,7 +2383,9 @@
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
-            const vidCost = socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈2 ₪';
+            const isRecipe = p.video_style === 'recipe';
+            const vidCost = isRecipe ? (socData.settings.video_tier === 'fast' ? '≈9 ₪' : '≈6 ₪') : (socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈2 ₪');
+            const CHAR = { man: '👨 גבר', woman: '👩 אישה', kid: '🧒 ילד/ה' };
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
                     <div style="width:min(320px,100%);">
                     ${p.media === 'video' && p.video_url
@@ -2382,11 +2393,13 @@
                         : p.media === 'video' && p.frame_url
                         ? `<div style="position:relative;"><img src="${escHtml(p.frame_url)}" alt="תחילת הסרטון" style="width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">
                            ${p.video_status === 'rendering'
-                             ? `<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">לוקח 2–5 דקות. אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>`
+                             ? `<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:rgba(0,0,0,.55); color:#fff; border-radius:14px; text-align:center; padding:12px; font-weight:bold;">🎬 גוגל AI מכין את הסרטון...<span style="font-weight:normal; font-size:0.85em;">${isRecipe ? 'סרטון מתכון בנוי מ-3 קטעים, ולכן לוקח 10–20 דקות.' : 'לוקח 2–5 דקות.'} אפשר לצאת מהעמוד, תגיע התראה כשהוא מוכן.</span></div>`
                              : `<span style="position:absolute; top:10px; right:10px; background:rgba(0,0,0,.6); color:#fff; border-radius:20px; padding:3px 10px; font-size:0.8em;">תצוגה מקדימה · עוד לא סרטון</span>`}</div>`
                         : `<img src="${escHtml(p.image_url)}" alt="תמונת הפוסט" style="width:100%; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--pink-light);">`}
-                    ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון:</b> ${escHtml(p.story)}</div>` : ''}
+                    ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון${isRecipe && CHAR[p.character] ? ' (' + CHAR[p.character] + ')' : ''}:</b> ${escHtml(p.story)}
+                        ${isRecipe && p.lines && p.lines.length ? `<ol style="margin:6px 0 0; padding-inline-start:20px;">${p.lines.map(l => `<li>🗣️ "${escHtml(l)}"</li>`).join('')}</ol>` : ''}</div>` : ''}
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
+                    ${p.media === 'video' && p.video_url ? `<a class="btn" href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4" style="display:block; text-align:center; margin-top:6px; background:#111; color:#fff; text-decoration:none;">⬇️ הורדת הסרטון (לטיקטוק / וואטסאפ)</a>` : ''}
                     ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
                     ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
                     ${p.media !== 'video' && p.ai_error ? `<div style="background:#fff4e5; border:1px solid #f0b46a; border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.85em;">⚠️ ${escHtml(p.ai_error)}</div>
@@ -2486,11 +2499,20 @@
                     hour: +document.getElementById('soc-hour').value, allow_prices: document.getElementById('soc-prices').checked,
                     profile: document.getElementById('soc-profile').value,
                     video_days: [...document.querySelectorAll('#soc-vdays input:checked')].map(i => +i.value),
-                    video_style: document.getElementById('soc-vstyle').value, video_tier: document.getElementById('soc-vtier').value });
+                    video_style: document.getElementById('soc-vstyle').value, video_tier: document.getElementById('soc-vtier').value,
+                    recipe_character: document.getElementById('soc-rchar').value });
                 socSetMsg('✓ נשמר', true);
             } catch (e) { socSetMsg(e.message, false); }
         };
-        ['soc-enabled', 'soc-hour', 'soc-prices', 'soc-vstyle', 'soc-vtier'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
+        document.getElementById('soc-new-recipe').onclick = async e => {
+            const b = e.target, msg = document.getElementById('soc-msg');
+            if (socData && socData.posts.some(p => p.status === 'draft') && !confirm('יש כבר טיוטה שמחכה. ליצור במקומה סרטון מתכון?')) return;
+            b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = '✨ כותב מתכון ותסריט ומכין תמונת פתיחה... (עד דקה)';
+            try { await socCall('/api/admin/social/generate', 'POST', { note: document.getElementById('soc-new-note').value, media: 'video', style: 'recipe', character: document.getElementById('soc-new-char').value }); msg.textContent = ''; document.getElementById('soc-new-note').value = ''; }
+            catch (err) { msg.style.color = '#d9534f'; msg.textContent = err.message; }
+            b.disabled = false; loadSocialTab();
+        };
+        ['soc-enabled', 'soc-hour', 'soc-prices', 'soc-vstyle', 'soc-vtier', 'soc-rchar'].forEach(id => document.getElementById(id).addEventListener('change', () => document.getElementById('soc-save').click()));
         document.getElementById('soc-rebuild').onclick = async e => {
             if (document.getElementById('soc-profile').value.trim() && !confirm('לבנות את הפרופיל מחדש? מה שערכת בו יוחלף.')) return;
             e.target.disabled = true; socSetMsg('בונה פרופיל מהמידע באתר... (חצי דקה בערך)');
