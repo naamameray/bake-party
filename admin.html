@@ -2338,7 +2338,7 @@
         let socData = null;
         async function socCall(url, method = 'POST', body) {
             const r = await fetch(API + url, { method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined });
-            const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה'); return d;
+            const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `שגיאה (קוד ${r.status})`); return d;
         }
         async function loadSocialTab() {
             try { socData = await socCall('/api/admin/social', 'GET'); } catch (e) { document.getElementById('soc-draft').textContent = e.message; return; }
