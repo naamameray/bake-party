@@ -130,6 +130,7 @@ td.num,th.num{text-align:left;direction:ltr;font-variant-numeric:tabular-nums}
     <h1 id="hello">אזור צוות</h1>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <a class="btn" href="/app">📦 מוצרים</a>
+      <a class="btn" href="/uploads">🗂️ מה העליתי</a>
       <a class="btn ghost" href="/photos">📚 מאגר תמונות</a>
       <a class="btn ghost" id="admin-link" href="/admin.html" style="display:none">פאנל ניהול</a>
       <button class="btn ghost" id="logout-btn" type="button">התנתק</button>
@@ -267,6 +268,7 @@ async function loginStep(path, body) {
     const nx = new URLSearchParams(location.search).get('next');
     if (nx === 'orders') { location.href = '/orders'; return; }
     if (nx === 'add') { location.href = '/add'; return; }
+    if (nx === 'uploads') { location.href = '/uploads'; return; }
     if (nx === 'app' || d.user.role === 'employee') { location.href = '/app'; return; }
     start(d.user);
   } catch (e) { $('login-error').textContent = e.message; }
