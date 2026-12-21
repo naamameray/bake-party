@@ -747,7 +747,7 @@ RECIPE_SCHEMA = {
         "video_scene": {"type": "string", "description": "ENGLISH prompt for the FIRST FRAME: photorealistic vertical 9:16 smartphone video "
                                                          "frame of the person in a real, bright, homey Israeli kitchen, looking into the camera, "
                                                          "holding or standing next to the products (shown exactly as in the photos)"},
-        "clips": {"type": "array", "minItems": RECIPE_CLIPS, "maxItems": RECIPE_CLIPS,
+        "clips": {"type": "array", "description": f"exactly {RECIPE_CLIPS} clips, in order",
                   "items": {"type": "object", "additionalProperties": False,
                             "properties": {
                                 "say": {"type": "string", "description": "what the person SAYS in this 8-second clip, in natural spoken "
@@ -813,7 +813,9 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
     out["hashtags"] = tags[:20]
     out["caption"] = out["caption"].strip()
     clips = [{"say": (c.get("say") or "").strip()[:160], "action": (c.get("action") or "").strip()[:600]}
-             for c in (out.get("clips") or [])][:RECIPE_CLIPS]
+             for c in (out.get("clips") or []) if (c.get("say") or "").strip()][:RECIPE_CLIPS]
+    if not clips:
+        raise SocialError("ה-AI לא כתב תסריט לסרטון. נסו שוב.")
     title = (out.get("recipe_title") or "").strip()[:60]
     out["design"] = {"headline": title, "subline": "", "badge": "", "video_style": "recipe", "character": character,
                      "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
