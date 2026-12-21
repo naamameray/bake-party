@@ -24,6 +24,7 @@ header a{color:#fff;background:rgba(255,255,255,.2);border-radius:999px;padding:
 .bar select,.bar input{font:inherit;padding:8px 10px;border-radius:10px;border:1px solid #d9cfc9;background:#fff}
 .bar input{flex:1;min-width:150px}
 .sum{padding:0 12px 6px;color:var(--muted);font-size:.85em}
+.sum .per{margin-top:4px;color:var(--ink);font-weight:600;font-size:1.05em}
 #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;padding:0 12px 24px}
 .card{background:#fff;border-radius:14px;box-shadow:0 1px 2px rgba(0,0,0,.08);display:flex;gap:10px;padding:10px}
 .card img{width:96px;height:96px;object-fit:contain;border-radius:10px;background:#faf7f5;flex-shrink:0;cursor:zoom-in}
@@ -97,7 +98,12 @@ function render() {
   const q = $('q').value.trim();
   const rows = data.filter(p => !q || p.name.includes(q) || (p.barcode || '').includes(q));
   const onWolt = rows.filter(p => p.wolt.length).length;
-  $('sum').textContent = rows.length ? `${rows.length} מוצרים · ${onWolt} כבר בוולט` : '';
+  let per = '';
+  if (me.role === 'admin' && ($('who').value || '0') === '0') {
+    const c = {}; rows.forEach(p => { const k = p.by || 'לא ידוע'; c[k] = (c[k] || 0) + 1; });
+    per = Object.entries(c).sort((a, b) => b[1] - a[1]).map(([n, k]) => `${n}: ${k}`).join(' · ');
+  }
+  $('sum').innerHTML = rows.length ? esc(`${rows.length} מוצרים · ${onWolt} כבר בוולט`) + (per ? '<div class="per">' + esc(per) + '</div>' : '') : '';
   if (!rows.length) { $('list').innerHTML = '<div class="empty">אין מוצרים בטווח הזה</div>'; return; }
   $('list').innerHTML = rows.map(p => {
     const size = p.size ? `${p.size} ${p.size_unit === 'ml' ? 'מ"ל' : 'גרם'}` : '';
