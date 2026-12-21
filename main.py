@@ -120,6 +120,8 @@ try:
     # Added by an employee and waiting for the admin's approval (the employee's name); NULL = approved.
     # Such a product is kept inactive (hidden) until the admin turns it on.
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS pending_by TEXT;")
+    # Who added the product (staff user id), for the "what I uploaded" screen
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS created_by INT;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS is_on_sale BOOLEAN DEFAULT FALSE;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_price NUMERIC(10,2);")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS sale_label TEXT;")
@@ -3192,15 +3194,15 @@ def admin_create_product(body: ProductCreateBody, sess: dict = Depends(require_s
     cur.execute(
         """
         INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes, is_on_sale, sale_label, image_credit, barcode, size_unit,
-                              hidden, pending_by)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                              hidden, pending_by, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """,
         (" ".join(body.name.split()), primary_cat, body.price, body.stock_quantity, body.weight_grams, body.units_per_package, body.image_url, body.notes,
          False, None, body.image_credit,
          "".join(ch for ch in (body.barcode or "") if ch.isdigit())[:40] or None,
          body.size_unit if body.size_unit in ("g", "ml") else _unit_from_name(body.name),
-         by_employee, employee_name)
+         by_employee, employee_name, sess.get("user_id"))
     )
     product_id = cur.fetchone()[0]
 
@@ -4745,6 +4747,56 @@ def staff_products(sess: dict = Depends(require_staff)):
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
     out.sort(key=lambda p: (rank.get(p["main_id"], 9999), sub_rank(p["category_id"]), pos[p["id"]]))
     return {"products": out, "categories": [{"id": c, "name": cats[c]["name"]} for c in mains]}
+
+@app.get("/api/staff/my-uploads")
+def staff_my_uploads(days: int = 30, user_id: Optional[int] = None, sess: dict = Depends(require_staff)):
+    """The products a staff member added (in the product chat or the add form), newest first, to check them:
+    photo, name, barcode, size, category, the site price and the Wolt price (site + 30%), and whether it is
+    already on Wolt (from the last menu check). An employee sees only their own; the admin can pick anyone
+    (user_id=0: everyone)."""
+    days = max(1, min(int(days or 30), 365))
+    is_admin = sess.get("role") == "admin"
+    who = sess["user_id"] if not is_admin or user_id is None else (user_id or None)
+    conn = get_conn(); cur = conn.cursor()
+    # Who added each product: the column (new products), the product chat, and the employees' add-form log
+    cur.execute("""WITH up AS (
+                       SELECT id AS pid, created_by AS uid FROM Products WHERE created_by IS NOT NULL
+                       UNION SELECT product_id, user_id FROM product_chat_drafts WHERE created_new AND product_id IS NOT NULL
+                       UNION SELECT target_id, actor_id FROM audit_log
+                             WHERE action = 'product_create_pending' AND target_type = 'product' AND target_id IS NOT NULL)
+                   SELECT DISTINCT ON (p.id) p.id, p.name, p.price, p.image_url, p.barcode, p.weight_grams, p.size_unit,
+                          p.units_per_package, c.name, COALESCE(p.hidden, FALSE), p.pending_by, p.created_at, up.uid, u.name
+                   FROM up JOIN Products p ON p.id = up.pid
+                   LEFT JOIN Categories c ON c.id = p.category_id
+                   LEFT JOIN Users u ON u.id = up.uid
+                   WHERE (%s::int IS NULL OR up.uid = %s::int)
+                     AND (p.created_at IS NULL OR p.created_at >= NOW() - (%s || ' days')::interval)
+                   ORDER BY p.id DESC, up.uid;""", (who, who, str(days)))
+    rows = cur.fetchall()
+    people = []
+    if is_admin:
+        cur.execute("SELECT id, name FROM Users WHERE role IN ('admin', 'employee') ORDER BY name;")
+        people = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
+    cur.close(); conn.close()
+    j = _wolt_menu()
+    by_pid = {}
+    if j.get("state") == "ready" and "wolt_items" in j:
+        for wid, v in j["wolt_items"].items():
+            if v.get("pid"):
+                by_pid.setdefault(v["pid"], []).append(v)
+    out = []
+    for r in sorted(rows, key=lambda r: r[0], reverse=True):
+        price = float(r[2] or 0)
+        w = by_pid.get(r[0]) or []
+        out.append({"id": r[0], "name": r[1], "price": price,
+                    "wolt_price": invoice_ai.wolt_price_from_site(price) if price > 0 else None,
+                    "image": r[3] or None, "barcode": r[4], "size": r[5], "size_unit": r[6] or "g", "units": r[7],
+                    "category": r[8], "active": not r[9], "pending": bool(r[10]),
+                    "created_at": r[11].isoformat() if r[11] else None, "by": r[13],
+                    "wolt": [{"name": x.get("name"), "price": x.get("price"), "available": x.get("available"),
+                              "image": bool(x.get("image"))} for x in w]})
+    return {"products": out, "days": days, "people": people,
+            "wolt_checked_at": datetime.fromtimestamp(j["at"], timezone.utc).isoformat() if j.get("at") else None}
 
 class ActiveBody(BaseModel):
     active: bool
@@ -11497,14 +11549,14 @@ def _pc_process(draft_id, user, channel):
         colors = _colors(ai.get("colors") or [])
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
                                              barcode, size_unit, hidden, pending_by, color_options, search_terms,
-                                             size_missing, image_redo)
-                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                                             size_missing, image_redo, created_by)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
                     (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
                      _with_color_note((ai.get("description") or "").strip()[:900], colors), barcode,
                      unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None,
                      _colors_json(colors), _search_terms(ai.get("search_terms") or [], name),
                      bool(ai.get("only_size_missing")) and not weight and not ai.get("units_per_package"),
-                     json.loads(photos_json or "[]")[ai["product_photo_index"]] if redo else None))
+                     json.loads(photos_json or "[]")[ai["product_photo_index"]] if redo else None, user.get("user_id")))
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
@@ -12670,6 +12722,11 @@ async def whatsapp_webhook(request: Request):
                             _pc_schedule(user, "whatsapp")    # the check a text skipped while it was downloading
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
+
+@app.get("/uploads")
+@app.get("/uploads.html")
+def serve_my_uploads():
+    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/add")
 @app.get("/add.html")
