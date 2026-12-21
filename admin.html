@@ -639,8 +639,13 @@
                     </div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; background:var(--pink-light,#fde4ec); border-radius:12px; padding:8px 10px;">
                         <span style="font-weight:bold;">🗣️ סרטון מתכון מדבר:</span>
-                        <select id="soc-new-char" style="width:auto; margin:0;"><option value="random">🎲 דמות אקראית</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select>
+                        <select id="soc-new-char" style="width:auto; margin:0;"><option value="dad">👴 אבא (מהתמונות)</option><option value="random">🎲 דמות אקראית</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select>
                         <button class="btn" type="button" id="soc-new-recipe" style="max-width:260px;">🗣️ צור סרטון מתכון</button>
+                        <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                            <span>👴 תמונות של אבא:</span><span id="soc-dad-photos" style="display:flex; gap:6px;"></span>
+                            <button class="btn" type="button" id="soc-dad-up" style="width:auto; background:#fff; color:#333; border:1.5px solid #999; padding:6px 12px;">📷 העלאת תמונה</button>
+                            <span style="color:var(--muted); font-size:0.8em; flex-basis:100%;">מעלים פעם אחת 1–3 תמונות ברורות של אבא (פנים מקדימה, תאורה טובה, עדיף גם אחת עד המותניים), וכל הסרטונים יהיו איתו. רק בהסכמה שלו 🙂</span>
+                        </div>
                         <span style="color:var(--muted); font-size:0.8em; flex-basis:100%;">דמות שנראית אמיתית מספרת בעברית מתכון קצר ומצחיק עם המוצרים מהאתר (כ-30 שניות, עם כתוביות). קודם מקבלים את התסריט ותמונת פתיחה בלי תשלום, ומשלמים רק כשמאשרים ליצור את הסרטון.</span>
                     </div>
                     <p id="soc-msg" style="font-weight:bold; margin:6px 0 0;"></p>
@@ -659,7 +664,7 @@
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">סגנון הסרטונים
                         <select id="soc-vstyle" style="width:auto; margin:0;"><option value="funny">😂 מצחיק וחמוד (המוצרים קמים לחיים, גם לילדים)</option><option value="elegant">✨ אלגנטי ומגרה</option><option value="recipe">🗣️ מתכון מדבר (דמות אמיתית מספרת מתכון מצחיק)</option></select></label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">מי מספר את המתכון
-                        <select id="soc-rchar" style="width:auto; margin:0;"><option value="random">🎲 כל פעם מישהו אחר</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select></label>
+                        <select id="soc-rchar" style="width:auto; margin:0;"><option value="dad">👴 אבא (מהתמונות)</option><option value="random">🎲 כל פעם מישהו אחר</option><option value="man">👨 גבר</option><option value="woman">👩 אישה</option><option value="kid">🧒 ילד/ה</option></select></label>
                     <label style="display:flex; gap:8px; align-items:center; font-weight:normal; flex-wrap:wrap;">איכות
                         <select id="soc-vtier" style="width:auto; margin:0;"><option value="lite">רגיל 720p (בערך 2 ₪ לסרטון)</option><option value="fast">איכות גבוהה 1080p (בערך 3 ₪ לסרטון)</option></select></label>
                     <h3 style="margin-bottom:4px;">פרופיל העסק</h3>
@@ -2355,6 +2360,7 @@
             document.getElementById('soc-vstyle').value = st.video_style;
             document.getElementById('soc-vtier').value = st.video_tier;
             document.getElementById('soc-rchar').value = st.recipe_character || 'random';
+            renderDadPhotos(st.dad_photos || []);
             const warn = [];
             if (!socData.ai_key) warn.push('⚠️ חסר ANTHROPIC_API_KEY');
             if (!socData.gemini_key) warn.push('🎨 לתמונות AI ולסרטונים מונפשים חסר GEMINI_API_KEY ב-Railway (בינתיים התמונה מעוצבת אצלנו, בלי סרטונים)');
@@ -2380,6 +2386,38 @@
                 hist.appendChild(el);
             });
         }
+        function renderDadPhotos(list) {
+            const box = document.getElementById('soc-dad-photos');
+            box.innerHTML = list.length ? '' : '<span style="color:var(--muted);">עוד אין</span>';
+            list.forEach(u => {
+                const w = document.createElement('span'); w.style.cssText = 'position:relative; display:inline-block;';
+                w.innerHTML = `<img src="${escHtml(u)}" alt="" style="width:52px; height:52px; object-fit:cover; border-radius:50%; border:2px solid #fff;">
+                    <button type="button" title="מחיקה" style="position:absolute; top:-6px; left:-6px; width:22px; height:22px; border-radius:50%; border:none; background:#c62828; color:#fff; font-size:12px; padding:0; cursor:pointer;">✕</button>`;
+                w.querySelector('button').onclick = async () => {
+                    if (!confirm('למחוק את התמונה?')) return;
+                    try { const d = await socCall('/api/admin/social/dad-photo?url=' + encodeURIComponent(u), 'DELETE'); renderDadPhotos(d.dad_photos); } catch (e) { alert(e.message); }
+                };
+                box.appendChild(w);
+            });
+            const sel = document.getElementById('soc-new-char');
+            sel.querySelector('option[value="dad"]').disabled = !list.length;
+            if (!list.length && sel.value === 'dad') sel.value = 'random';
+            if (list.length && !window._dadDefaulted) { sel.value = 'dad'; window._dadDefaulted = true; }
+        }
+        document.getElementById('soc-dad-up').onclick = () => {
+            const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+            inp.onchange = async () => {
+                const f = inp.files[0]; if (!f) return;
+                const msg = document.getElementById('soc-msg'); msg.style.color = 'var(--muted)'; msg.textContent = '⏳ מעלה את התמונה...';
+                try {
+                    const fd = new FormData(); fd.append('file', f);
+                    const r = await fetch(`${API}/api/admin/social/dad-photo`, { method: 'POST', headers: { 'Authorization': authHeaders()['Authorization'] }, body: fd });
+                    const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || 'שגיאה');
+                    renderDadPhotos(d.dad_photos); msg.style.color = 'var(--ok)'; msg.textContent = '✓ התמונה נשמרה';
+                } catch (e) { msg.style.color = '#d9534f'; msg.textContent = 'התמונה לא נשמרה: ' + e.message; }
+            };
+            inp.click();
+        };
         async function socShareVideo(p, btn, sm, text) {
             // TikTok has no auto-posting without its approval: copy the text, then hand the video to the phone's share sheet
             text = (text || '').trim();
@@ -2406,7 +2444,7 @@
             const editable = p.status === 'draft' || p.status === 'failed';
             const isRecipe = p.video_style === 'recipe';
             const vidCost = isRecipe ? (socData.settings.video_tier === 'fast' ? '≈9 ₪' : '≈6 ₪') : (socData.settings.video_tier === 'fast' ? '≈3 ₪' : '≈2 ₪');
-            const CHAR = { man: '👨 גבר', woman: '👩 אישה', kid: '🧒 ילד/ה' };
+            const CHAR = { man: '👨 גבר', woman: '👩 אישה', kid: '🧒 ילד/ה', dad: '👴 אבא' };
             box.innerHTML = `<div style="display:flex; gap:14px; flex-wrap:wrap;">
                     <div style="width:min(320px,100%);">
                     ${p.media === 'video' && p.video_url
