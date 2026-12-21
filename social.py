@@ -793,6 +793,9 @@ The 3 clips of 8 seconds, each with ONE spoken line (8-14 Hebrew words, it must 
   2. The "how": the one key step + the pro tip, with the most satisfying visual (pouring, cracking, peeling, cutting).
   3. The REVEAL + a light funny punchline + a share line ("תשלחו את זה למי שחייב/ת לכם עוגה"), and that it's all at Bake & Party
      (say "בייק אנד פארטי").
+- Be precise and factually correct, like a professional pastry chef: name every technique, material and result exactly
+  (e.g. a geode cake imitates a crystal stone (אבן / גביש), not a diamond; isomalt is not glass). The words, the caption,
+  the title and what is seen in the video must all match exactly.
 - Personality and light humour (self-irony, a cute aside) make it human, but the WOW is the star.
 - Spoken Hebrew must be natural and easy to pronounce: short words, no abbreviations, no English, numbers written as words.
 - The caption has the full recipe so people save the post: a hook line, מצרכים (catalogue products by name + basics), 3-7 short
@@ -873,8 +876,12 @@ def recipe_clip_prompt(design, clip, index, total):
             f"clear and not too fast, with accurate lip sync. They say exactly this Hebrew line, word for word, and nothing else: "
             f"\"{clip.get('say', '')}\" "
             f"While talking: {clip.get('action', '')}. "
+            "He/she really moves like in a real video: clearly visible mouth and jaw movement in sync with every word, natural "
+            "blinking, head movement and hand gestures. Never a still image. "
+            "Keep the camera at the same distance and framing as the image (waist-up, no close-ups of the face), and the face "
+            "EXACTLY as in the image: same features, same glasses, same hair, same skin; do not add or remove a beard. "
             "Audio: only this one voice, plus quiet natural kitchen sounds; no music under the speech, no other speakers. "
-            "Keep the products exactly as they look.")
+            "Keep the products and the cake exactly as they look.")
 
 
 def last_frame(mp4_bytes):
@@ -931,7 +938,7 @@ def join_clips(clips, lines):
                 f.write(data)
             _subtitle_png(lines[i] if i < len(lines) else "", sp)
             has_audio = "Audio:" in subprocess.run([ff, "-i", cp], capture_output=True, text=True).stderr
-            inputs += ["-i", cp, "-i", sp]
+            inputs += ["-i", cp, "-loop", "1", "-i", sp]     # the subtitle picture repeats for every frame of the clip
             v, s = 2 * i, 2 * i + 1
             fc.append(f"[{v}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[b{i}];"
                       f"[b{i}][{s}:v]overlay=0:0:shortest=1[v{i}]")

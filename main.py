@@ -10094,18 +10094,17 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
             scene = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, style), "9:16",
                                     person_paths=_social_person_paths(design))
         if style == "recipe":
-            # A talking recipe: one 8-second clip per spoken line; each clip starts from the last frame of the one
-            # before, so it stays the same person in the same kitchen. Then joined, with Hebrew subtitles.
+            # A talking recipe: one 8-second clip per spoken line, then joined, with Hebrew subtitles.
             lines = design.get("clips") or []
             if not lines:
                 raise social.SocialError("לסרטון הזה לא נכתב תסריט. צרו טיוטה חדשה.")
+            # Every clip starts from the approved first frame (not from the end of the clip before): chaining
+            # frames slowly changed the person's face. Jump cuts between lines are normal in Reels.
             clips, frame = [], scene
             for i, c in enumerate(lines):
                 part = social.ai_video(frame, social.recipe_clip_prompt(design, c, i, len(lines)), tier=st["video_tier"],
                                        style="recipe_dad" if design.get("character") == "dad" else "recipe")
                 clips.append(part)
-                if i < len(lines) - 1:
-                    frame = social.last_frame(part)
             clip = social.join_clips(clips, [c.get("say", "") for c in lines])
         else:
             clip = social.ai_video(scene, (design.get("motion") or "Slow cinematic push-in, gentle sparkles in the air.")
