@@ -10257,8 +10257,11 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
         media = "video"
     else:
         post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, style)
-    by_id = {c["id"]: c for c in cands}
-    paths = [os.path.join(IMAGES_DIR, os.path.basename(by_id[i]["image"])) for i in post["product_ids"]]
+    # The recipe can pick any product from the whole catalogue (not only these candidates), so look the photos up
+    paths = _social_product_paths(post["product_ids"])
+    if not paths:
+        post["product_ids"] = [cands[0]["id"]]
+        paths = _social_product_paths(post["product_ids"])
     jpg, why = _social_still(paths, post["design"])
     post["design"]["ai_error"] = why
     name = f"social-{uuid.uuid4().hex}.jpg"
@@ -10493,6 +10496,9 @@ def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_adm
                                style=body.style, character=body.character)
     except social.SocialError as e:
         _social_err(e)
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"שגיאה לא צפויה ביצירת הטיוטה ({type(e).__name__}: {str(e)[:120]})")
 
 @app.post("/api/admin/social/posts/{post_id}/regenerate")
 def admin_social_regenerate(post_id: int, body: SocialNoteBody, sess: dict = Depends(require_admin)):
