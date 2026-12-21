@@ -535,15 +535,15 @@ def _find(obj, keys):
     return None
 
 
-def ai_scene(photo_paths, prompt, aspect="4:5"):
+def ai_scene(photo_paths, prompt, aspect="4:5", person_paths=None):
     """A styled photo of OUR products in a scene (Gemini image model, the products given as reference).
-    Returns JPEG bytes."""
+    person_paths: photos of a real person who must appear (they go first, before the products). Returns JPEG bytes."""
     import base64
     models = image_models()
     if not models:
         raise SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
     parts = [{"text": prompt}]
-    for p in photo_paths[:3]:
+    for p in list(person_paths or [])[:3] + list(photo_paths)[:3]:
         with open(p, "rb") as f:
             data = f.read()
         mime = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
@@ -575,7 +575,9 @@ def ai_scene(photo_paths, prompt, aspect="4:5"):
 # Price (Google, Dec 2026): about $0.07 per second at 720p, $0.104 at 1080p, audio included.
 OMNI_MODEL = os.environ.get("OMNI_VIDEO_MODEL") or "gemini-omni-1.2-flash"
 VIDEO_TIERS = {"lite": {"resolution": "720p", "duration": "8s"}, "fast": {"resolution": "1080p", "duration": "8s"}}
-AVOID = {"funny": "Do not show any text, letters, subtitles or watermarks. No real people. Nothing scary or violent.",
+AVOID = {
+         "recipe_dad": "Do not show any text, letters, subtitles or watermarks. Only this one man all the time, his face and look "
+                       "unchanged from the first frame. Keep the products undistorted. Nothing dangerous in the kitchen.","funny": "Do not show any text, letters, subtitles or watermarks. No real people. Nothing scary or violent.",
          "elegant": "Do not show any text, letters, subtitles or watermarks. No people, faces or hands. Keep the products undistorted.",
          "recipe": "Do not show any text, letters, subtitles or watermarks. The same single person all the time, a fictional "
                    "character (not a celebrity). Keep the products undistorted. Nothing dangerous in the kitchen."}
@@ -728,6 +730,9 @@ CHARACTERS = {
     "kid": ("ילד/ה", "a cheerful Israeli kid about 9 years old, curly hair, a chef hat that is a bit too big and a colourful apron, "
                      "very serious about being 'the head chef'"),
 }
+# "dad": the owner's father, from photos uploaded once in the admin panel (he agreed to be in the videos)
+DAD = ("אבא (מהתמונות)", "the real man shown in the reference photos (the store owner's father, the family's baker): "
+                         "keep his face, age, hair and build exactly as in the photos")
 RECIPE_CLIPS = 3          # each Gemini clip is 8 seconds: 3 clips + our end card is about 27 seconds
 
 RECIPE_SCHEMA = {
@@ -763,29 +768,47 @@ RECIPE_SCHEMA = {
                  "story_he", "theme"],
 }
 
-RECIPE_SYSTEM = """You write a short, FUNNY and CUTE talking recipe Reel (Instagram + Facebook) for a small family baking & party supply store in Israel.
-A realistic person (the character given) talks straight to the phone camera in Hebrew and shows a simple recipe that uses the store's products.
-Rules:
-- A real, simple recipe that works at home with the chosen products plus basic home ingredients (flour, eggs, sugar, butter, milk...).
-  Pick products that really belong in that recipe (sprinkles, food colouring, chocolate, moulds, cupcake cases, decorations...).
-- Never invent prices, discounts, stock or opening hours. Mention a price only if allowed, and then only the exact price given (in the caption, never in speech).
-- The video is exactly 3 clips of 8 seconds, each with ONE short spoken line (8-14 Hebrew words, it must fit in ~6 seconds of calm speech):
-  1. A hook in the first second and what we are making today.
-  2. The quick "how", with one small funny moment (a tiny mishap, an over-the-top reaction, a cute aside), never dangerous.
-  3. The result + a punchline, and that everything is at Bake & Party (say "בייק אנד פארטי").
-- Humour: warm, family-friendly, self-ironic, the kind people send to friends. Kids and parents should both smile.
-- The character's personality comes through (the over-confident dad, the multitasking mom, the bossy little head chef).
-- Spoken Hebrew must be natural and easy to pronounce: short words, no abbreviations, no English, no numbers written as digits (write them as words).
-- Safe kitchen: no knives or hot ovens near a child, no open flames except birthday candles held by an adult.
-- The person is a fictional, AI-made character: never a celebrity or a real, known person.
+RECIPE_SYSTEM = """You write a talking recipe Reel (Instagram + Facebook + TikTok) for a small family baking & party supply store in Israel.
+A person (the character given) talks straight to the phone camera in Hebrew and shows ONE impressive baking / decorating trick or recipe.
+The goal: people STOP scrolling in the first second, watch to the end, SAVE it and SEND it to a friend.
+
+What to make (most important):
+- Something that makes people say "wow, how did they do that?!", but that a home baker can really do with the right products:
+  e.g. isomalt sugar glass / gems / sails, a mirror glaze, chocolate shards or chocolate transfer sheets, a drip cake, edible gold and
+  glitter, cake pops, a gender-reveal or surprise-inside cake, coloured cocoa butter, piping-tip tricks, fondant figures, sugar lace,
+  candy melts, a "crack" effect, a balloon bowl of chocolate, holiday specials. Prefer techniques that look amazing on camera
+  (pouring, cracking, a reveal, a before / after).
+- Never a boring basic recipe. Bring one real professional tip people will save (a temperature, a ratio, a common mistake).
+- The recipe must be correct and safe (isomalt and sugar are very hot: say it, and an adult does it).
+
+Ingredients: ONLY the store's products.
+- Every special ingredient or tool (creams, spreads, chocolate, colouring, isomalt, glitter, sprinkles, moulds, cases, decorations,
+  piping tips...) MUST be a product from the store catalogue below, named as in the catalogue. NEVER a brand or product we don't sell
+  (no Lotus, Nutella, etc. unless it is in the catalogue): use our own equivalent from the catalogue instead.
+- Basic home ingredients are fine without the catalogue: flour, eggs, sugar, butter, milk, oil, water, salt, vanilla, baking powder.
+- "product_ids": 1-3 catalogue ids WITH a photo (marked 📷) that are the heroes of the video; they are shown on screen.
+
+The 3 clips of 8 seconds, each with ONE spoken line (8-14 Hebrew words, it must fit in ~6 seconds of calm speech):
+  1. HOOK in the first second: show or promise the wow result, or a surprising line ("זה לא זכוכית. זה סוכר."), a challenge, a question.
+  2. The "how": the one key step + the pro tip, with the most satisfying visual (pouring, cracking, peeling, cutting).
+  3. The REVEAL + a light funny punchline + a share line ("תשלחו את זה למי שחייב/ת לכם עוגה"), and that it's all at Bake & Party
+     (say "בייק אנד פארטי").
+- Personality and light humour (self-irony, a cute aside) make it human, but the WOW is the star.
+- Spoken Hebrew must be natural and easy to pronounce: short words, no abbreviations, no English, numbers written as words.
+- The caption has the full recipe so people save the post: a hook line, מצרכים (catalogue products by name + basics), 3-7 short
+  numbered steps with the pro tip, and "שמרו את הפוסט 📌 ושלחו למי שצריך לראות את זה".
+- Never invent prices, discounts, stock or opening hours. A price only if allowed, and only the exact price given (in the caption, never spoken).
+- Safe kitchen: no knives, hot sugar or ovens near a child; a child only decorates.
 - Pick an idea DIFFERENT from the recent posts listed. Seasonal hooks (upcoming holidays) are welcome.
-- Hashtags: mix Hebrew and a few English, relevant to the recipe and products, plus #bakeparty.
+- Hashtags: mix Hebrew and a few English, relevant to the technique and products, plus #bakeparty.
 - If the owner gave a note for this version, follow it."""
 
 
-def write_recipe(profile, candidates, recent, today: date, character="man", allow_prices=True, note=None, previous=None):
-    """A talking recipe video: Claude writes the recipe, the 3 spoken lines and the scene. Same shape as write_post()."""
-    who_he, who_en = CHARACTERS.get(character) or CHARACTERS["man"]
+def write_recipe(profile, candidates, recent, today: date, character="man", allow_prices=True, note=None, previous=None,
+                 catalog=None):
+    """A talking recipe video: Claude writes the recipe, the 3 spoken lines and the scene. Same shape as write_post().
+    catalog: every product in stock [{id, name, category, price, photo}], so the recipe uses only what we sell."""
+    who_he, who_en = DAD if character == "dad" else (CHARACTERS.get(character) or CHARACTERS["man"])
     hol = upcoming_holidays(today)
     lines = [
         "## Business profile", profile or "(none yet)", "",
@@ -793,8 +816,9 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
         "Upcoming: " + (", ".join(f"{n} (in {d} days)" for n, d in hol) if hol else "no holiday soon"),
         f"Prices in the caption: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
         f"## Character: {who_he} = {who_en}", "",
-        "## Candidate products (id | name | category | price)",
-        *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" for c in candidates], "",
+        "## Store catalogue: everything in stock (id | name | category | price | 📷 = has a photo)",
+        *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}{' | 📷' if c.get('photo') else ''}"
+          for c in (catalog or candidates)], "",
         "## Recent posts (do not repeat)",
         *([f"- {r}" for r in recent] or ["(none)"]),
     ]
@@ -802,8 +826,8 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
         lines += ["", "## The previous version the owner did not want", previous]
     if note:
         lines += ["", "## Owner's note for this version", note]
-    out = _claude(RECIPE_SYSTEM, "\n".join(lines), RECIPE_SCHEMA, 6000)
-    valid = {c["id"] for c in candidates}
+    out = _claude(RECIPE_SYSTEM, "\n".join(lines), RECIPE_SCHEMA, 8000)
+    valid = {c["id"] for c in (catalog or candidates) if c.get("photo", True)}
     out["product_ids"] = [i for i in out.get("product_ids", []) if i in valid][:3] or [candidates[0]["id"]]
     tags = []
     for t in out.get("hashtags") or []:
@@ -820,7 +844,8 @@ def write_recipe(profile, candidates, recent, today: date, character="man", allo
     out["design"] = {"headline": title, "subline": "", "badge": "", "video_style": "recipe", "character": character,
                      "theme": out.get("theme") if out.get("theme") in THEMES else "pink",
                      "scene": (out.get("scene") or "").strip()[:1500],
-                     "appearance": ((out.get("appearance") or "").strip() or who_en)[:600],
+                     "appearance": ("the same real man as in the first frame (the store owner's father): his face and look unchanged"
+                                    if character == "dad" else ((out.get("appearance") or "").strip() or who_en)[:600]),
                      "video_scene": (out.get("video_scene") or "").strip()[:1500],
                      "clips": clips, "story_he": (out.get("story_he") or "").strip()[:300]}
     return out
@@ -833,7 +858,11 @@ def recipe_frame_prompt(design):
             " Photorealistic, like a real vertical 9:16 smartphone video frame (not a cartoon, not 3D animation): natural skin, "
             "real home kitchen, soft daylight, the person framed from the waist up in the centre, looking into the camera, mouth "
             "relaxed. The store's products from the attached photos are clearly visible on the counter or in hand, exactly as in "
-            "the photos (same shape, colours, print and packaging). A fictional person, not a celebrity. No text, no letters, no logos.")
+            "the photos (same shape, colours, print and packaging). "
+            + ("The FIRST reference photo(s) show the real man who must be in the picture: the same face and look exactly, "
+               "a natural, flattering photo of him. The other photos are the products. "
+               if design.get("character") == "dad" else "A fictional person, not a celebrity. ")
+            + "No text, no letters, no logos.")
 
 
 def recipe_clip_prompt(design, clip, index, total):

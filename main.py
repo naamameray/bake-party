@@ -9953,6 +9953,7 @@ def _social_settings(cur):
             "video_style": d.get("social_video_style") or SOCIAL_DEFAULTS["social_video_style"],   # funny / elegant / recipe
             # who tells the recipe in talking recipe videos: random / man / woman / kid
             "recipe_character": d.get("social_recipe_character") or SOCIAL_DEFAULTS["social_recipe_character"],
+            "dad_photos": _social_dad_photos(cur),
             "video_tier": d.get("social_video_tier") or SOCIAL_DEFAULTS["social_video_tier"],      # lite (cheap) / fast (better)
             "profile": d.get("social_profile") or ""}
 
@@ -10029,6 +10030,28 @@ def _social_product_paths(product_ids):
     return [p for p in (os.path.join(IMAGES_DIR, os.path.basename(imgs[i])) for i in product_ids if imgs.get(i))
             if os.path.isfile(p)]
 
+def _social_dad_photos(cur=None):
+    """The photos of the owner's father, uploaded once in the panel: he is the man in "dad" recipe videos."""
+    own = cur is None
+    if own:
+        conn = get_conn(); cur = conn.cursor()
+    try:
+        urls = json.loads(_setting_get(cur, "social_dad_photos") or "[]")
+    except ValueError:
+        urls = []
+    finally:
+        if own:
+            cur.close(); conn.close()
+    return [u for u in urls if isinstance(u, str) and os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(u)))]
+
+def _social_person_paths(design):
+    if design.get("character") != "dad":
+        return None
+    paths = [os.path.join(IMAGES_DIR, os.path.basename(u)) for u in _social_dad_photos()]
+    if not paths:
+        raise social.SocialError("עוד לא הועלתה תמונה של אבא (בהגדרות של הרשתות)")
+    return paths
+
 def _social_frame_prompt(design, style):
     if style == "recipe":
         return social.recipe_frame_prompt(design)
@@ -10040,7 +10063,8 @@ def _social_frame_prompt(design, style):
 
 def _social_make_frame(product_ids, design):
     """The video's first frame (one AI picture, cents). Shown to the owner before the paid video is made."""
-    jpg = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, design.get("video_style") or "funny"), "9:16")
+    jpg = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, design.get("video_style") or "funny"), "9:16",
+                          person_paths=_social_person_paths(design))
     name = f"social-{uuid.uuid4().hex}-frame.jpg"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
         f.write(jpg)
@@ -10067,7 +10091,8 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
             with open(fpath, "rb") as f:
                 scene = f.read()
         else:
-            scene = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, style), "9:16")
+            scene = social.ai_scene(_social_product_paths(product_ids), _social_frame_prompt(design, style), "9:16",
+                                    person_paths=_social_person_paths(design))
         if style == "recipe":
             # A talking recipe: one 8-second clip per spoken line; each clip starts from the last frame of the one
             # before, so it stays the same person in the same kitchen. Then joined, with Hebrew subtitles.
@@ -10076,7 +10101,8 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
                 raise social.SocialError("לסרטון הזה לא נכתב תסריט. צרו טיוטה חדשה.")
             clips, frame = [], scene
             for i, c in enumerate(lines):
-                part = social.ai_video(frame, social.recipe_clip_prompt(design, c, i, len(lines)), tier=st["video_tier"], style=style)
+                part = social.ai_video(frame, social.recipe_clip_prompt(design, c, i, len(lines)), tier=st["video_tier"],
+                                       style="recipe_dad" if design.get("character") == "dad" else "recipe")
                 clips.append(part)
                 if i < len(lines) - 1:
                     frame = social.last_frame(part)
@@ -10155,6 +10181,17 @@ def _social_still(paths, design):
 
 AI_NOTE = "🤖 הסרטון נוצר בעזרת AI"
 
+def _social_catalog():
+    """Every product in stock, so a recipe uses only what the store sells (📷 = has a photo, can be shown in the video)."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT p.id, p.name, COALESCE(c.name, ''), p.price, p.image_url FROM Products p
+                   LEFT JOIN Categories c ON c.id = p.category_id
+                   WHERE NOT p.hidden AND p.stock_quantity > 0 ORDER BY c.name, p.name LIMIT 2500;""")
+    rows = cur.fetchall(); cur.close(); conn.close()
+    return [{"id": r[0], "name": r[1], "category": r[2], "price": float(r[3] or 0),
+             "photo": bool(r[4]) and r[4].startswith("/images/") and os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(r[4])))}
+            for r in rows]
+
 def social_generate(origin="manual", note=None, replace_id=None, media=None, style=None, character=None):
     """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
     marked 'replaced'. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
@@ -10209,10 +10246,12 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
         style = "funny"      # the daily draft is a picture today
     if style == "recipe":
         import random
-        character = character if character in social.CHARACTERS else st["recipe_character"]
-        if character not in social.CHARACTERS:
-            character = random.choice(list(social.CHARACTERS))
-        post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"], note, prev)
+        ok_chars = list(social.CHARACTERS) + (["dad"] if st["dad_photos"] else [])
+        character = character if character in ok_chars else st["recipe_character"]
+        if character not in ok_chars:
+            character = "dad" if st["dad_photos"] else random.choice(list(social.CHARACTERS))
+        post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"], note, prev,
+                                   catalog=_social_catalog())
         if AI_NOTE not in post["caption"]:
             post["caption"] = post["caption"] + "\n\n" + AI_NOTE
         media = "video"
@@ -10392,7 +10431,7 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_profile", body.profile.strip()[:8000])
     if body.video_style in ("funny", "elegant", "recipe"):
         _setting_set(cur, "social_video_style", body.video_style)
-    if body.recipe_character in ("random", "man", "woman", "kid"):
+    if body.recipe_character in ("random", "man", "woman", "kid", "dad"):
         _setting_set(cur, "social_recipe_character", body.recipe_character)
     if body.video_tier in ("lite", "fast"):
         _setting_set(cur, "social_video_tier", body.video_tier)
@@ -10400,6 +10439,36 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_video_days", ",".join(str(x) for x in sorted(set(body.video_days)) if 0 <= x <= 6))
     conn.commit(); cur.close(); conn.close()
     return {"ok": True}
+
+@app.post("/api/admin/social/dad-photo")
+async def admin_social_dad_photo(file: UploadFile = File(...), sess: dict = Depends(require_admin)):
+    """A photo of the owner's father for the "dad" recipe videos (up to 3; the newest replaces the oldest)."""
+    data = await file.read(MAX_IMAGE_BYTES * 2 + 1)
+    if len(data) > MAX_IMAGE_BYTES * 2 or not _image_kind(data):
+        raise HTTPException(status_code=400, detail="צריך תמונה (עד 16MB)")
+    from PIL import Image, ImageOps
+    im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    im.thumbnail((1600, 1600))
+    name = f"dad-{uuid.uuid4().hex}.jpg"
+    im.save(os.path.join(IMAGES_DIR, name), "JPEG", quality=90)
+    conn = get_conn(); cur = conn.cursor()
+    photos = (_social_dad_photos(cur) + [f"/images/{name}"])[-3:]
+    _setting_set(cur, "social_dad_photos", json.dumps(photos))
+    conn.commit(); cur.close(); conn.close()
+    return {"dad_photos": photos}
+
+@app.delete("/api/admin/social/dad-photo")
+def admin_social_dad_photo_delete(url: str, sess: dict = Depends(require_admin)):
+    conn = get_conn(); cur = conn.cursor()
+    photos = [u for u in _social_dad_photos(cur) if u != url]
+    _setting_set(cur, "social_dad_photos", json.dumps(photos))
+    conn.commit(); cur.close(); conn.close()
+    if url.startswith("/images/dad-"):
+        try:
+            os.remove(os.path.join(IMAGES_DIR, os.path.basename(url)))
+        except OSError:
+            pass
+    return {"dad_photos": photos}
 
 @app.get("/api/admin/social/meta-check")
 def admin_social_meta_check(sess: dict = Depends(require_admin)):
