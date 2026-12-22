@@ -8300,9 +8300,12 @@ def run_wolt_weekly_new_products(now=None, force=False):
         lines[2] = "אין צורך לעשות כלום."
     # WhatsApp first (the admin's number, WHATSAPP_NOTIFY_TO); email when WhatsApp isn't set up or refused it
     # (Meta allows a business to write first only within 24 hours of the person's last message)
+    # WhatsApp doesn't accept ZIP documents, so WhatsApp gets the message only and the file goes by email
+    # (when it was already sent straight to Wolt, the email copy is only a fallback for a failed WhatsApp)
     wa_to = whatsapp_admin_number() if _wa_configured() else ""
-    wa_ok = bool(wa_to) and send_whatsapp(wa_to, text="🛵 " + "\n".join(lines), document=(name, blob))
-    for to in ([] if wa_ok else admins):
+    wa_lines = lines + ([] if wolt_to else ["הקובץ נשלח אלייך במייל, ואפשר גם להוריד אותו מהעוזר לוולט: " + SITE_URL.rstrip("/") + "/wolt-helper"])
+    wa_ok = bool(wa_to) and send_whatsapp(wa_to, text="🛵 " + "\n".join(wa_lines))
+    for to in ([] if (wa_ok and wolt_to) else admins):
         if _send_order_email(to, (f"🛵 מוצר חדש לוולט: {rows[0]['name']}" if len(rows) == 1 else f"🛵 {len(rows)} מוצרים חדשים לוולט – Bake & Party"), lines,
                              SITE_URL.rstrip("/") + "/wolt-helper", button="לעוזר וולט באתר", attachments=[(name, blob)]):
             sent += 1
