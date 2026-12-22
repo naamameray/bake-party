@@ -10659,8 +10659,14 @@ def _pc_say(user_id, text=None, image_url=None, product_id=None, sender="bot", c
         threading.Thread(target=_wa_send_to_user, args=(user_id, text, image_url), daemon=True).start()
     return mid
 
+PC_DRAFT_STALE_MINUTES = 20
+
 def _pc_draft(cur, user_id, channel="web", create=True):
-    """The draft being collected (photos + price), or a new one."""
+    """The draft being collected (photos + price), or a new one. A draft left unfinished for 20 minutes (e.g. a
+    photo nobody followed up) is dropped, so it doesn't mix with the next product."""
+    cur.execute("""UPDATE product_chat_drafts SET status = 'cancelled', error = 'left unfinished', updated_at = NOW()
+                   WHERE user_id = %s AND status = 'collecting'
+                     AND updated_at < NOW() - make_interval(mins => %s);""", (user_id, PC_DRAFT_STALE_MINUTES))
     cur.execute("SELECT id, photos, barcode, price, no_barcode, hint FROM product_chat_drafts "
                 "WHERE user_id = %s AND status = 'collecting' ORDER BY id DESC LIMIT 1;", (user_id,))
     r = cur.fetchone()
@@ -11325,9 +11331,9 @@ def _pc_warn_studio(err):
         return
     _studio_warned[0] = time_module.time()
     try:
-        send_whatsapp(whatsapp_admin_number(), "⚠️ נגמר הקרדיט ב-Google AI Studio, ולכן התמונות של המוצרים לא מנוקות כרגע. "
-                      "צריך להטעין ב-aistudio.google.com ← Billing. המוצרים עולים בינתיים עם התמונה המקורית, "
-                      "ואחרי ההטענה התמונות ינוקו מחדש לבד.")
+        _owner_alert("⚠️ נגמר הקרדיט ב-Google AI Studio, ולכן התמונות של המוצרים לא מנוקות כרגע. "
+                     "צריך להטעין ב-aistudio.google.com ← Billing. המוצרים עולים בינתיים עם התמונה המקורית, "
+                     "ואחרי ההטענה התמונות ינוקו מחדש לבד.", "⚠️ נגמר הקרדיט בגוגל (תמונות)")
     except Exception as e:
         print(f"[PRODUCT-CHAT] studio warning failed: {e}")
 
@@ -11397,14 +11403,14 @@ def _pc_send_size_list(day):
     cur.execute("""SELECT id, name FROM Products WHERE size_missing AND weight_grams IS NULL AND units_per_package IS NULL
                      AND NOT hidden ORDER BY id;""")
     rows = cur.fetchall(); cur.close(); conn.close()
-    if not rows or not whatsapp_admin_number():
+    if not rows:
         return
     lines = [f"⚖️ {len(rows)} מוצרים מהצ'אט עלו בלי משקל (הוא לא הופיע על התווית):"]
     lines += [f"• {wolt_sku(pid)} {name[:60]}" for pid, name in rows[:40]]
     if len(rows) > 40:
         lines.append(f"ועוד {len(rows) - 40}…")
     lines.append("אפשר להשלים באפליקציית המוצרים. מוצר שמשלימים לו משקל יוצא מהרשימה.")
-    send_whatsapp(whatsapp_admin_number(), "\n".join(lines))
+    _owner_alert("\n".join(lines), "⚖️ מוצרים בלי משקל")
 
 def _pc_suggest_image(pid, url, source=None):
     """Downloads the manufacturer's photo found for the barcode and keeps it as a suggestion on the product.
@@ -11757,8 +11763,8 @@ def _pc_warn_no_credit(user):
         return
     _pc_credit_warned[0] = time_module.time()
     try:
-        send_whatsapp(whatsapp_admin_number(), "⚠️ נגמר הקרדיט בחשבון ה-AI (Anthropic), ולכן הבוט לא מצליח להוסיף מוצרים. "
-                      "צריך להטעין ב-console.anthropic.com ← Billing. אחרי זה לשלוח את המוצרים שנכשלו שוב.")
+        _owner_alert("⚠️ נגמר הקרדיט בחשבון ה-AI (Anthropic), ולכן הבוט לא מצליח להוסיף מוצרים. "
+                     "צריך להטעין ב-console.anthropic.com ← Billing. אחרי זה לשלוח את המוצרים שנכשלו שוב.", "⚠️ נגמר הקרדיט ב-AI")
     except Exception as e:
         print(f"[PRODUCT-CHAT] credit warning failed: {e}")
 
@@ -11931,7 +11937,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     except OSError:
         pass
     # WhatsApp (or the bot's own reply to her) already carries the details and the Wolt photo: no email then
-    for to in ([] if whatsapp_admin_number() else emails):
+    for to in ([] if _owner_on_whatsapp() else emails):
         _send_order_email(to, ("מחכה לפרטים: " if waiting_for else "מוצר חדש: ") + p['name'][:60], lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp and whatsapp_admin_number():
@@ -12533,7 +12539,7 @@ def _pc_notify_update(pid, who, what, wide_url=None):
             attachments.append((f"wolt-{wolt_sku(pid)}.jpg", f.read()))
     except OSError:
         pass
-    for to in ([] if whatsapp_admin_number() else emails):          # WhatsApp carries it: no email then
+    for to in ([] if _owner_on_whatsapp() else emails):          # WhatsApp carries it: no email then
         _send_order_email(to, f"תמונה חדשה: {p['name'][:60]}", lines, f"{SITE_URL}/wolt-helper", button="לעוזר הוולט",
                           attachments=attachments or None)
     if whatsapp_admin_number():
@@ -12797,6 +12803,61 @@ def _wa_handle(msg):
     else:
         _pc_say(user["user_id"], "אני מבין רק תמונות והודעות כתובות 🙂\n\n" + PC_HELP, channel="whatsapp")
 
+WA_WINDOW_HOURS = 23.5          # Meta: a business may write first only within 24h of the person's last message
+
+def _wa_note_inbound(numbers):
+    """When each number last wrote to the shop's WhatsApp (kept in settings, so a restart doesn't lose it)."""
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        for n in numbers:
+            if n:
+                _setting_set(cur, f"wa_last_in:{n}", str(int(time_module.time())))
+        conn.commit(); cur.close(); conn.close()
+    except Exception as e:
+        print(f"[WHATSAPP] saving the last message time failed: {e}")
+
+def _owner_on_whatsapp():
+    """True when the owner gets WhatsApp messages right now: the number is set and she wrote to the shop's
+    WhatsApp in the last 24 hours. Outside that window Meta accepts a message but never delivers it, so the
+    email (and push) is sent instead."""
+    n = _wa_number(whatsapp_admin_number() or "")
+    if not n:
+        return False
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        t = _setting_get(cur, f"wa_last_in:{n}"); cur.close(); conn.close()
+        return bool(t) and time_module.time() - float(t) < WA_WINDOW_HOURS * 3600
+    except Exception:
+        return False
+
+def _owner_alert(text, subject):
+    """A warning for the owner: WhatsApp, and email + push too when WhatsApp can't reach her now."""
+    if whatsapp_admin_number():
+        send_whatsapp(whatsapp_admin_number(), text)
+    if _owner_on_whatsapp():
+        return
+    try:
+        push_to_admins(subject, text[:120], "/app")
+    except Exception as e:
+        print(f"[ALERT] push failed: {e}")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
+    emails = [r[0] for r in cur.fetchall()]; cur.close(); conn.close()
+    for to in emails:
+        _send_order_email(to, subject, text.split("\n"), f"{SITE_URL}/app", button="לאפליקציית המוצרים")
+
+def _wa_log_failed_statuses(statuses):
+    """Meta reports a message it accepted but couldn't deliver (e.g. outside the 24h window): logged, so the
+    notification log shows it."""
+    for st in statuses:
+        if st.get("status") != "failed":
+            continue
+        err = (st.get("errors") or [{}])[0]
+        n = _wa_number(st.get("recipient_id") or "")
+        _log_notify("whatsapp", "•" * max(0, len(n) - 4) + n[-4:], "הודעה לא נמסרה", False,
+                    f"{err.get('code', '')} {err.get('title') or err.get('message') or ''}"[:200]
+                    + (" (עברו 24 שעות מההודעה האחרונה שלה לבוט)" if str(err.get("code")) == "131047" else ""))
+
 @app.get("/api/whatsapp/webhook")
 def whatsapp_verify(request: Request):
     """Meta checks the webhook address once, when it is saved in the app's settings."""
@@ -12835,11 +12896,13 @@ async def whatsapp_webhook(request: Request):
     msgs = []
     for entry in body.get("entry") or []:
         for change in entry.get("changes") or []:
+            _wa_log_failed_statuses((change.get("value") or {}).get("statuses") or [])
             for m in (change.get("value") or {}).get("messages") or []:
                 if m.get("id") and m["id"] not in _wa_seen:      # Meta may deliver the same message twice
                     _wa_seen[m["id"]] = now
                     msgs.append(m)
     if msgs:
+        _wa_note_inbound({_wa_number(m.get("from")) for m in msgs})
         photos = [_wa_number(m.get("from")) for m in msgs if m.get("type") == "image"]
         with _pc_lock:
             for n in photos:
