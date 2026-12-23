@@ -195,8 +195,8 @@ def process(data: bytes):
 # --- AI studio (Gemini image model, "Nano Banana") ---
 # For photos the local clean-up can't fix: a price sticker on the label, a clear bottle, bad light.
 # The model redraws the whole photo, so it can misspell the packaging (mostly Hebrew). Every result is
-# therefore compared with the phone photo (_check_text); a misspelled one is made once more, and if that
-# one is wrong too, the product keeps its real photo, as it was taken.
+# therefore compared with the phone photo (_check_text); a misspelled one is made once more, told what was
+# wrong. If a mistake is left, the better picture is used and the owner is told to look at it.
 # About $0.06 a photo with the check (Dec 2026), and about double when a second try is needed.
 IMAGE_MODEL = os.environ.get("PRODUCT_IMAGE_MODEL") or "gemini-nano-banana-3"
 CHECK_MODEL = os.environ.get("PRODUCT_IMAGE_CHECK_MODEL") or "gemini-3.8-flash"
@@ -207,6 +207,7 @@ Rules:
 - Many products have no price sticker at all. Only IF the photo shows a store price sticker, price tag or a handwritten price, remove it and restore the packaging underneath naturally, continuing its existing design. If there is none, do not remove or change anything on the product.
 - An expiry-date or batch-number stamp printed at packing (like "30.07.28") may be removed the same way.
 - The photo may be taken on a store shelf with other products around: keep only the main product (the one in front, in the middle) and remove everything else, including hands and fingers.
+- If the product was photographed lying on its side or upside down, turn it so its main text reads the right way up.
 - Pure white background (#FFFFFF). Product upright and straight, seen from the front, centered, filling about 80% of the frame.
 - Soft even studio lighting, sharp focus, true colors, a subtle soft shadow under the product. A transparent bottle or jar stays transparent and clean, with the white background seen through it.
 - Only this one product. No added props, text, watermark or frame."""
@@ -219,9 +220,12 @@ Go over every line of text printed on the product that is clearly readable in im
 - original: the line as printed in image 1.
 - copy: the same line as it really appears in image 2, letter by letter. Copy the mistakes. Never correct a word to
   what it should say. Write □ for a shape that is not a real letter. Empty string if the line is gone.
-Skip: text too small or blurry to read in image 1, digits under a barcode, price stickers, handwritten prices, and
+Skip: text too small or blurry to read in image 1, a line that is partly cut off by the edge of image 1 or hidden by
+glare, a fold, a hand or a sticker (the copy may complete it), digits under a barcode, price stickers, handwritten prices, and
 expiry-date or batch stamps (those are removed on purpose), and anything that is not on the main product.
-same_product: false only if the product itself changed: another shape, colour, number of items, or a missing part."""
+same_product: false only if a customer would think it is a different product: another kind of item, clearly another
+colour or design, or a main part missing. True when only small things differ: how loose items lie in a bag (balloons,
+ribbons, sprinkles), folds, reflections, lighting, rotation, or a part outside the photo that was completed."""
 
 CHECK_SCHEMA = {
     "type": "object",
@@ -236,6 +240,9 @@ CHECK_SCHEMA = {
 }
 
 
+CHANGED = "the product itself looked different"
+
+
 def _letters(text):
     """Only the letters and digits, so spacing and punctuation don't count as a difference.
     □ marks a shape that isn't a letter."""
@@ -248,7 +255,7 @@ def _text_errors(result):
               if "□" not in ln["original"] and _letters(ln["original"])       # unreadable in the photo: can't compare
               and _letters(ln["original"]) != _letters(ln["copy"])]
     if result.get("same_product") is False:
-        errors.append("the product itself changed")
+        errors.append(CHANGED)
     return errors
 
 
@@ -311,13 +318,18 @@ def _place_on_white(im, box, size, fill=0.86):
     return canvas
 
 
-def _ai_image(photo):
-    """One picture from the AI studio (PIL image). Raises social.SocialError with a Hebrew message."""
+def _ai_image(photo, mistakes=None):
+    """One picture from the AI studio (PIL image). mistakes: what was wrong in the previous try.
+    Raises social.SocialError with a Hebrew message."""
     import social
+    prompt = AI_PROMPT
+    if mistakes:
+        prompt += ("\n\nA previous try got these wrong (as printed -> what was drawn). Copy them exactly from the photo:\n"
+                   + "\n".join(f"- {m}" for m in mistakes[:12]))
 
     def ask(model, config):
         return social._gem("POST", f"models/{model}:generateContent", {
-            "contents": [{"parts": [{"text": AI_PROMPT}, _image_part(photo)]}],
+            "contents": [{"parts": [{"text": prompt}, _image_part(photo)]}],
             "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": config}}, timeout=240)
 
     try:
@@ -341,13 +353,15 @@ def _ai_image(photo):
 
 
 def ai_process(data: bytes):
-    """Same outputs as process(), made by the AI studio and checked against the photo.
+    """Same outputs as process(), made by the AI studio and checked against the photo. When the second try still
+    has a wrong word, the better of the two is used and "errors" lists what is wrong, for a person to look at.
     Raises social.SocialError with a Hebrew message when the AI studio itself doesn't work."""
     img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
     img.thumbnail((2048, 2048))
     photo = _jpeg(img)
+    best, errors = None, None
     for attempt in (1, 2):
-        made = _ai_image(photo)                      # the service is down (e.g. no credit): the caller tries again later
+        made = _ai_image(photo, errors)              # the service is down (e.g. no credit): the caller tries again later
         try:
             errors = _check_text(photo, _jpeg(made))
         except Exception as e:                       # the check is down: better an unchecked photo than none
@@ -355,12 +369,17 @@ def ai_process(data: bytes):
                 raise
             print(f"[PHOTO] text check failed, photo not checked: {e}")
             errors = []
+        if CHANGED not in errors and (best is None or len(errors) < len(best[1])):
+            best = (made, errors)
         if not errors:
-            made, box = _clean_background(made)
-            return {key: _final_jpeg(_place_on_white(made, box, size))
-                    for key, size in (("square", (1200, 1200)), ("wide", (1280, 720)))}
-        print(f"[PHOTO] AI photo {attempt} rejected: {' | '.join(errors)[:300]}")
-    return _real_photo(img)
+            break
+        print(f"[PHOTO] AI photo {attempt} has mistakes: {' | '.join(errors)[:300]}")
+    if best is None:                                 # both show a different product: the real photo
+        return {**_real_photo(img), "errors": errors}
+    made, box = _clean_background(best[0])
+    out = {key: _final_jpeg(_place_on_white(made, box, size))
+           for key, size in (("square", (1200, 1200)), ("wide", (1280, 720)))}
+    return {**out, "errors": best[1]} if best[1] else out
 
 
 def _final_jpeg(img):
