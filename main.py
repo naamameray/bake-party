@@ -5573,6 +5573,7 @@ def sitemap():
     cur.close(); conn.close()
     urls = [f"  <url><loc>{SITE_URL}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>"]
     urls.append(f"  <url><loc>{SITE_URL}/links</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>")
+    urls.append(f"  <url><loc>{SITE_URL}/guide/sugar-sheet</loc><changefreq>yearly</changefreq><priority>0.5</priority></url>")
     urls.append(f"  <url><loc>{SITE_URL}/privacy</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>")
     urls.append(f"  <url><loc>{SITE_URL}/returns</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>")
     urls += [f"  <url><loc>{SITE_URL}/category/{c}</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>" for c in cats]
@@ -13282,6 +13283,7 @@ def admin_save_links(body: LinksBody, sess: dict = Depends(require_admin)):
 _LINK_ICONS = {
     "site": "M12 2 3 6v2h18V6zM4 10v11h7v-6h5v6h4V10zm3 3h2v3H7z",
     "whatsapp": "M16.005 3C9.377 3 4 8.373 4 15c0 2.34.68 4.523 1.86 6.36L4 29l7.84-1.83A11.93 11.93 0 0 0 16.005 27C22.633 27 28 21.627 28 15S22.633 3 16.005 3zm0 21.7c-1.94 0-3.75-.53-5.31-1.45l-.38-.22-4.65 1.09 1.11-4.53-.25-.4A9.63 9.63 0 0 1 6.3 15c0-5.36 4.36-9.7 9.7-9.7 5.36 0 9.7 4.34 9.7 9.7 0 5.36-4.34 9.7-9.7 9.7zm5.32-7.27c-.29-.15-1.72-.85-1.99-.95-.27-.1-.46-.15-.66.15-.2.29-.76.95-.93 1.15-.17.2-.34.22-.63.07-.29-.15-1.22-.45-2.32-1.43-.86-.76-1.44-1.71-1.6-2-.17-.29-.02-.45.13-.6.13-.13.29-.34.44-.51.15-.17.2-.29.29-.49.1-.2.05-.37-.02-.51-.07-.15-.66-1.59-.9-2.18-.24-.57-.48-.5-.66-.51-.17-.01-.37-.01-.56-.01-.2 0-.51.07-.78.37-.27.29-1.02 1-1.02 2.43 0 1.43 1.05 2.81 1.19 3 .15.2 2.06 3.14 5 4.4.7.3 1.24.48 1.67.62.7.22 1.34.19 1.84.12.56-.08 1.72-.7 1.97-1.38.24-.68.24-1.26.17-1.38-.07-.13-.26-.2-.55-.35z",
+    "guide": "M5 2h10l5 5v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zm3 8v2h8v-2zm0 4v2h8v-2z",
     "channel": "M3 10v4h3l9 5V5L6 10zm15-1.5v7a4 4 0 0 0 0-7z",
     "instagram": "M7.5 2h9A5.5 5.5 0 0 1 22 7.500v9a5.500 5.500 0 0 1-5.500 5.500h-9A5.500 5.500 0 0 1 2 16.500v-9A5.500 5.500 0 0 1 7.500 2zm0 2A3.500 3.500 0 0 0 4 7.500v9A3.500 3.500 0 0 0 7.500 20h9a3.500 3.500 0 0 0 3.500-3.500v-9A3.500 3.500 0 0 0 16.500 4zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm5.200-3.400a1.200 1.200 0 1 1 0 2.400 1.200 1.200 0 0 1 0-2.400z",
     "facebook": "M13.500 22v-8.500h2.900l.5-3.500h-3.400V7.800c0-1 .4-1.800 1.900-1.800H17V2.900A20 20 0 0 0 14.500 2.700c-2.600 0-4.400 1.600-4.400 4.500V10H7.200v3.500h2.900V22z",
@@ -13295,6 +13297,7 @@ def _links_items():
     wa = re.sub(r"\D", "", c["whatsapp"] or "")
     items = [   # icon, color, title, subtitle, address
         ("site", "", "לאתר ולכל המוצרים", "הזמנה מראש ואיסוף מהחנות", "/"),
+        ("guide", "#B8862F", "המדריך לדף סוכר מושלם", "איך מניחים, לפי סוג הציפוי", "/guide/sugar-sheet"),
         ("whatsapp", "#1FAF55", "וואטסאפ", "שאלות? כתבו לנו", f"https://wa.me/{wa}" if wa else ""),
         ("channel", "#128C7E", "ערוץ הוואטסאפ", "מוצרים חדשים ורעיונות לאפייה", l["whatsapp_channel"]),
         ("instagram", "#C13584", "אינסטגרם", "@" + ig.group(1) if ig else "", l["instagram"]),
@@ -13303,6 +13306,15 @@ def _links_items():
         ("mail", "#8A5A6A", "מייל", c["email"], f"mailto:{c['email']}" if c["email"] else ""),
     ]
     return [i for i in items if i[4]]
+
+@app.get("/guide/sugar-sheet")
+def serve_sugar_sheet_guide():
+    with open(os.path.join(STATIC_DIR, "guide-sugar-sheet.html"), encoding="utf-8") as f:
+        return HTMLResponse(f.read().replace("{{SITE_URL}}", _e(SITE_URL)), headers=_NO_CACHE_HTML)
+
+@app.get("/guide-sugar-sheet.jpg")
+def serve_sugar_sheet_image():
+    return FileResponse(os.path.join(STATIC_DIR, "guide-sugar-sheet.jpg"), headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/links")
 @app.get("/links.html")
