@@ -13219,6 +13219,10 @@ def serve_photos():
 def serve_ui_inputs():
     return FileResponse(os.path.join(STATIC_DIR, "ui-inputs.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
+@app.get("/keep-place.js")
+def serve_keep_place():
+    return FileResponse(os.path.join(STATIC_DIR, "keep-place.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
 @app.get("/logo-web.jpg")
 def serve_logo_web():
     # Optimized logo (~65KB instead of 2MB) for the site itself

@@ -782,6 +782,7 @@
         </div>
     </div>
 
+    <script src="/keep-place.js"></script>
     <script>
         const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';  // Same server as the page (our domain, Railway or local dev); anywhere else, the live API
         const TOKEN_KEY = 'bp_token';
@@ -832,9 +833,17 @@
         };
 
         function showLogin(){ adminView.style.display='none'; document.getElementById('pw-view').style.display='none'; loginView.style.display='block'; }
+        let placeTracked = false;
         function showAdmin(){ loginView.style.display='none'; document.getElementById('pw-view').style.display='none'; adminView.style.display='block'; loadAdminData();
             const tab = location.hash.slice(1);
             if (tab && tab !== 'hours' && document.getElementById('tab-btn-' + tab)) switchTab(tab);
+            // After a refresh: back to the same position in the same tab
+            if (window.keepPlace && !placeTracked) {
+                placeTracked = true;
+                const s = keepPlace.read('bp_place_admin');
+                if (s && s.tab === tab) keepPlace.scroll(s.y);
+                keepPlace.track('bp_place_admin', () => ({ tab: location.hash.slice(1) }));
+            }
             fetch(`${API}/api/admin/reviews?status=pending`, { headers: authHeaders() }).then(r => r.ok ? r.json() : null).then(d => { if (d && d.counts.pending) document.getElementById('rv-pending-badge').textContent = `(${d.counts.pending})`; }).catch(() => {}); }
         function showPwChange(){ loginView.style.display='none'; adminView.style.display='none'; document.getElementById('pw-view').style.display='block'; }
 
@@ -855,13 +864,14 @@
         async function loadAdminData() {
             try {
                 const res = await fetch(`${API}/api/admin/schedule`, { headers: authHeaders() });
-                if (res.status === 401) throw 0;
+                if (res.status === 401) { clearToken(); showLogin(); return; }
+                if (!res.ok) throw 0;
                 const data = await res.json();
                 renderWeekly(data.weekly);
                 renderSpecial(data.special);
                 const r = document.querySelector(`input[name="override"][value="${data.delivery_override}"]`);
                 if (r) r.checked = true;
-            } catch { clearToken(); showLogin(); }
+            } catch { document.getElementById('week-list').textContent = 'לא הצלחתי לטעון את השעות. נסו לרענן.'; }   // a network hiccup is not a logout
         }
 
         function renderWeekly(days) {
@@ -1389,22 +1399,26 @@
             loadProductPage();
         }
 
-        async function loadProductPage() {
-            const listEl = document.getElementById('prod-list');
-            listEl.innerHTML = '<p style="color:var(--muted); padding:10px;">טוען מוצרים...</p>';
-            const search = '';
-            const onlyUnsorted = true;
+        // more: add the next products under the ones on screen (happens by itself while scrolling)
+        let prodSeq = 0;
+        async function loadProductPage(more) {
+            const listEl = document.getElementById('prod-list'), seq = ++prodSeq;
+            prodWatch.disconnect();
+            // Saved rows are no longer in the server's list, so only the unsaved ones count for the next page
+            prodOffset = more ? [...listEl.querySelectorAll('.prod-row')].filter(r => !r.querySelector('.prod-save-btn.saved')).length : 0;
+            if (!more) listEl.innerHTML = '<p style="color:var(--muted); padding:10px;">טוען מוצרים...</p>';
             try {
-                const url = `${API}/api/admin/products?search=${encodeURIComponent(search)}&only_unsorted=${onlyUnsorted}&limit=${PROD_LIMIT}&offset=${prodOffset}`;
-                const res = await fetch(url, { headers: authHeaders() });
+                const res = await fetch(`${API}/api/admin/products?only_unsorted=true&limit=${PROD_LIMIT}&offset=${prodOffset}`, { headers: authHeaders() });
                 if (!res.ok) throw new Error();
                 const data = await res.json();
+                if (seq !== prodSeq) return;
                 prodTotal = data.total;
-                renderProductRows(data.items);
+                renderProductRows(data.items, more);
             } catch {
-                listEl.innerHTML = '<p style="color:var(--muted); padding:10px;">שגיאה בטעינת המוצרים.</p>';
+                if (!more) listEl.innerHTML = '<p style="color:var(--muted); padding:10px;">שגיאה בטעינת המוצרים.</p>';
             }
         }
+        const prodWatch = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadProductPage(true); }, { rootMargin: '600px' });
 
         window.setProdFilter = function(f) {
             prodFilter = f;
@@ -1421,21 +1435,12 @@
             return html;
         }
 
-        function renderProductRows(products) {
+        function renderProductRows(products, more) {
             const listEl = document.getElementById('prod-list');
-            listEl.innerHTML = '';
+            listEl.querySelector('.prod-more')?.remove();
+            if (!more) listEl.innerHTML = '';
 
-            if (!products.length) { listEl.innerHTML = '<p style="color:var(--ok); font-weight:bold; padding:10px;">✓ כל המוצרים משויכים לקטגוריה.</p>'; return; }
-
-            // Pagination
-            const from = prodTotal ? prodOffset + 1 : 0;
-            const to = Math.min(prodOffset + PROD_LIMIT, prodTotal);
-            const pager = document.createElement('div');
-            pager.style.cssText = 'display:flex; justify-content:center; gap:12px; align-items:center; margin-bottom:12px; flex-wrap:wrap;';
-            const prevBtn = prodOffset > 0 ? `<button class="chip" onclick="prodOffset-=PROD_LIMIT; loadProductPage()">→ הקודם</button>` : `<button class="chip" disabled>→ הקודם</button>`;
-            const nextBtn = to < prodTotal ? `<button class="chip" onclick="prodOffset+=PROD_LIMIT; loadProductPage()">הבא ←</button>` : `<button class="chip" disabled>הבא ←</button>`;
-            pager.innerHTML = `${prevBtn} <span style="font-weight:bold; color:var(--muted);">${from}–${to} מתוך ${prodTotal}</span> ${nextBtn}`;
-            listEl.appendChild(pager);
+            if (!products.length) { if (!more) listEl.innerHTML = '<p style="color:var(--ok); font-weight:bold; padding:10px;">✓ כל המוצרים משויכים לקטגוריה.</p>'; return; }
 
             products.forEach(p => {
                 const catIds = p.category_ids || [];
@@ -1502,6 +1507,13 @@
 
                 listEl.appendChild(row);
             });
+            const left = prodTotal - prodOffset - products.length;
+            if (left > 0) {
+                const b = document.createElement('button');
+                b.className = 'chip prod-more'; b.type = 'button'; b.style.cssText = 'display:block; margin:12px auto;';
+                b.textContent = `הצגת עוד (${left} נוספים)`; b.onclick = () => loadProductPage(true);
+                listEl.appendChild(b); prodWatch.observe(b);
+            }
         }
 
         // with a saved login, check who it is first: an employee goes to the staff app, an expired login shows the login form

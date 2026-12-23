@@ -65,6 +65,7 @@ header a{color:#fff;background:rgba(255,255,255,.2);border-radius:999px;padding:
 <div id="list"></div>
 <div id="zoom"><img alt=""></div>
 
+<script src="/keep-place.js"></script>
 <script>
 const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';
 const $ = id => document.getElementById(id);
@@ -72,7 +73,7 @@ const token = () => { try { return localStorage.getItem('bp_token'); } catch (e)
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const img = u => !u ? '' : (u.startsWith('/') ? API + u : u);
 const money = v => v == null ? '—' : '₪' + Number(v).toFixed(2);
-let me = null, data = [];
+let me = null, data = [], savedWho = '';
 
 async function api(path) {
   const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token() } });
@@ -123,7 +124,7 @@ function render() {
 }
 
 async function load() {
-  const who = me.role === 'admin' ? '&user_id=' + ($('who').value || 0) : '';
+  const who = me.role === 'admin' ? '&user_id=' + ($('who').value || savedWho || 0) : '';
   $('list').innerHTML = '<div class="empty">טוען…</div>';
   try {
     const d = await api('/api/staff/my-uploads?days=' + $('days').value + who);
@@ -131,6 +132,8 @@ async function load() {
     if (me.role === 'admin' && $('who').hidden) {
       $('who').innerHTML = '<option value="0">כל הצוות</option>' + d.people.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('');
       $('who').hidden = false;
+      if (savedWho && d.people.some(u => String(u.id) === savedWho)) $('who').value = savedWho;
+      savedWho = '';
     }
     render();
   } catch (e) { $('list').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
@@ -147,6 +150,9 @@ $('zoom').onclick = () => $('zoom').classList.remove('open');
   try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + token() } }); me = r.ok ? await r.json() : null; } catch (e) {}
   if (!me || !['admin', 'employee'].includes(me.role)) { $('need-login').hidden = false; return; }
   ['hdr', 'bar'].forEach(id => $(id).hidden = false);
+  const s = window.keepPlace && keepPlace.read('bp_place_uploads');    // after a refresh: the same range, person, search and position
+  if (s) { $('days').value = s.days || '30'; $('q').value = s.q || ''; savedWho = s.who || ''; keepPlace.scroll(s.y); }
+  if (window.keepPlace) keepPlace.track('bp_place_uploads', () => ({ days: $('days').value, who: $('who').value || savedWho, q: $('q').value }));
   load();
 })();
 </script>
