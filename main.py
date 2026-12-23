@@ -12850,10 +12850,27 @@ def _owner_alert(text, subject):
     for to in emails:
         _send_order_email(to, subject, text.split("\n"), f"{SITE_URL}/app", button="לאפליקציית המוצרים")
 
+def _shop_facts():
+    """Address, phone and opening hours as the site shows them, for the customer-messages bot's automatic answer."""
+    today = get_store_status()
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT day_name, is_closed, opening_time, closing_time FROM weekly_hours ORDER BY day_of_week;")
+    groups = []                                          # neighbouring days with the same hours go on one line
+    for name, closed, start, end in cur.fetchall():
+        name, h = name.removeprefix("יום ").strip(), "סגור" if closed else f"{start}-{end}"
+        if groups and groups[-1][2] == h:
+            groups[-1][1] = name
+        else:
+            groups.append([name, name, h])
+    cur.close(); conn.close()
+    c = _get_contact()
+    return {"address": c["address"], "phone": c["phone"], "today": today["opening_hours"],
+            "hours": "\n".join((a if a == b else f"{a} עד {b}") + f": {h}" for a, b, h in groups)}
+
 # Dad's bot for messages to customers: another number, on the same webhook address
 import broadcast
 broadcast.setup(get_conn=get_conn, request=_wa_request, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL,
-                shop=_get_contact)
+                shop=_shop_facts)
 
 async def _broadcast_loop():
     import asyncio

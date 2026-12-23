@@ -105,7 +105,7 @@ _deps = {}
 
 def setup(get_conn, request, number, log, alert, site, shop):
     """get_conn: a new database connection. request(method, url, body, token=): a Graph API call. number: phone -> digits.
-    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://... shop(): the shop's phone and address."""
+    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://... shop(): address, phone, today, hours."""
     _deps.update(get_conn=get_conn, request=request, number=number, log=log, alert=alert, site=site, shop=shop)
     with _Db() as cur:
         cur.execute(SCHEMA)
@@ -589,6 +589,7 @@ def _owner_button(owner, bid):
 _OUT = re.compile(r"הסר|הסיר|תסיר|להסיר|תוריד|הורד|תפסיק|הפסיק|לא רוצה|לא מעוני|stop|unsubscribe|remove", re.I)
 
 
+_KNOWN = re.compile(r"שעות|פתוח|סגור|כתובת|איפה (אתם|החנות)|איך מגיעים|עד מתי|אתר")
 _answered = {}                    # customer -> when they last got the automatic answer
 _forwarded = {}                   # customer -> [when, how many messages were passed on since]
 
@@ -616,15 +617,18 @@ def _customer(phone, text, name=None):
                            ON CONFLICT (phone) DO UPDATE SET consent = 'yes', consent_source = EXCLUDED.consent_source, consent_at = NOW();""",
                         (phone, "הלקוח נרשם בעצמו: " + clean))
         return _say(phone, "נרשמת לעדכונים ומבצעים מ-Bake & Party 🎉\nלהסרה בכל רגע כותבים: הסר")
-    now = time.time()                                     # anything else: one answer a day, so it never nags or loops
+    now = time.time()                                     # one answer a day, so it never nags or loops
     for p in [p for p, t in _answered.items() if now - t > 86400]:
         _answered.pop(p, None)
-    if phone not in _answered:
+    first = phone not in _answered
+    known = first and len(clean) <= 60 and _KNOWN.search(clean)   # hours or address: the answer itself is enough
+    if first:
         _answered[phone] = now
         shop = _deps["shop"]()
-        _say(phone, "היי, כאן Bake & Party 🎂 תודה שכתבת לנו! העברנו את ההודעה, ונחזור אליך.\n\n"
-                    f"📍 {shop['address']}\n📞 {shop['phone']}\n🛒 מוצרים ושעות פתיחה: {_deps['site']}")
-    _pass_on(phone, name, text)
+        _say(phone, "היי, כאן Bake & Party 🎂 " + ("" if known else "תודה שכתבת לנו! העברנו את ההודעה, ונחזור אליך.") + "\n\n"
+                    f"🕒 היום: {shop['today']}\n{shop['hours']}\n\n📍 {shop['address']}\n📞 {shop['phone']}\n🛒 {_deps['site']}")
+    if not known:
+        _pass_on(phone, name, text)
 
 
 # --- Webhook ---
