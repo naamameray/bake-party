@@ -2145,7 +2145,7 @@ async def _ai_photo(data, sess):
         f.write(out["square"])
     with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
         f.write(out["wide"])
-    return {"url": f"/images/{base}.jpg", "wide_url": f"/images/{base}-wide.jpg"}
+    return {"url": f"/images/{base}.jpg", "wide_url": f"/images/{base}-wide.jpg", "errors": out.get("errors") or []}
 
 class ImageAiBody(BaseModel):
     url: str
@@ -11744,7 +11744,22 @@ def _pc_clean_photo(data, with_redo=False):
         f.write(out["square"])
     with open(os.path.join(IMAGES_DIR, f"{base}-wide.jpg"), "wb") as f:
         f.write(out["wide"])
+    if out.get("errors"):
+        _pc_warn_photo(f"/images/{base}.jpg", out["errors"])
     return (f"/images/{base}.jpg", f"/images/{base}-wide.jpg") + ((False,) if with_redo else ())
+
+def _pc_warn_photo(url, errors):
+    """The cleaned photo may differ from the real package (after two tries): the owner gets it to look at."""
+    import photo_studio
+    if photo_studio.CHANGED in errors:
+        text = f"👀 לא הצלחתי לנקות תמונה של מוצר, ונשאר הצילום המקורי. כדאי לצלם שוב:\n{SITE_URL}{url}"
+    else:
+        lines = "\n".join(f"• {e}" for e in errors[:5])
+        text = f"👀 בתמונה של מוצר אולי יש טעות בכיתוב. כדאי להציץ:\n{SITE_URL}{url}\nבצילום -> בתמונה:\n{lines}"
+    try:
+        _owner_alert(text, "👀 תמונה של מוצר לבדיקה")
+    except Exception as e:
+        print(f"[PRODUCT-CHAT] photo warning failed: {e}")
 
 def _pc_warn_studio(err):
     """The AI studio (Google Gemini) is out of credit: photos aren't cleaned. The owner hears it on WhatsApp,
@@ -11794,6 +11809,8 @@ def run_image_redo(limit=20):
                        WHERE id = %s;""", (cur_url, f"/images/{base}.jpg", pid))
         conn.commit(); cur.close(); conn.close()
         done += 1
+        if out.get("errors"):
+            _pc_warn_photo(f"/images/{base}.jpg", out["errors"])
     if done:
         print(f"[PHOTO-REDO] cleaned {done} photos again")
     return done
