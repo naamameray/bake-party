@@ -43,6 +43,13 @@
   .tx b { display: block; font-weight: 700; }
   .tx span { display: block; font-size: .88em; color: var(--muted); overflow-wrap: anywhere; }
   .main .tx span { color: #fff; }
+  .share { margin-top: 26px; padding: 18px; text-align: center; background: var(--brand-soft); border-radius: 18px; }
+  .share b { font-size: 1.1em; }
+  .share p { margin: 4px 0 14px; color: #5F4A50; }
+  .share button { min-height: 48px; padding: 0 30px; border: 0; border-radius: 999px; background: var(--brand); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+  .share button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .share #msg { margin: 0; }
+  .share #msg:not(:empty) { margin-top: 10px; }
   footer { text-align: center; color: var(--muted); font-size: .92em; margin-top: 24px; }
   footer a { color: var(--brand); display: inline-block; padding: 6px; }
 </style>
@@ -57,10 +64,27 @@
   <ul>
 {{LINKS}}
   </ul>
+  <section class="share">
+    <b>אהבתם? ספרו עלינו לחברים</b>
+    <p>נשמח שתשתפו את הדף עם כל מי שאוהב לאפות ולחגוג, ושתתייגו אותנו כשאתם מעלים את היצירות שלכם.</p>
+    <button type="button" id="share">שיתוף הדף</button>
+    <p id="msg" role="status"></p>
+  </section>
   <footer>
     <a href="{{MAP}}" target="_blank" rel="noopener">{{ADDRESS}}</a><br>
     <a href="{{TEL}}">{{PHONE}}</a>
   </footer>
 </main>
+<script>
+  document.getElementById('share').addEventListener('click', async () => {
+    const url = '{{SITE_URL}}/links', msg = document.getElementById('msg');
+    if (navigator.share) {
+      try { await navigator.share({ title: 'Bake & Party', text: 'חנות אפייה ומסיבות בגבעת שמואל', url }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    try { await navigator.clipboard.writeText(url); msg.textContent = 'הקישור הועתק, אפשר להדביק אותו בכל מקום'; }
+    catch (e) { msg.textContent = url; }
+  });
+</script>
 </body>
 </html>
