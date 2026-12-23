@@ -703,7 +703,9 @@ def _customer(phone, text, name=None):
         _answered[phone] = now
         shop = _deps["shop"]()
         _say(phone, "היי, כאן Bake & Party 🎂 " + ("" if known else "תודה שכתבת לנו! העברנו את ההודעה, ונחזור אליך.") + "\n\n"
-                    f"🕒 היום: {shop['today']}\n{shop['hours']}\n\n📍 {shop['address']}\n📞 {shop['phone']}\n🛒 {_deps['site']}")
+                    f"🕒 היום: {shop['today']}\n{shop['hours']}\n\n📍 {shop['address']}\n📞 {shop['phone']}\n🛒 {_deps['site']}"
+                    # WhatsApp turns the address into a link that opens a new email
+                    + (f"\n\n🖼️ להדפסה על דף סוכר שולחים את התמונה למייל:\n{shop['email']}" if shop["email"] else ""))
     if not known:
         _pass_on(phone, name, text)
 

@@ -13025,7 +13025,7 @@ def _shop_facts():
             groups.append([name, name, h])
     cur.close(); conn.close()
     c = _get_contact()
-    return {"address": c["address"], "phone": c["phone"], "today": today["opening_hours"],
+    return {"address": c["address"], "phone": c["phone"], "email": c["email"], "today": today["opening_hours"],
             "hours": "\n".join((a if a == b else f"{a} עד {b}") + f": {h}" for a, b, h in groups)}
 
 # Dad's bot for messages to customers: another number, on the same webhook address
