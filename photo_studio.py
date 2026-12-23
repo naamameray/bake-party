@@ -347,15 +347,12 @@ def ai_process(data: bytes):
     img.thumbnail((2048, 2048))
     photo = _jpeg(img)
     for attempt in (1, 2):
-        try:
-            made = _ai_image(photo)
-        except Exception:
-            if attempt == 1:
-                raise
-            break                                    # the first one had mistakes: use the real photo
+        made = _ai_image(photo)                      # the service is down (e.g. no credit): the caller tries again later
         try:
             errors = _check_text(photo, _jpeg(made))
         except Exception as e:                       # the check is down: better an unchecked photo than none
+            if "(402)" in str(e):                    # out of credit: made again and checked once there is credit
+                raise
             print(f"[PHOTO] text check failed, photo not checked: {e}")
             errors = []
         if not errors:
