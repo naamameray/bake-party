@@ -2380,7 +2380,10 @@
                 el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
                     <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${p.media === 'video' ? '🎬 ' : ''}${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
                     <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
-                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}</div>`;
+                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}
+                    ${socData.whatsapp && (p.media !== 'video' || p.video_url) ? `<a href="#" class="soc-h-ch">📢 לערוץ הווטסאפ</a> <span class="soc-h-chmsg" style="color:var(--muted);">${SOC_CH[p.channel_status] || ''}</span>` : ''}</div>`;
+                const hc = el.querySelector('.soc-h-ch');
+                if (hc) hc.onclick = ev => { ev.preventDefault(); socToChannel(p, el.querySelector('.soc-h-chmsg')); };
                 const hs = el.querySelector('.soc-h-share');
                 if (hs) hs.onclick = ev => { ev.preventDefault(); socShareVideo(p, hs, el.querySelector('.soc-h-msg'), p.caption + '\n\n' + (p.hashtags || '')); };
                 hist.appendChild(el);
@@ -2454,6 +2457,14 @@
             } catch (e) { sm.textContent = 'לא הצלחתי להכין את הסרטון: ' + e.message; }
             btn.disabled = false;
         }
+        // WhatsApp has no way to post to a channel by itself: the bot sends the post to the owner, and she forwards it
+        const SOC_CH = { sending: '⏳ בדרך אלייך לווטסאפ. שם: לחיצה ארוכה ← העברה ← הערוץ שלך.',
+            pending: '⏳ מחכה לך: כתבי לבוט בווטסאפ "ערוץ" והוא ישלח.', sent: '✓ נשלח אלייך לווטסאפ', failed: '✗ השליחה לווטסאפ לא הצליחה' };
+        async function socToChannel(p, sm) {
+            sm.style.color = 'var(--muted)'; sm.textContent = '⏳ שולח...';
+            try { const d = await socCall(`/api/admin/social/posts/${p.id}/channel`); p.channel_status = d.channel_status; sm.textContent = SOC_CH[d.channel_status] || ''; }
+            catch (e) { sm.style.color = '#d9534f'; sm.textContent = e.message; }
+        }
         function renderSocDraft(p) {
             const box = document.getElementById('soc-draft');
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
@@ -2478,6 +2489,8 @@
                     ${p.media === 'video' && p.video_url ? `<button class="btn" type="button" id="soc-share" style="margin-top:6px; background:#111; color:#fff;">📲 לטיקטוק: העתקת הטקסט + שליחת הסרטון</button>
                         <div id="soc-share-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">בטלפון: הטקסט מועתק, ונפתחת רשימת אפליקציות. בוחרים טיקטוק, ובמסך הכיתוב לוחצים לחיצה ארוכה ← הדבק.</div>
                         <a href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4" style="display:inline-block; font-size:0.85em; margin-top:4px;">⬇️ או רק להוריד את הסרטון</a>` : ''}
+                    ${socData.whatsapp && (p.media !== 'video' || p.video_url) ? `<button class="btn" type="button" id="soc-channel" style="margin-top:6px; background:#128C7E; color:#fff;">📢 לשלוח אליי לווטסאפ, לערוץ</button>
+                        <div id="soc-channel-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">${SOC_CH[p.channel_status] || 'נשלח גם לבד אחרי "אשר ופרסם".'}</div>` : ''}
                     ${editable && p.media === 'video' && p.video_status !== 'rendering' ? `<button class="btn" type="button" id="soc-video-retry" style="margin-top:6px; ${p.video_status === 'preview' ? 'background:var(--pink-dark,#c2185b);' : 'background:#fff; color:#333; border:1.5px solid #999;'}">🎬 ${p.video_status === 'preview' ? 'אהבתי! צור את הסרטון' : p.video_url ? 'סרטון אחר' : 'לנסות שוב'} (${vidCost})</button>` : ''}
                     ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
                     ${p.media !== 'video' && p.ai_error ? `<div style="background:#fff4e5; border:1px solid #f0b46a; border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.85em;">⚠️ ${escHtml(p.ai_error)}</div>
@@ -2516,7 +2529,7 @@
                     await saveEdits();
                     const r = await socCall(`/api/admin/social/posts/${p.id}/approve`);
                     msg.style.color = r.status === 'published' ? 'var(--ok)' : '#c62828';
-                    msg.textContent = r.status === 'published' ? '✓ פורסם באינסטגרם ובפייסבוק!' : (r.error || 'הפרסום לא הושלם');
+                    msg.textContent = r.status === 'published' ? '✓ פורסם באינסטגרם ובפייסבוק!' + (['sending', 'pending'].includes(r.channel_status) ? ' 📢 לערוץ: ' + SOC_CH[r.channel_status] : '') : (r.error || 'הפרסום לא הושלם');
                 } catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
@@ -2546,6 +2559,14 @@
             if (share) socPrefetchVideo(p).catch(() => {});
             if (share) share.onclick = () => socShareVideo(p, share, box.querySelector('#soc-share-msg'),
                 box.querySelector('#soc-caption').value.trim() + '\n\n' + box.querySelector('#soc-tags').value.trim());
+            const chBtn = box.querySelector('#soc-channel');
+            if (chBtn) chBtn.onclick = async () => {
+                const sm = box.querySelector('#soc-channel-msg');
+                chBtn.disabled = true;
+                try { if (editable) await saveEdits(); await socToChannel(p, sm); }
+                catch (e) { sm.style.color = '#d9534f'; sm.textContent = e.message; }
+                chBtn.disabled = false;
+            };
             const vRetry = box.querySelector('#soc-video-retry');
             if (vRetry) vRetry.onclick = async () => {
                 if (!confirm(`ליצור את הסרטון? עולה ${vidCost} בגוגל`)) return;

@@ -720,6 +720,28 @@ def finish_video(clip_mp4, out_path, logo_path, theme="pink", headline=""):
     return out_path
 
 
+def whatsapp_video(path, limit=15_500_000):
+    """A finished video as a WhatsApp-ready MP4 (bytes). WhatsApp takes up to 16MB, and Android phones may not play
+    H.264 High profile or B-frames, so it's re-encoded: 720p, Main profile, no B-frames."""
+    import subprocess, tempfile
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "wa.mp4")
+        for rate in (2500, 1200, 600):          # kbit/s: lower only when the video is long
+            r = subprocess.run([ff, "-y", "-loglevel", "error", "-i", path, "-vf", "scale=720:-2", "-c:v", "libx264",
+                                "-preset", "fast", "-crf", "23", "-maxrate", f"{rate}k", "-bufsize", f"{rate * 2}k",
+                                "-profile:v", "main", "-bf", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                                "-movflags", "+faststart", out], capture_output=True, text=True, timeout=300)
+            if r.returncode != 0:
+                print(f"[SOCIAL] ffmpeg (whatsapp): {r.stderr[-600:]}")
+                raise SocialError("הכנת הסרטון לווטסאפ נכשלה")
+            if os.path.getsize(out) <= limit:
+                with open(out, "rb") as f:
+                    return f.read()
+    raise SocialError("הסרטון גדול מדי לווטסאפ")
+
+
 # ---------------------------------------------------------------- talking recipe videos (a real-looking person tells a recipe)
 
 CHARACTERS = {
