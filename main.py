@@ -12852,8 +12852,8 @@ def whatsapp_admin_number():
     """The admin's WhatsApp number for alerts (WHATSAPP_NOTIFY_TO), in international digits, or ""."""
     return _wa_number(os.environ.get("WHATSAPP_NOTIFY_TO", ""))
 
-def _wa_upload(name, data):
-    """Uploads a file to WhatsApp and returns its media id (for sending a document)."""
+def _wa_upload(name, data, phone_id=None, token=None):
+    """Uploads a file to WhatsApp and returns its media id. phone_id, token: of another number (the customer-messages bot)."""
     import urllib.request, mimetypes
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     boundary = uuid.uuid4().hex
@@ -12863,8 +12863,8 @@ def _wa_upload(name, data):
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
                  + data + b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
-    req = urllib.request.Request(f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/media", method="POST", data=b"".join(parts),
-                                 headers={"Authorization": "Bearer " + os.environ.get("WHATSAPP_TOKEN", ""),
+    req = urllib.request.Request(f"{WA_GRAPH}/{phone_id or os.environ['WHATSAPP_PHONE_NUMBER_ID']}/media", method="POST", data=b"".join(parts),
+                                 headers={"Authorization": "Bearer " + (token or os.environ.get("WHATSAPP_TOKEN", "")),
                                           "Content-Type": f"multipart/form-data; boundary={boundary}"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())["id"]
@@ -13030,7 +13030,7 @@ def _shop_facts():
 
 # Dad's bot for messages to customers: another number, on the same webhook address
 import broadcast
-broadcast.setup(get_conn=get_conn, request=_wa_request, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL,
+broadcast.setup(get_conn=get_conn, request=_wa_request, upload=_wa_upload, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL,
                 shop=_shop_facts)
 
 async def _broadcast_loop():
