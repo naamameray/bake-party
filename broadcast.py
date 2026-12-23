@@ -1,15 +1,19 @@
 """Dad's WhatsApp bot for messages to customers. A separate number from the product bot.
 
 He shares contacts from his phone with the bot, writes what to send, sees a preview and presses "לשלוח".
-The bot sends it, as a marketing template approved by Meta, only to people who agreed to get promotions
-(Israeli Communications Law, section 30A). Anyone can answer "הסר" and is never written to again, even if
+The bot sends it as a template approved by Meta. Anyone can answer "הסר" and is never written to again, even if
 their contact is shared a second time; only they themselves can join back.
+
+There are two kinds of messages:
+- A thank-you after a purchase ("תודה"), to everyone he shared who didn't ask to be removed. The owner decided it
+  needs no agreement in advance. Its text is fixed, with no offer and no link, so it can never turn into an ad.
+- A promotion, with whatever he writes, only to people who agreed to get promotions (Israeli Communications Law, section 30A).
 
 Same webhook address as the product bot. Off until these are set in Railway:
   BROADCAST_PHONE_NUMBER_ID  the Phone number ID of this bot's own number
   BROADCAST_OWNERS           who may send, e.g. "0541234567,0529876543"
 Only when the number belongs to another Meta app: BROADCAST_TOKEN and BROADCAST_APP_SECRET (otherwise WHATSAPP_*).
-Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_TEMPLATE_LANG (he), BROADCAST_DAILY_LIMIT (250,
+Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_THANKS_TEMPLATE (shop_thanks), BROADCAST_TEMPLATE_LANG (he), BROADCAST_DAILY_LIMIT (250,
 Meta's starting limit of different people a business may write to first in 24 hours).
 main.py calls setup() once, handle_value() for each webhook event of this number, and tick() every few minutes.
 """
@@ -29,11 +33,17 @@ JOIN_TEXT = "אני רוצה לקבל עדכונים ומבצעים מ-Bake & Pa
 # Must stay identical to the template approved in WhatsApp Manager (docs/OPERATIONS.he.md); {{1}} is what he writes
 TEMPLATE_BODY = ("פרסומת מ-Bake & Party, החנות לאפייה ולמסיבות בגבעת שמואל:\n\n{{1}}\n\n"
                  "לפרטים ולהזמנות: bakeparty.co.il\nלהסרה מהרשימה אפשר להשיב כאן: הסר")
+# The same for the thank-you template, which has no variable, and a quick-reply button "הסר". No offer and no link to the shop: that would make it an ad
+THANKS_BODY = ("שלום, כאן Bake & Party מגבעת שמואל.\nתודה שקניתם אצלנו! שמחנו לראות אתכם.\n\n"
+               "לא רוצים לקבל מאיתנו הודעות? לוחצים על הכפתור הסר.")
+
+BUTTON = "\n[ הסר ]"                      # how the template's button looks in the preview
+THANKS_LABEL = "תודה על הקנייה"
 
 HELP = ("היי! אני שולח הודעות ללקוחות שלך 📣\n\n"
-        "1️⃣ משתפים איתי אנשי קשר מהטלפון (📎 ← איש קשר, אפשר לבחור כמה ביחד)\n"
-        "2️⃣ כותבים לי מה לשלוח\n"
-        "3️⃣ אני מראה איך זה ייראה, ורק אחרי לחיצה על \"לשלוח\" זה יוצא\n\n"
+        "🙏 *תודה על קנייה:* משתפים איתי את איש הקשר של הלקוח (📎 ← איש קשר, אפשר כמה ביחד), או כותבים רק את המספר, ואני מכין הודעת תודה.\n"
+        "🎉 *מבצע או עדכון:* כותבים לי מה לשלוח. זה יוצא רק למי שהסכים לקבל פרסומות.\n\n"
+        "תמיד אני מראה קודם איך זה ייראה, ורק אחרי לחיצה על \"לשלוח\" זה יוצא.\n\n"
         "עוד מילים שאני מבין:\n"
         "• *רשימה*: כמה לקוחות יש\n"
         "• *מצב*: מה קרה עם ההודעה האחרונה\n"
@@ -45,7 +55,7 @@ SCHEMA = """
     CREATE TABLE IF NOT EXISTS broadcast_contacts (
         phone          TEXT PRIMARY KEY,                  -- international digits, 972541234567
         name           TEXT,
-        consent        TEXT NOT NULL DEFAULT 'pending',   -- pending / yes / no ('no': asked to be removed)
+        consent        TEXT NOT NULL DEFAULT 'pending',   -- to promotions: pending / yes / no ('no': asked to be removed, gets nothing at all)
         consent_source TEXT,                              -- who said so and how, kept as proof
         consent_at     TIMESTAMPTZ,
         batch          TEXT,                              -- the message this contact was shared in
@@ -71,6 +81,8 @@ SCHEMA = """
         sent_at     TIMESTAMPTZ,
         PRIMARY KEY (campaign_id, phone)
     );
+    ALTER TABLE broadcast_contacts ADD COLUMN IF NOT EXISTS thanks_due BOOLEAN NOT NULL DEFAULT FALSE;  -- shared since their last thank-you
+    ALTER TABLE broadcast_campaigns ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promo';        -- promo / thanks
     CREATE INDEX IF NOT EXISTS broadcast_recipients_wamid ON broadcast_recipients (wamid);
 """
 
@@ -178,11 +190,19 @@ def _say(to, text, buttons=None):
         return False
 
 
-def _template(to, text):
-    return {"to": to, "type": "template", "template": {
-        "name": os.environ.get("BROADCAST_TEMPLATE", "").strip() or "shop_update",
-        "language": {"code": os.environ.get("BROADCAST_TEMPLATE_LANG", "").strip() or "he"},
-        "components": [{"type": "body", "parameters": [{"type": "text", "text": text}]}]}}
+def _template(to, kind, text):
+    thanks = kind == "thanks"
+    name = os.environ.get("BROADCAST_THANKS_TEMPLATE" if thanks else "BROADCAST_TEMPLATE", "").strip()
+    t = {"name": name or ("shop_thanks" if thanks else "shop_update"),
+         "language": {"code": os.environ.get("BROADCAST_TEMPLATE_LANG", "").strip() or "he"}}
+    if not thanks:
+        t["components"] = [{"type": "body", "parameters": [{"type": "text", "text": text}]}]
+    return {"to": to, "type": "template", "template": t}
+
+
+def _agreed(kind):
+    """The consent values that allow this kind of message."""
+    return ["yes", "pending"] if kind == "thanks" else ["yes"]
 
 
 def _good_hour(now=None):
@@ -210,7 +230,7 @@ def send_pending(wait=0.1):
             c.execute("UPDATE broadcast_recipients SET status = 'unknown', error = 'נקטע באמצע' WHERE status = 'sending';")
         while True:
             with _Db() as c:
-                c.execute("SELECT id, text, created_by FROM broadcast_campaigns WHERE status = 'sending' ORDER BY id LIMIT 1;")
+                c.execute("SELECT id, kind, text, created_by FROM broadcast_campaigns WHERE status = 'sending' ORDER BY id LIMIT 1;")
                 camp = c.fetchone()
             if not camp or not _send_campaign(*camp, wait=wait):
                 return
@@ -218,7 +238,7 @@ def send_pending(wait=0.1):
         lock.close()                                      # closing the connection releases the lock
 
 
-def _send_campaign(cid, text, owner, wait):
+def _send_campaign(cid, kind, text, owner, wait):
     """True when this campaign ended and the next one may start; False to leave the rest for later."""
     failures = 0
     while True:
@@ -228,7 +248,7 @@ def _send_campaign(cid, text, owner, wait):
                 return True
             cur.execute("""UPDATE broadcast_recipients r SET status = 'skipped', error = 'הוסר מהרשימה'
                            WHERE campaign_id = %s AND status = 'pending' AND NOT EXISTS
-                             (SELECT 1 FROM broadcast_contacts c WHERE c.phone = r.phone AND c.consent = 'yes');""", (cid,))
+                             (SELECT 1 FROM broadcast_contacts c WHERE c.phone = r.phone AND c.consent = ANY(%s));""", (cid, _agreed(kind)))
             cur.execute("SELECT phone FROM broadcast_recipients WHERE campaign_id = %s AND status = 'pending' ORDER BY phone LIMIT 1;", (cid,))
             r = cur.fetchone()
             if not r:
@@ -241,7 +261,7 @@ def _send_campaign(cid, text, owner, wait):
             phone = r[0]
             cur.execute("UPDATE broadcast_recipients SET status = 'sending', sent_at = NOW() WHERE campaign_id = %s AND phone = %s;", (cid, phone))
         try:
-            wamid = ((_post(_template(phone, text)).get("messages") or [{}])[0]).get("id")
+            wamid = ((_post(_template(phone, kind, text)).get("messages") or [{}])[0]).get("id")
             _mark(cid, phone, "sent", wamid=wamid)
             failures = 0
         except Exception as e:
@@ -274,6 +294,9 @@ def _mark(cid, phone, status, error=None, wamid=None):
     with _Db() as cur:
         cur.execute("""UPDATE broadcast_recipients SET status = %s, error = %s, wamid = COALESCE(%s, wamid)
                        WHERE campaign_id = %s AND phone = %s;""", (status, error, wamid, cid, phone))
+        if status in ("sent", "unknown"):
+            cur.execute("""UPDATE broadcast_contacts SET thanks_due = FALSE WHERE phone = %s
+                           AND (SELECT kind FROM broadcast_campaigns WHERE id = %s) = 'thanks';""", (phone, cid))
 
 
 def _stop(cid, owner, why):
@@ -347,8 +370,8 @@ def _mobile(p):
 
 
 def _add_contacts(owner, people, batch):
-    """people: [(name, [phones])]. New ones wait until he says they agreed."""
-    known, removed, no_phone, waiting = 0, [], [], []
+    """people: [(name, [phones])]: customers who bought. Shows him the thank-you for everyone still waiting for one."""
+    good, removed, no_phone = set(), [], []
     with _Db() as cur:
         for name, phones in people:
             nums = list(dict.fromkeys(n for n in map(_mobile, phones) if n))
@@ -356,30 +379,24 @@ def _add_contacts(owner, people, batch):
                 no_phone.append(name or "ללא שם")
                 continue
             phone = nums[0]                               # one message per person, even with two numbers
-            cur.execute("""INSERT INTO broadcast_contacts (phone, name, batch) VALUES (%s, %s, %s)
+            cur.execute("""INSERT INTO broadcast_contacts (phone, name, batch, thanks_due) VALUES (%s, %s, %s, TRUE)
                            ON CONFLICT (phone) DO UPDATE SET name = COALESCE(EXCLUDED.name, broadcast_contacts.name),
-                             batch = CASE WHEN broadcast_contacts.consent = 'pending' THEN EXCLUDED.batch ELSE broadcast_contacts.batch END
+                             thanks_due = TRUE, batch = EXCLUDED.batch
                            RETURNING consent;""", (phone, (name or "").strip()[:80] or None, batch))
-            consent = cur.fetchone()[0]
-            if consent == "yes":
-                known += 1
-            elif consent == "no":
+            if cur.fetchone()[0] == "no":
                 removed.append(name or phone)
-            elif phone not in waiting:
-                waiting.append(phone)
+            else:
+                good.add(phone)
     lines = []
-    if waiting:
-        lines.append(f"📇 קיבלתי {len(waiting)} אנשי קשר חדשים." if len(waiting) > 1 else "📇 קיבלתי איש קשר חדש.")
-    if known:
-        lines.append(f"{known} כבר היו ברשימה.")
+    if good:
+        lines.append(f"📇 קיבלתי {len(good)} אנשי קשר." if len(good) > 1 else "📇 קיבלתי איש קשר אחד.")
     if removed:
         lines.append("ביקשו הסרה, ולכן לא אשלח להם: " + ", ".join(removed[:10]) + ("..." if len(removed) > 10 else "") + ".")
     if no_phone:
         lines.append("בלי מספר נייד: " + ", ".join(no_phone[:10]) + ("..." if len(no_phone) > 10 else "") + ".")
-    if not waiting:
+    if not good:
         return _say(owner, "\n".join(lines) or "לא מצאתי כאן מספרי טלפון.")
-    lines.append("\nהם אמרו לך שהם מסכימים לקבל פרסומות בוואטסאפ? לפי החוק מותר לשלוח רק למי שהסכים.")
-    _say(owner, "\n".join(lines), [(f"agree:{batch}", "כן, הסכימו"), (f"notyet:{batch}", "עוד לא")])
+    _draft(owner, "thanks", THANKS_LABEL, "\n".join(lines), batch)
 
 
 def join_url():
@@ -414,25 +431,38 @@ def _one_line(text):
     return out
 
 
-def _draft(owner, text):
+def _draft(owner, kind, text, intro="", batch=None):
+    """intro: shown above the preview. batch: contacts he just shared, who can also be marked as agreeing to promotions."""
+    thanks = kind == "thanks"
     text = _one_line(text)
     if len(text) > MAX_TEXT:
         return _say(owner, f"ההודעה ארוכה מדי ({len(text)} תווים). אפשר עד {MAX_TEXT}. לקצר ולשלוח לי שוב?")
     with _Db() as cur:
-        yes, pending, _ = _audience(cur)
-        if yes:
+        _, pending, _ = _audience(cur)
+        # A thank-you goes to whoever was shared since their last one, not to the whole list each time
+        cur.execute("SELECT phone FROM broadcast_contacts WHERE consent = ANY(%s) AND (thanks_due OR NOT %s);", (_agreed(kind), thanks))
+        phones = [r[0] for r in cur.fetchall()]
+        if phones:
             cur.execute("UPDATE broadcast_campaigns SET status = 'cancelled' WHERE status = 'draft' AND created_by = %s;", (owner,))
-            cur.execute("INSERT INTO broadcast_campaigns (text, created_by) VALUES (%s, %s) RETURNING id;", (text, owner))
+            cur.execute("INSERT INTO broadcast_campaigns (kind, text, created_by) VALUES (%s, %s, %s) RETURNING id;", (kind, text, owner))
             cid = cur.fetchone()[0]
             # The list is fixed now, so what he approves is what goes out
-            cur.execute("INSERT INTO broadcast_recipients (campaign_id, phone) SELECT %s, phone FROM broadcast_contacts WHERE consent = 'yes';", (cid,))
-    if not yes:
-        more = f" יש {pending} שעוד לא אישרו." if pending else ""
-        return _say(owner, "עוד אין ברשימה לקוחות שהסכימו לקבל הודעות." + more + " משתפים איתי אנשי קשר, או נותנים להם קישור הרשמה.\n\n" + _join_help())
-    who = f"ל-{yes} לקוחות" if yes > 1 else "ללקוח אחד"
-    days = f", ב-{-(-yes // _daily_limit())} ימים" if yes > _daily_limit() else ""
-    _say(owner, f"כך זה ייראה:\n\n{TEMPLATE_BODY.replace('{{1}}', text)}\n\n———\nיישלח {who}{days}. עלות: בערך ${max(yes * PRICE_USD, 0.01):.2f}. לשלוח?",
-         [(f"send:{cid}", "✅ לשלוח"), (f"cancel:{cid}", "❌ לבטל")])
+            cur.executemany("INSERT INTO broadcast_recipients (campaign_id, phone) VALUES (%s, %s);", [(cid, p) for p in phones])
+    n = len(phones)
+    if not n:
+        if thanks:
+            return _say(owner, "אין כרגע למי לשלוח תודה: כולם כבר קיבלו. אחרי קנייה משתפים איתי את איש הקשר של הלקוח.")
+        more = f" יש {pending} אנשי קשר שלא סומנו כמסכימים, ולהם אפשר לשלוח רק *תודה*." if pending else ""
+        return _say(owner, "עוד אין ברשימה לקוחות שהסכימו לקבל פרסומות." + more + "\n\n" + _join_help())
+    who = f"ל-{n} לקוחות" if n > 1 else "ללקוח אחד"
+    if thanks:
+        who += " שעוד לא קיבלו תודה על הקנייה" if n > 1 else " שעוד לא קיבל תודה על הקנייה"
+    days = f", ב-{-(-n // _daily_limit())} ימים" if n > _daily_limit() else ""
+    body = THANKS_BODY if thanks else TEMPLATE_BODY.replace("{{1}}", text)
+    buttons = [(f"send:{cid}", "✅ לשלוח"), (f"cancel:{cid}", "❌ לבטל")]
+    if batch:
+        buttons.append((f"agree:{batch}", "הסכימו גם לפרסומות"))
+    _say(owner, (intro + "\n\n" if intro else "") + f"כך זה ייראה:\n\n{body}{BUTTON if thanks else ''}\n\n———\nיישלח {who}{days}. עלות: {'עד ' if thanks else ''}בערך ${max(n * PRICE_USD, 0.01):.2f}. לשלוח?", buttons)
 
 
 def _approve(owner, cid):
@@ -472,17 +502,23 @@ def _status(owner):
     _say(owner, "\n".join(lines) + _problems(n))
 
 
+_THANKS = re.compile(r"תודה (רבה )?(ש|על )")
+_OFFER = re.compile(r"\d|₪|%|מבצע|הנחה|קופון|מתנה|חדש|בואו|http|www", re.I)
+
+
 def _owner_text(owner, text, msg_id):
     text = (text or "").strip()
     word = re.sub(r"[\s.!?*\"']+", " ", text).strip()
     if not word:
         return _say(owner, HELP)
-    if word in ("עזרה", "היי", "הי", "שלום", "תפריט", "בוקר טוב", "ערב טוב", "תודה"):
+    if word in ("עזרה", "היי", "הי", "שלום", "תפריט", "בוקר טוב", "ערב טוב"):
         return _say(owner, HELP)
     if word in ("רשימה", "כמה", "לקוחות"):
         with _Db() as cur:
             yes, pending, no = _audience(cur)
-        return _say(owner, f"👥 {yes} לקוחות יקבלו הודעות.\n{pending} מחכים לאישור שהם מסכימים.\n{no} ביקשו הסרה.")
+        return _say(owner, f"👥 {yes} לקוחות הסכימו לקבל פרסומות.\n{pending} מקבלים רק הודעת תודה.\n{no} ביקשו הסרה.")
+    if word == "תודה" or _THANKS.match(text) and len(text) <= 80 and not _OFFER.search(text):
+        return _draft(owner, "thanks", THANKS_LABEL)   # his own words of thanks also become the fixed text, shown in the preview
     if word == "מצב":
         return _status(owner)
     if word == "קישור":
@@ -514,10 +550,14 @@ def _owner_text(owner, text, msg_id):
         return _say(owner, f"הסרתי את {phone}. לא אשלח לו יותר הודעות.")
     if re.match(r"(?:הסר|להסיר|תסיר)(?:\s|$)", text):
         return _say(owner, "כדי להסיר מישהו כותבים את המספר שלו, למשל: הסר 0541234567")
+    # Only numbers, one or several (also "תודה 054-1234567"): the quick way to thank someone who isn't saved
+    parts = [p.strip() for p in re.split(r"[,\n]+", re.sub(r"^תודה\s*(?:ל-?)?\s*(?=[+\d])", "", text)) if p.strip()]
+    if all(re.fullmatch(r"\+?\d[\d\s()-]{8,16}", p) for p in parts):
+        return _add_contacts(owner, [(None if _mobile(p) else p, [p]) for p in parts], msg_id)
     m = re.fullmatch(r"(?:הוסף|תוסיף|להוסיף)\s+(.*?)\s*(\+?\d[\d\s()-]{8,})", text)
     if m:
         return _add_contacts(owner, [(m.group(1), [m.group(2)])], msg_id)
-    _draft(owner, text)
+    _draft(owner, "promo", text)
 
 
 def _cancel(owner, cid):
@@ -536,12 +576,10 @@ def _owner_button(owner, bid):
     if action == "agree":
         with _Db() as cur:
             cur.execute("""UPDATE broadcast_contacts SET consent = 'yes', consent_at = NOW(), consent_source = %s
-                           WHERE batch = %s AND consent = 'pending';""", (f"אישור של {_mask(owner)} שהלקוח הסכים", arg))
+                           WHERE batch = %s AND consent = 'pending';""", (f"אישור של {_mask(owner)} שהלקוח הסכים לפרסומות", arg))
             n = cur.rowcount
-            yes = _audience(cur)[0]
-        return _say(owner, (f"👍 הוספתי {n}. " if n else "הם כבר טופלו. ") + f"יש עכשיו {yes} לקוחות ברשימה.\nאפשר לכתוב לי מה לשלוח.")
-    if action == "notyet":
-        return _say(owner, "בסדר, שמרתי אותם ולא אשלח להם עד שיסכימו.\n\n" + _join_help())
+        return _say(owner, (f"👍 סימנתי ש-{n} הסכימו לקבל גם פרסומות." if n else "הם כבר מסומנים 🙂")
+                    + (" הודעת התודה עוד מחכה ללחיצה על \"לשלוח\"." if _last(owner, ["draft"]) else ""))
 
 
 # --- What customers write ---
@@ -552,7 +590,7 @@ _OUT = re.compile(r"הסר|הסיר|תסיר|להסיר|תוריד|הורד|תפ
 def _customer(phone, text):
     if _OUT.search(text or ""):
         _remove(phone, "הלקוח ביקש הסרה בהודעה")
-        return _say(phone, "הוסרת מהרשימה ולא יישלחו אליך עוד הודעות פרסום. אפשר לחזור בכל רגע במילה: הצטרפות")
+        return _say(phone, "הוסרת מהרשימה ולא יישלחו אליך עוד הודעות. אפשר לחזור בכל רגע במילה: הצטרפות")
     clean = re.sub(r"[\s.!]+", " ", text or "").strip()
     if clean in ("הצטרפות", "להצטרף", "הצטרף", JOIN_TEXT):
         with _Db() as cur:
