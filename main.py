@@ -367,6 +367,8 @@ try:
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_frame_url TEXT;     -- the cheap first-frame preview, approved before paying for the video
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_error TEXT;
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_started_at TIMESTAMPTZ;
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS channel_status TEXT;      -- pending / sending / sent / failed (the copy the bot sends the owner for her WhatsApp channel)
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS channel_at TIMESTAMPTZ;
     """)
     init_cur.execute("""
         INSERT INTO settings (key, value) VALUES ('opening_time','09:00'),('closing_time','18:00'),
@@ -10011,7 +10013,7 @@ def _social_post_row(r):
     return {"id": r[0], "created_at": r[1].isoformat() if r[1] else None, "origin": r[2], "status": r[3], "topic": r[4],
             "product_ids": list(r[5] or []), "caption": r[6], "hashtags": r[7], "image_url": r[8], "note": r[9],
             "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
-            "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
+            "channel_status": r[21], "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
             "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or "",
             "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error"),
             "video_style": (json.loads(r[20] or "{}") or {}).get("video_style"),
@@ -10020,7 +10022,7 @@ def _social_post_row(r):
 
 _SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
                            fb_link, ig_link, error, decided_at, decided_by, media, video_url, video_status, video_error,
-                           video_frame_url, design
+                           video_frame_url, design, channel_status
                     FROM social_posts"""
 
 _AI_KEEP = (" The attached photos show the store's real products: use them exactly as they are (same shape, colours, "
@@ -10438,7 +10440,7 @@ def admin_social(sess: dict = Depends(require_admin)):
     now = datetime.now(ISRAEL_TZ)
     return {"settings": st, "posts": posts, "meta_token": bool(social.meta_token()),
             "ai_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "gemini_key": bool(social.gemini_key()),
-            "video_cap": _AI_VIDEO_CAP,
+            "video_cap": _AI_VIDEO_CAP, "whatsapp": bool(_wa_configured() and whatsapp_admin_number()),
             "today_rest": social.is_rest_day(now.date()), "upcoming": social.upcoming_holidays(now.date(), 30)}
 
 @app.put("/api/admin/social/settings")
@@ -10543,7 +10545,100 @@ def admin_social_edit(post_id: int, body: SocialEditBody, sess: dict = Depends(r
 def admin_social_approve(post_id: int, sess: dict = Depends(require_admin)):
     row = social_publish(post_id, sess.get("name"))
     _audit(sess, "social_publish", "social_post", post_id, {"status": row["status"]})
+    if row["status"] in ("published", "partial"):
+        try:
+            row["channel_status"] = _channel_queue(post_id, first_only=True) or row["channel_status"]
+        except Exception as e:                  # the post is already out: never report it as failed because of this
+            print(f"[CHANNEL] queueing post {post_id} failed: {e}")
     return row
+
+# --- The owner's WhatsApp channel ---
+# WhatsApp has no official API for posting to a channel, so the bot sends each approved post (picture or video,
+# with its text) to the owner's own chat, and she forwards it to the channel. When she hasn't written to the bot in
+# the last 24 hours Meta wouldn't deliver it: the post waits, and goes out as soon as she writes anything.
+_CHANNEL_WORDS = {"ערוץ", "לערוץ", "הערוץ"}
+_channel_lock = threading.Lock()
+
+def _channel_text(caption):
+    """The post's text for the channel: no hashtags (they do nothing on WhatsApp) and a link to the site."""
+    text = (caption or "").strip()
+    return text if "bakeparty.co.il" in text else (text + f"\n\n🛒 להזמנות: {SITE_URL}").strip()
+
+def _channel_queue(post_id, first_only=False):
+    """Queues a post for the owner's WhatsApp. Returns "sending" (on its way now), "pending" (waits until she
+    writes to the bot), or None when nothing was queued. first_only: skip a post that was already sent."""
+    if not (_wa_configured() and whatsapp_admin_number()):
+        return None
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET channel_status = 'pending', channel_at = NOW() WHERE id = %s"
+                + (" AND channel_status IS NULL" if first_only else " AND channel_status IS DISTINCT FROM 'sending'")
+                + " RETURNING id;", (post_id,))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not ok:
+        return None
+    if _owner_on_whatsapp():
+        threading.Thread(target=_channel_flush, daemon=True).start()
+        return "sending"
+    push_to_admins("📢 פוסט מוכן לערוץ הווטסאפ", "כתבי לבוט בווטסאפ את המילה \"ערוץ\", והוא ישלח לך אותו מיד", "/admin.html#social")
+    return "pending"
+
+def _channel_send(to, caption, image_url, video_url):
+    text = _channel_text(caption)
+    in_caption = text if len(text) <= 1000 else None      # WhatsApp cuts longer captions: then the text goes separately
+    if video_url:
+        try:
+            data = social.whatsapp_video(os.path.join(IMAGES_DIR, os.path.basename(video_url)))
+        except Exception as e:
+            print(f"[CHANNEL] preparing the video failed: {e}")
+            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), "סרטון לערוץ", False, str(e)[:200])
+            return False
+        ok = send_whatsapp(to, in_caption, video=("bakeparty.mp4", data))
+    else:
+        ok = send_whatsapp(to, in_caption, image_url)
+    if ok and not in_caption:
+        ok = send_whatsapp(to, text)
+    return ok
+
+def _channel_flush():
+    """Sends the owner every post that waits for the channel, oldest first. Returns how many were sent."""
+    to, sent = whatsapp_admin_number(), 0
+    if not (to and _wa_configured()):
+        return 0
+    with _channel_lock:
+        while True:
+            # Claimed one by one, so two workers can't send the same post. A 'sending' left by a restart is retried.
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("""UPDATE social_posts SET channel_status = 'sending', channel_at = NOW() WHERE id = (
+                               SELECT id FROM social_posts
+                               WHERE (channel_status = 'pending' AND channel_at > NOW() - INTERVAL '7 days')
+                                  OR (channel_status = 'sending' AND channel_at < NOW() - INTERVAL '15 minutes')
+                               ORDER BY channel_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                           RETURNING id, caption, image_url, CASE WHEN media = 'video' THEN video_url END;""")
+            r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+            if not r:
+                return sent
+            try:
+                ok = _channel_send(to, r[1], r[2], r[3])
+            except Exception as e:
+                print(f"[CHANNEL] sending post {r[0]} failed: {e}"); ok = False
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE social_posts SET channel_status = %s, channel_at = NOW() WHERE id = %s;", ("sent" if ok else "failed", r[0]))
+            conn.commit(); cur.close(); conn.close()
+            sent += bool(ok)
+
+@app.post("/api/admin/social/posts/{post_id}/channel")
+def admin_social_channel(post_id: int, sess: dict = Depends(require_admin)):
+    """The "to my WhatsApp, for the channel" button: sends (again) the picture or video with its text."""
+    if not (_wa_configured() and whatsapp_admin_number()):
+        raise HTTPException(status_code=400, detail="הווטסאפ של הבוט לא מוגדר (WHATSAPP_NOTIFY_TO ב-Railway)")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT media, video_url, channel_status FROM social_posts WHERE id = %s;", (post_id,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="הפוסט לא נמצא")
+    if r[0] == "video" and not r[1]:
+        raise HTTPException(status_code=409, detail="הסרטון עוד לא מוכן")
+    return {"channel_status": _channel_queue(post_id) or r[2]}
 
 class SocialMediaBody(BaseModel):
     media: str
@@ -12716,10 +12811,11 @@ def _wa_upload(name, data):
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())["id"]
 
-def send_whatsapp(to, text=None, image_url=None, document=None):
+def send_whatsapp(to, text=None, image_url=None, document=None, video=None):
     """Sends one WhatsApp message from the shop's number. Returns True when Meta accepted it.
     to: a phone number in any format (054-..., +972...); text: the message (the caption with a photo or file);
-    image_url: a photo on the site (/images/...) or a full https link; document: (file name, bytes), e.g. a ZIP.
+    image_url: a photo on the site (/images/...) or a full https link; document: (file name, bytes), e.g. a ZIP;
+    video: (file name, bytes), an MP4 up to 16MB (see social.whatsapp_video).
     Meta lets a business write first only within 24 hours of that person's last message to the number;
     outside that window this returns False (logged in the notification log), so keep email / push as well."""
     to = _wa_number(to)
@@ -12731,15 +12827,17 @@ def send_whatsapp(to, text=None, image_url=None, document=None):
                     "הוואטסאפ לא מוגדר בשרת: חסר ב-Railway " + " ו-".join(missing))
         return False
     url = f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
-    if document:
+    if document or video:
+        name, data = document or video
         try:
-            media_id = _wa_upload(document[0], document[1])
+            media_id = _wa_upload(name, data)
         except Exception as e:
             detail = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
-            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), document[0], False, detail)
+            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), name, False, detail)
             return False
-        body = {"messaging_product": "whatsapp", "to": to, "type": "document",
-                "document": {"id": media_id, "filename": document[0], **({"caption": text[:1000]} if text else {})}}
+        kind = "document" if document else "video"
+        body = {"messaging_product": "whatsapp", "to": to, "type": kind,
+                kind: {"id": media_id, **({"filename": name} if document else {}), **({"caption": text[:1000]} if text else {})}}
     elif image_url:
         body = {"messaging_product": "whatsapp", "to": to, "type": "image",
                 "image": {"link": SITE_URL + image_url if image_url.startswith("/") else image_url, **({"caption": text[:1000]} if text else {})}}
@@ -12773,6 +12871,10 @@ def _wa_user_for(number):
 
 def _wa_handle(msg):
     number = _wa_number(msg.get("from"))
+    if number and number == whatsapp_admin_number() and ((msg.get("text") or {}).get("body") or "").strip(" .!?\"'") in _CHANNEL_WORDS:
+        if not _channel_flush():
+            send_whatsapp(number, "אין כרגע פוסט שמחכה לערוץ 🙂 אפשר לשלוח כל פוסט מהפאנל ← רשתות חברתיות ← 📢 לערוץ הווטסאפ.")
+        return
     user = _wa_user_for(number)
     if not user:
         print(f"[WHATSAPP] message from a number that isn't a staff account (…{number[-4:]}), ignored")
@@ -12927,6 +13029,11 @@ async def whatsapp_webhook(request: Request):
                             user = _pc_wa_skipped.pop(n, None) if _pc_wa_inflight[n] == 0 else None
                         if user:
                             _pc_schedule(user, "whatsapp")    # the check a text skipped while it was downloading
+            if whatsapp_admin_number() in {_wa_number(m.get("from")) for m in msgs}:
+                try:
+                    _channel_flush()                              # she wrote, so posts waiting for the channel can go out
+                except Exception as e:
+                    print(f"[CHANNEL] sending the waiting posts failed: {e}")
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
 
