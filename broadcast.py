@@ -613,8 +613,11 @@ def _owner_text(owner, text, msg_id):
 
 def _cancel(owner, cid):
     with _Db() as cur:
-        cur.execute("UPDATE broadcast_campaigns SET status = 'cancelled' WHERE id = %s AND created_by = %s AND status = 'draft' RETURNING id;", (cid, owner))
+        cur.execute("UPDATE broadcast_campaigns SET status = 'cancelled' WHERE id = %s AND created_by = %s AND status = 'draft' RETURNING kind;", (cid, owner))
         ok = cur.fetchone()
+        if ok and ok[0] == "thanks":                      # they don't join the next thank-you; sharing them again brings them back
+            cur.execute("""UPDATE broadcast_contacts SET thanks_due = FALSE WHERE phone IN
+                           (SELECT phone FROM broadcast_recipients WHERE campaign_id = %s);""", (cid,))
     _say(owner, "ביטלתי. לא נשלח כלום." if ok else "ההודעה הזו כבר לא מחכה לאישור. כדי לעצור שליחה כותבים *עצור*.")
 
 
