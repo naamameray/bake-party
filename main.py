@@ -3903,6 +3903,7 @@ async def _start_background_jobs():
     asyncio.create_task(_social_loop())
     asyncio.create_task(_search_terms_loop())
     asyncio.create_task(_pc_evening_loop())
+    asyncio.create_task(_broadcast_loop())
     _pc_resume_interrupted()
     _lib_kick()     # read the names of library photos that weren't read yet
 
@@ -12684,10 +12685,10 @@ def _wa_number(n):
         d = "972" + d[1:]
     return d if len(d) >= 9 else ""
 
-def _wa_request(method, url, body=None, raw=False):
+def _wa_request(method, url, body=None, raw=False, token=None):
     import urllib.request
     req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Authorization": "Bearer " + os.environ.get("WHATSAPP_TOKEN", ""),
+                                 headers={"Authorization": "Bearer " + (token or os.environ.get("WHATSAPP_TOKEN", "")),
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = r.read()
@@ -12849,6 +12850,23 @@ def _owner_alert(text, subject):
     for to in emails:
         _send_order_email(to, subject, text.split("\n"), f"{SITE_URL}/app", button="לאפליקציית המוצרים")
 
+# Dad's bot for messages to customers: another number, on the same webhook address
+import broadcast
+broadcast.setup(get_conn=get_conn, request=_wa_request, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL)
+
+async def _broadcast_loop():
+    import asyncio
+    await asyncio.sleep(90)
+    while True:
+        await asyncio.to_thread(broadcast.tick)
+        await asyncio.sleep(600)
+
+@app.get("/join")
+def join_updates():
+    """The link (and QR code) for customers who want the shop's WhatsApp updates."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(broadcast.join_url() or "/", status_code=302, headers={"Cache-Control": "no-store"})
+
 def _wa_log_failed_statuses(statuses):
     """Meta reports a message it accepted but couldn't deliver (e.g. outside the 24h window): logged, so the
     notification log shows it."""
@@ -12880,8 +12898,10 @@ async def whatsapp_webhook(request: Request):
         raise HTTPException(status_code=413, detail="Payload too large")
     secret = os.environ.get("WHATSAPP_APP_SECRET", "")
     sig = request.headers.get("X-Hub-Signature-256", "")
-    good = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    if not secret or not hmac.compare_digest(sig, good):
+    def signed(key):
+        return bool(key) and hmac.compare_digest(sig, "sha256=" + hmac.new(key.encode(), raw, hashlib.sha256).hexdigest())
+    from_shop_app = signed(secret)
+    if not from_shop_app and not signed(broadcast.app_secret()):
         now = time_module.time()
         if now - _wa_bad_sig_logged[0] > 600:            # at most once in 10 minutes
             _wa_bad_sig_logged[0] = now
@@ -12899,6 +12919,14 @@ async def whatsapp_webhook(request: Request):
     msgs = []
     for entry in body.get("entry") or []:
         for change in entry.get("changes") or []:
+            value = change.get("value") or {}
+            if broadcast.is_mine(value):                 # the customer-messages bot has its own number
+                new = [m for m in value.get("messages") or [] if m.get("id") and m["id"] not in _wa_seen]
+                _wa_seen.update({m["id"]: now for m in new})
+                threading.Thread(target=broadcast.handle_value, args=(value, new), daemon=True).start()
+                continue
+            if not from_shop_app:                        # signed by the other bot's app: only its own number counts
+                continue
             _wa_log_failed_statuses((change.get("value") or {}).get("statuses") or [])
             for m in (change.get("value") or {}).get("messages") or []:
                 if m.get("id") and m["id"] not in _wa_seen:      # Meta may deliver the same message twice
