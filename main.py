@@ -152,6 +152,9 @@ try:
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS search_terms TEXT;")
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS size_missing BOOLEAN NOT NULL DEFAULT FALSE;")  # chat: weight not on the label
     init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS image_redo TEXT;")   # chat: original photo to clean again (AI studio was down)
+    # chat: the product stays hidden because its photo isn't clean yet. 'only' = nothing else is missing, so it goes
+    # live by itself with a clean photo; 'also' = he still has to fill in details. NULL = the photo is fine.
+    init_cur.execute("ALTER TABLE Products ADD COLUMN IF NOT EXISTS photo_wait TEXT;")
     init_cur.execute("""CREATE TABLE IF NOT EXISTS barcode_lookups (    -- web lookups by barcode, so one barcode is searched once
         barcode TEXT PRIMARY KEY, result TEXT, at TIMESTAMPTZ NOT NULL DEFAULT NOW());""")
     # A manufacturer / importer photo found by the barcode, waiting for the admin to pick it or not
@@ -4874,7 +4877,7 @@ def staff_products_bulk(body: BulkProductsBody, sess: dict = Depends(require_sta
     sql = {"active": "UPDATE Products SET hidden = FALSE, pending_by = NULL WHERE id = ANY(%s) RETURNING id;"
                      if sess.get("role") == "admin" else
                      "UPDATE Products SET hidden = FALSE WHERE id = ANY(%s) AND pending_by IS NULL RETURNING id;",
-           "inactive": "UPDATE Products SET hidden = TRUE WHERE id = ANY(%s) RETURNING id;",
+           "inactive": "UPDATE Products SET hidden = TRUE, photo_wait = NULL WHERE id = ANY(%s) RETURNING id;",
            "in_stock": "UPDATE Products SET stock_quantity = 100 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) <= 0 RETURNING id;",
            "out_of_stock": "UPDATE Products SET stock_quantity = 0 WHERE id = ANY(%s) AND COALESCE(stock_quantity, 0) > 0 RETURNING id;",
            "delete": "DELETE FROM Products WHERE id = ANY(%s) RETURNING id;",
@@ -11487,7 +11490,7 @@ def _pc_handle_text(user, text, channel="web"):
             pid = _pc_last_product(cur, uid)
             if not pid:
                 return _pc_say(uid, "אין מה לבטל כרגע.", channel=channel)
-            cur.execute("UPDATE Products SET hidden = TRUE WHERE id = %s RETURNING name;", (pid,))
+            cur.execute("UPDATE Products SET hidden = TRUE, photo_wait = NULL, image_redo = NULL WHERE id = %s RETURNING name;", (pid,))
             r = cur.fetchone()
             cur.execute("UPDATE product_chat_drafts SET created_new = FALSE WHERE product_id = %s;", (pid,))
             conn.commit()
@@ -11714,9 +11717,9 @@ _studio_warned = [0.0]
 
 def _pc_clean_photo(data, with_redo=False):
     """(site url, wide url): the AI studio when it's set up (removes price stickers), else the local cut-out,
-    else the photo as it is on a white square. with_redo: also returns True when the AI studio is set up but
-    failed (e.g. out of credit): then the photo is kept as it is (the local cut-out left hands in), and it is
-    cleaned again by the AI studio once it works."""
+    else the photo as it is on a white square. with_redo: also returns the photo's state: False = clean;
+    "redo" = the AI studio is down (e.g. out of credit), the photo is kept as it is (the local cut-out left hands
+    in) and is cleaned again once it works; "raw" = the AI studio couldn't use this photo, a new one is needed."""
     import photo_studio, social
     out = None
     studio_failed = False
@@ -11730,7 +11733,7 @@ def _pc_clean_photo(data, with_redo=False):
                 _pc_warn_studio(str(e))
     if studio_failed and with_redo:
         url = _save_square_copy(data)
-        return url, url[:-4] + "-wide.jpg", True
+        return url, url[:-4] + "-wide.jpg", "redo"
     if out is None and photo_studio.available():
         try:
             out = photo_studio.process(data)
@@ -11746,7 +11749,18 @@ def _pc_clean_photo(data, with_redo=False):
         f.write(out["wide"])
     if out.get("errors"):
         _pc_warn_photo(f"/images/{base}.jpg", out["errors"])
-    return (f"/images/{base}.jpg", f"/images/{base}-wide.jpg") + ((False,) if with_redo else ())
+    state = "raw" if photo_studio.CHANGED in (out.get("errors") or []) else False
+    return (f"/images/{base}.jpg", f"/images/{base}-wide.jpg") + ((state,) if with_redo else ())
+
+def _pc_photo_ready(pid):
+    """The product has a clean photo now. True when that was the last thing it waited for, and it went live."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""UPDATE Products SET hidden = FALSE, pending_by = NULL, photo_wait = NULL
+                   WHERE id = %s AND photo_wait = 'only' AND pending_by IS NOT NULL RETURNING id;""", (pid,))
+    live = bool(cur.fetchone())
+    cur.execute("UPDATE Products SET photo_wait = NULL WHERE id = %s;", (pid,))
+    conn.commit(); cur.close(); conn.close()
+    return live
 
 def _pc_warn_photo(url, errors):
     """The cleaned photo may differ from the real package (after two tries): the owner gets it to look at."""
@@ -11811,6 +11825,9 @@ def run_image_redo(limit=20):
         done += 1
         if out.get("errors"):
             _pc_warn_photo(f"/images/{base}.jpg", out["errors"])
+        if photo_studio.CHANGED not in (out.get("errors") or []) and _pc_photo_ready(pid):
+            _audit(None, "product_chat_photo_ready", "product", pid, {"image": f"/images/{base}.jpg"})
+            _pc_notify_owner(pid, "", f"/images/{base}-wide.jpg", auto=True)
     if done:
         print(f"[PHOTO-REDO] cleaned {done} photos again")
     return done
@@ -12130,17 +12147,20 @@ def _pc_process(draft_id, user, channel):
         maybe = cands[0] if _pc_match(user) and cands and cands[0]["score"] >= 0.7 else None
         review_reasons = _pc_review_reasons(ai, name, price, barcode, cat_ids, maybe, is_admin)
         needs_review = bool(review_reasons)
+        photo_wait = ("also" if needs_review else "only") if redo else None
+        waits = needs_review or bool(photo_wait)
         colors = _colors(ai.get("colors") or [])
         cur.execute("""INSERT INTO Products (name, category_id, price, stock_quantity, weight_grams, units_per_package, image_url, notes,
                                              barcode, size_unit, hidden, pending_by, color_options, search_terms,
-                                             size_missing, image_redo, created_by)
-                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+                                             size_missing, image_redo, photo_wait, created_by)
+                       VALUES (%s,%s,%s,100,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
                     (name, cat_ids[0] if cat_ids else None, price, weight, ai.get("units_per_package"), url,
                      _with_color_note((ai.get("description") or "").strip()[:900], colors), barcode,
-                     unit if unit in ("g", "ml") else _unit_from_name(name), needs_review, who if needs_review else None,
+                     unit if unit in ("g", "ml") else _unit_from_name(name), waits, who if waits else None,
                      _colors_json(colors), _search_terms(ai.get("search_terms") or [], name),
                      bool(ai.get("only_size_missing")) and not weight and not ai.get("units_per_package"),
-                     json.loads(photos_json or "[]")[ai["product_photo_index"]] if redo else None, user.get("user_id")))
+                     json.loads(photos_json or "[]")[ai["product_photo_index"]] if redo == "redo" else None, photo_wait,
+                     user.get("user_id")))
         pid = cur.fetchone()[0]
         for c in cat_ids:
             cur.execute("INSERT INTO product_categories (product_id, category_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (pid, c))
@@ -12158,10 +12178,15 @@ def _pc_process(draft_id, user, channel):
         texts = [r["text"] for r in review_reasons]
         self_owner = channel == "whatsapp" and _pc_is_owner_phone(user)
         _audit(user, "product_chat_create", "product", pid, {"name": name, "price": price, "confidence": ai.get("confidence"),
-                                                              "auto_approved": not is_admin and not needs_review,
+                                                              "auto_approved": not is_admin and not waits, "photo_wait": redo or None,
                                                               "review_reasons": texts, "cost_usd": product_chat.track_total(),
                                                               "web_lookup": bool(web), "shared_barcode": bool(siblings)})
-        if not needs_review:
+        retake = "📷 התמונה לא מספיק טובה. כתוב \"לעדכן\" ואת שם המוצר, ושלח צילום חדש: כל המוצר מלפנים, ישר ובלי לחתוך."
+        if not needs_review and photo_wait:
+            msg = ("⏸️ שמרתי, אבל המוצר עוד לא באתר.\n" + _pc_card(p) + "\n\n"
+                   + (retake + " אחרי זה הוא יעלה לבד." if redo == "raw" else
+                      "📷 התמונה עוד לא נוקתה. ברגע שהיא תהיה מוכנה, המוצר יעלה לאתר לבד.") + " \"בטל\" מוחק אותו.")
+        elif not needs_review:
             msg = "✅ נוסף לאתר!\n" + _pc_card(p)
             if ai.get("note"):
                 msg += f"\n\n📝 {ai['note']}"
@@ -12171,17 +12196,19 @@ def _pc_process(draft_id, user, channel):
                 msg += "\n\n" + "\n".join(["לוולט:"] + _pc_wolt_lines(p)[2:])
         elif asks:
             msg = ("⏸️ שמרתי, אבל המוצר עוד לא באתר. צריך ממך עוד פרט" + ("ים" if len(asks) > 1 else "") + ":\n" + _pc_card(p)
-                   + "\n\n" + "\n\n".join(asks) + "\n\nכשתשלים, הוא יעלה לאתר לבד. \"בטל\" מוחק אותו.")
+                   + "\n\n" + "\n\n".join(asks) + ("\n\n" + retake if redo == "raw" else "")
+                   + "\n\nכשתשלים, הוא יעלה לאתר לבד. \"בטל\" מוחק אותו.")
         else:
             msg = "✅ נשמר! הוא יופיע באתר אחרי שהמנהלת תאשר.\n" + _pc_card(p)
-        _pc_say(uid, msg, image_url=wide if self_owner and not needs_review else url, product_id=pid, channel=channel)
+        _pc_say(uid, msg, image_url=wide if self_owner and not waits else url, product_id=pid, channel=channel)
         if he_answers:
             # The owner hears why it's waiting (WhatsApp + email), and again once he completes it
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
                              kwargs={"reasons": texts, "waiting_for": who, "whatsapp": not self_owner}, daemon=True).start()
         else:
             threading.Thread(target=_pc_notify_owner, args=(pid, who, wide, ai.get("note"), maybe),
-                             kwargs={"reasons": texts, "auto": not is_admin and not needs_review, "whatsapp": not self_owner},
+                             kwargs={"reasons": texts, "auto": not is_admin and not waits, "whatsapp": not self_owner,
+                                     "photo_wait": redo if photo_wait == "only" else None},
                              daemon=True).start()
     except Exception as e:
         print(f"[PRODUCT-CHAT] draft {draft_id} failed: {e}")
@@ -12297,12 +12324,17 @@ def _pc_review_update(user, draft_id, pid, reasons, resolved, channel):
     """Drops what he answered; when nothing he can answer is left, the product goes live."""
     uid = user["user_id"]
     left = [r for r in reasons if r["code"] not in resolved]
+    photo_left = None
     conn = get_conn(); cur = conn.cursor()
     live = not left
     if live:
-        cur.execute("UPDATE Products SET hidden = FALSE, pending_by = NULL WHERE id = %s AND pending_by IS NOT NULL RETURNING image_url;", (pid,))
+        # With a photo that isn't clean yet it keeps waiting, now only for the photo
+        cur.execute("""UPDATE Products SET hidden = (photo_wait IS NOT NULL), pending_by = CASE WHEN photo_wait IS NULL THEN NULL ELSE pending_by END,
+                              photo_wait = CASE WHEN photo_wait IS NULL THEN NULL ELSE 'only' END
+                       WHERE id = %s AND pending_by IS NOT NULL RETURNING photo_wait, image_redo;""", (pid,))
         r = cur.fetchone()
-        live = bool(r)
+        live = bool(r) and not r[0]
+        photo_left = bool(r and r[0]) and ("redo" if r[1] else "raw")
         cur.execute("UPDATE product_chat_drafts SET review = NULL, updated_at = NOW() WHERE id = %s;", (draft_id,))
     else:
         cur.execute("UPDATE product_chat_drafts SET review = %s, updated_at = NOW() WHERE id = %s;", (json.dumps(left, ensure_ascii=False), draft_id))
@@ -12317,7 +12349,10 @@ def _pc_review_update(user, draft_id, pid, reasons, resolved, channel):
                          kwargs={"reasons": [], "auto": True}, daemon=True).start()
         return
     asks = [r["ask"] for r in left if r.get("ask")]
-    if asks:
+    if photo_left:
+        _pc_say(uid, "תודה 👍 הפרטים מלאים. " + ("המוצר יעלה לאתר לבד ברגע שהתמונה תהיה נקייה." if photo_left == "redo" else
+                "חסרה רק תמונה טובה: כתוב \"לעדכן\" ואת שם המוצר, ושלח צילום של כל המוצר מלפנים."), product_id=pid, channel=channel)
+    elif asks:
         _pc_say(uid, ("תודה 👍 עוד דבר אחד לפני שהמוצר עולה:\n" if len(asks) == 1 else "תודה 👍 עוד כמה דברים לפני שהמוצר עולה:\n")
                 + "\n\n".join(asks), product_id=pid, channel=channel)
     else:
@@ -12336,9 +12371,10 @@ def _pc_wolt_lines(p):
         lines.append(f"גודל: {_pc_size_text(p)}")
     return lines
 
-def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None, whatsapp=True):
+def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, auto=False, waiting_for=None, whatsapp=True, photo_wait=None):
     """Push, and WhatsApp with the Wolt-sized photo when it's set up (email only when WhatsApp isn't).
-    waiting_for: the bot asked that person to complete details; it goes live by itself once they answer."""
+    waiting_for: the bot asked that person to complete details; it goes live by itself once they answer.
+    photo_wait: only a clean photo is missing: "redo" (cleaned by itself later) or "raw" (needs a new photo)."""
     conn = get_conn(); cur = conn.cursor()
     p = _pc_product_info(cur, pid)
     cur.execute("SELECT email FROM users WHERE role = 'admin' AND active AND email IS NOT NULL;")
@@ -12346,7 +12382,7 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
     cur.close(); conn.close()
     if not p:
         return
-    title = ("⏳ מוצר מהצ'אט מחכה לפרטים" if waiting_for else "🆕 מוצר חדש מהצ'אט" + (" מחכה לאישור" if p["pending"] else ""))
+    title = ("⏳ מוצר מהצ'אט מחכה לפרטים" if waiting_for else "🆕 מוצר חדש מהצ'אט" + ("" if not p["pending"] else " מחכה לתמונה" if photo_wait else " מחכה לאישור"))
     try:
         push_to_admins(title, f"{who}: {p['name'][:60]} · ₪{p['price']:.2f}", "/app#pending" if p["pending"] else "/wolt-helper")
     except Exception as e:
@@ -12358,6 +12394,10 @@ def _pc_notify_owner(pid, who, wide_url, note=None, maybe=None, reasons=None, au
                         "אפשר גם לאשר או לתקן בעצמך באפליקציית המוצרים.")
         for i, r in enumerate(reasons or []):
             lines.insert(2 + i, f"• מה לא ברור: {r}")
+    elif p["pending"] and photo_wait:
+        lines[0] = "מוצר חדש מהצ'אט מחכה לתמונה נקייה:"
+        lines.insert(1, "⏳ המוצר עוד לא באתר. " + ("הוא יעלה לבד ברגע שהתמונה תנוקה, ותקבלי הודעה." if photo_wait == "redo" else
+                        "צריך צילום חדש, וביקשתי אותו ממי שהעלה.") + " אפשר גם לאשר אותו כבר עכשיו באפליקציית המוצרים.")
     elif p["pending"]:
         lines.insert(1, "⏳ המוצר מחכה לאישור שלך באפליקציית המוצרים לפני שהוא מופיע באתר.")
         for i, r in enumerate(reasons or []):
@@ -12773,10 +12813,16 @@ def _pc_apply_update_photos(user, pid, channel):
         conn.commit(); cur.close(); conn.close()
         if plain or not has_image:
             _pc_say(uid, "⏳ מסדר את התמונה ובודק את הפרטים…", channel=channel)
-            url, wide = _pc_clean_photo(photo)
+            url, wide, state = _pc_clean_photo(photo, with_redo=True)
+            if state == "raw" and has_image:       # the photo it has stays
+                return _pc_say(uid, "\n".join(notes + ["📷 הצילום הזה לא מספיק טוב, אז לא החלפתי את התמונה. "
+                                                       "שלח צילום של כל המוצר מלפנים, ישר ובלי לחתוך."]), product_id=pid, channel=channel)
             conn = get_conn(); cur = conn.cursor()
-            cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL WHERE id = %s;", (url, pid))
+            cur.execute("UPDATE Products SET image_url = %s, image_credit = NULL, image_redo = %s WHERE id = %s;",
+                        (url, urls[-PC_MAX_PHOTOS:][next(i for i, x in enumerate(shots) if x[0] is photo)] if state == "redo" else None, pid))
             conn.commit(); cur.close(); conn.close()
+            if not state and _pc_photo_ready(pid):
+                notes.append("✅ עם התמונה החדשה המוצר עלה לאתר")
             _audit(user, "product_chat_photo", "product", pid, {"image": url})
             notes += _pc_update_check(user, pid, [d for d, _c in shots])
             conn = get_conn(); cur = conn.cursor()
