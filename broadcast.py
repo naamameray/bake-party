@@ -13,7 +13,8 @@ There are three kinds of messages:
 A greeting or a promotion can have one photo. Meta approves a separate template for that, with the same text and an image
 header: the same name with "_photo" at the end (shop_greeting_photo, shop_update_photo).
 
-A customer who writes to the bot gets one automatic answer a day, and the manager gets what they wrote. The bot never
+A customer who writes to the bot is asked what they need, picks a line from a list, and gets only that answer. Only
+someone who asks to talk to the shop is passed on, to all the owners. The bot never
 writes first by itself.
 
 Same webhook address as the product bot. Off until these are set in Railway:
@@ -114,10 +115,11 @@ _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time
 _deps = {}
 
 
-def setup(get_conn, request, upload, number, log, alert, site, shop):
+def setup(get_conn, request, upload, number, log, alert, tell, site, shop):
     """get_conn: a new database connection. request(method, url, body, token=): a Graph API call. upload(name, bytes, phone_id=, token=): a file to WhatsApp, returns its id. number: phone -> digits.
-    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://... shop(): address, phone, today, hours."""
-    _deps.update(get_conn=get_conn, request=request, upload=upload, number=number, log=log, alert=alert, site=site, shop=shop)
+    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. tell(missed, reached, text, subject): another way
+    to the owners this bot couldn't reach. site: https://... shop(): address, phone, today, hours."""
+    _deps.update(get_conn=get_conn, request=request, upload=upload, number=number, log=log, alert=alert, tell=tell, site=site, shop=shop)
     with _Db() as cur:
         cur.execute(SCHEMA)
 
@@ -190,8 +192,9 @@ def _post(body):
     return _deps["request"]("POST", f"{GRAPH}/{phone_id()}/messages", body, token=_token())
 
 
-def _say(to, text, buttons=None, image=None):
-    """A free-text message: only inside the 24 hours after that person wrote. buttons: [(id, title)]. image: shown above the buttons."""
+def _say(to, text, buttons=None, image=None, rows=None):
+    """A free-text message: only inside the 24 hours after that person wrote. buttons: [(id, title)]. image: shown above the buttons.
+    rows: [(id, title, description)], up to 10, in a list that opens with a tap."""
     body = {"to": to, "type": "text", "text": {"body": text[:4000]}}
     if buttons:
         body = {"to": to, "type": "interactive", "interactive": {
@@ -199,6 +202,10 @@ def _say(to, text, buttons=None, image=None):
             "action": {"buttons": [{"type": "reply", "reply": {"id": i, "title": t}} for i, t in buttons]}}}
         if image:
             body["interactive"]["header"] = {"type": "image", "image": {"id": image}}
+    if rows:                                              # WhatsApp's limits: title 24 characters, description 72, button 20
+        body = {"to": to, "type": "interactive", "interactive": {
+            "type": "list", "body": {"text": text[:1024]},
+            "action": {"button": "לבחירה", "sections": [{"rows": [{"id": i, "title": t, "description": d} for i, t, d in rows]}]}}}
     try:
         _post(body)
         return True
@@ -666,24 +673,49 @@ def _owner_button(owner, bid):
 _OUT = re.compile(r"הסר|הסיר|תסיר|להסיר|תוריד|הורד|תפסיק|הפסיק|לא רוצה|לא מעוני|stop|unsubscribe|remove", re.I)
 
 
-_KNOWN = re.compile(r"שעות|פתוח|סגור|כתובת|איפה (אתם|החנות)|איך מגיעים|עד מתי|אתר")
-_answered = {}                    # customer -> when they last got the automatic answer
+# What a customer can pick from: (id, title, description)
+MENU = [("sugar", "🖼️ דף סוכר", "הדפסת תמונה לעוגה"),
+        ("hours", "🕒 שעות פתיחה", "היום ובשאר השבוע"),
+        ("address", "📍 כתובת וניווט", "איך מגיעים לחנות"),
+        ("prices", "💰 מחירים ומוצרים", "כל מה שיש בחנות"),
+        ("order", "🛒 הזמנה", "איסוף מהחנות או משלוח"),
+        ("contact", "📞 טלפון ומייל", "להתקשר או לשלוח מייל"),
+        ("talk", "💬 לדבר איתנו", "נחזור אליך בוואטסאפ")]
+_HELLO = re.compile(r"(?:היי+|הי|הלו|אהלן|שלום( לכם)?|תפריט|בוקר (טוב|אור)|צהריים טובים|ערב טוב|לילה טוב|מה (נשמע|שלומכם|קורה)|hi|hello|hey|[\s,?🙂😊👋🏻🏼🏽🏾🏿])+", re.I)
+_BYE = re.compile(r"(?:תודה( רבה)?( לכם)?|מעולה|סבבה|אוקיי?|[\s,❤️💛🙏🏻🏼🏽🏾🏿👍😊🥰])+")
+_HOURS = re.compile(r"שעות|פתוח|סגור|עד מתי")
+_ADDRESS = re.compile(r"כתובת|איפה (אתם|החנות)|איך מגיעים")
+_SUGAR = re.compile(r"ד[ףפ]י? סוכר|הדפס|להדפיס")
+_PRICES = re.compile(r"מחיר|כמה (זה )?עול")
+_TALK = re.compile(r"נציג|לדבר (עם|אית)|בן ?אדם|תתקשר|תחזרו|שתחזרו|חזרו אל")
+WINDOW = 23.5 * 3600              # WhatsApp delivers a free text only within 24 hours of that person's last message
+MAX_ANSWERS = 15                  # automatic answers a day to one customer, so two bots can't talk to each other forever
+_talks = {}                       # customer -> {"at", "answers", "talking": asked to talk to the shop, "wrote": what he wrote before asking}
 _forwarded = {}                   # customer -> [when, how many messages were passed on since]
 
 
 def _pass_on(phone, name, text):
-    """Nobody reads this number's chats, so the manager gets what the customer wrote (up to 5 messages a day from each)."""
+    """Nobody reads this number's chats, so the owners get what the customer wrote (up to 20 messages a day from each)."""
     now = time.time()
     f = _forwarded.get(phone)
     if not f or now - f[0] > 86400:
         f = _forwarded[phone] = [now, 0]
     f[1] += 1
-    if f[1] <= 5:
-        _deps["alert"](f"💬 {name or 'לקוח'} כתב לבוט ההודעות:\n{(text or 'תמונה או הקלטה')[:500]}\n\nלענות מהוואטסאפ שלך: https://wa.me/{phone}",
-                       "לקוח כתב לבוט ההודעות")
+    if f[1] <= 20:
+        _tell_owners(f"💬 {name or 'לקוח'} רוצה לדבר איתכם:\n{(text or 'תמונה או הקלטה')[:500]}\n\nלענות מהוואטסאפ שלך: https://wa.me/{phone}",
+                     "לקוח רוצה לדבר איתכם")
 
 
-def _customer(phone, text, name=None):
+def _tell_owners(text, subject):
+    """From this bot, to each owner who wrote to it in the last day. main.py finds another way to reach the others."""
+    with _Db() as cur:
+        cur.execute("SELECT key FROM settings WHERE key LIKE 'broadcast_last_in:%%' AND value::numeric > %s;", (time.time() - WINDOW,))
+        here = {k.split(":")[1] for k, in cur.fetchall()}
+    reached = [o for o in owners() if o in here and _say(o, text)]
+    _deps["tell"]([o for o in owners() if o not in reached], reached, text, subject)
+
+
+def _customer(phone, text, name=None, pick=None):
     if _OUT.search(text or ""):
         _remove(phone, "הלקוח ביקש הסרה בהודעה")
         return _say(phone, "הוסרת מהרשימה ולא יישלחו אליך עוד הודעות. אפשר לחזור בכל רגע במילה: הצטרפות")
@@ -694,18 +726,60 @@ def _customer(phone, text, name=None):
                            ON CONFLICT (phone) DO UPDATE SET consent = 'yes', consent_source = EXCLUDED.consent_source, consent_at = NOW();""",
                         (phone, "הלקוח נרשם בעצמו: " + clean))
         return _say(phone, "נרשמת לעדכונים ומבצעים מ-Bake & Party 🎉\nלהסרה בכל רגע כותבים: הסר")
-    now = time.time()                                     # one answer a day, so it never nags or loops
-    for p in [p for p, t in _answered.items() if now - t > 86400]:
-        _answered.pop(p, None)
-    first = phone not in _answered
-    known = first and len(clean) <= 60 and _KNOWN.search(clean)   # hours or address: the answer itself is enough
-    if first:
-        _answered[phone] = now
-        shop = _deps["shop"]()
-        _say(phone, "היי, כאן Bake & Party 🎂 " + ("" if known else "תודה שכתבת לנו! העברנו את ההודעה, ונחזור אליך.") + "\n\n"
-                    f"🕒 היום: {shop['today']}\n{shop['hours']}\n\n📍 {shop['address']}\n📞 {shop['phone']}\n🛒 {_deps['site']}")
-    if not known:
-        _pass_on(phone, name, text)
+    now = time.time()
+    for p in [p for p, t in _talks.items() if now - t["at"] > 86400]:
+        _talks.pop(p, None)
+    talk = _talks.setdefault(phone, {"at": now, "answers": 0, "talking": False, "wrote": []})
+
+    def answer(text, **kw):
+        talk["answers"] += 1
+        if talk["answers"] <= MAX_ANSWERS:
+            _say(phone, text, **kw)
+
+    def info(*topics):
+        answer("\n\n".join(_info(t) for t in topics) + f"\n\n———\nאם תרצו משהו נוסף, כל הקישורים שלנו כאן:\n{_deps['site']}/links",
+               buttons=[("talk", "💬 לדבר איתנו"), ("menu", "📋 עוד אפשרויות")])
+
+    if pick == "menu":
+        return answer("במה עוד אפשר לעזור?", rows=MENU)
+    if pick and pick != "talk":
+        return info(pick)
+    if not pick:
+        if _HELLO.fullmatch(clean):
+            return answer("היי, כאן Bake & Party 🎂\nבמה אפשר לעזור?", rows=MENU)
+        if _BYE.fullmatch(clean):
+            return answer("בשמחה! 💛")
+        if talk["talking"]:
+            return _pass_on(phone, name, text)
+        talk["wrote"] = (talk["wrote"] + [text or "תמונה או הקלטה"])[-5:]     # goes to the owners only if he asks to talk
+    if pick == "talk" or _TALK.search(clean):
+        wrote, talk["wrote"], talk["talking"] = talk["wrote"], [], True
+        _pass_on(phone, name, "\n".join(wrote) or "(עוד לא כתב במה מדובר)")
+        return answer("העברנו את ההודעה שלך ונחזור אליך 💛\nאפשר להוסיף כאן עוד פרטים." if wrote else
+                      "בשמחה! נחזור אליך 💛\nאפשר לכתוב כאן במה מדובר, וזה יעבור אלינו.")
+    topics = [t for t, words in (("sugar", _SUGAR), ("prices", _PRICES), ("hours", _HOURS), ("address", _ADDRESS)) if words.search(clean)]
+    if topics and len(clean) <= 100:
+        return info(*topics[:2])
+    answer("היי, כאן Bake & Party 🎂\nבמה אפשר לעזור?\n\nכדי שנענה לך אישית, בוחרים ברשימה \"לדבר איתנו\", ומה שכתבת יעבור אלינו.", rows=MENU)
+
+
+def _info(topic):
+    """The answer to one line of the list."""
+    shop, site = _deps["shop"](), _deps["site"]
+    if topic == "sugar":
+        return ("🖼️ *הדפסה על דף סוכר*\n"
+                + (f"שולחים את התמונה ואת הגודל של העוגה למייל (לא כאן בצ'אט):\n{shop['email']}\n\n" if shop["email"]
+                   else f"לפרטים מתקשרים: {shop['phone']}\n\n")          # WhatsApp makes the address a link that opens a new email
+                + f"איך מניחים את הדף על העוגה:\n{site}/guide/sugar-sheet")
+    if topic == "hours":
+        return f"🕒 *שעות פתיחה*\nהיום: {shop['today']}\n\n{shop['hours']}"
+    if topic == "address":
+        return f"📍 *הכתובת שלנו*\n{shop['address']}\n\nלניווט:\n{shop['map']}"
+    if topic == "prices":
+        return f"💰 *מחירים ומוצרים*\nכל המוצרים והמחירים באתר:\n{site}"
+    if topic == "order":
+        return f"🛒 *הזמנה*\nלאיסוף מהחנות, מזמינים באתר:\n{site}" + (f"\n\nלמשלוח עד הבית, מזמינים בוולט:\n{shop['wolt']}" if shop["wolt"] else "")
+    return f"📞 *טלפון ומייל*\n{shop['phone']}" + (f"\n{shop['email']}" if shop["email"] else "")
 
 
 # --- Webhook ---
@@ -759,6 +833,13 @@ def _sender(number, user_id):
     return r[0] if r else ""
 
 
+def _picked(m):
+    """What a customer tapped: a line of the list, or a button under an answer."""
+    tap = m.get("interactive") or {}
+    tap = (tap.get("list_reply") or tap.get("button_reply") or {}).get("id")
+    return tap if tap in ["menu"] + [i for i, _, _ in MENU] else None
+
+
 def _handle_message(m, name=None):
     phone = _sender(m.get("from"), m.get("from_user_id"))
     if not phone:
@@ -766,7 +847,10 @@ def _handle_message(m, name=None):
     kind = m.get("type")
     text = (m.get("text") or {}).get("body") if kind == "text" else (m.get("button") or {}).get("text") if kind == "button" else ""
     if phone not in owners():
-        return None if kind in ("reaction", "system") else _customer(phone, text, name)
+        return None if kind in ("reaction", "system") else _customer(phone, text, name, _picked(m))
+    with _Db() as cur:                                    # so we know if a message can reach him now
+        cur.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;",
+                    (f"broadcast_last_in:{phone}", str(int(time.time()))))
     if kind == "contacts":
         people = [((c.get("name") or {}).get("formatted_name"), [p.get("wa_id") or p.get("phone") for p in c.get("phones") or []])
                   for c in m.get("contacts") or []]
