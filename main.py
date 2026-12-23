@@ -19,6 +19,7 @@ import os
 import io
 import re
 import uuid
+import urllib.parse
 import psycopg2
 
 app = FastAPI(title="Bake & Party API")
@@ -366,6 +367,8 @@ try:
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_frame_url TEXT;     -- the cheap first-frame preview, approved before paying for the video
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_error TEXT;
         ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS video_started_at TIMESTAMPTZ;
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS channel_status TEXT;      -- pending / sending / sent / failed (the copy the bot sends the owner for her WhatsApp channel)
+        ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS channel_at TIMESTAMPTZ;
     """)
     init_cur.execute("""
         INSERT INTO settings (key, value) VALUES ('opening_time','09:00'),('closing_time','18:00'),
@@ -5438,7 +5441,7 @@ def _store_schema():
                     "addressLocality": (city.strip() or "גבעת שמואל"), "addressCountry": "IL"},
         "areaServed": ["גבעת שמואל", "פתח תקווה", "בני ברק", "רמת גן", "קריית אונו"],
         "openingHoursSpecification": hours,
-        "sameAs": [WOLT_URL],
+        "sameAs": [WOLT_URL] + [u for u in _get_links().values() if u],
         "priceRange": "₪",
     }
 
@@ -5568,6 +5571,7 @@ def sitemap():
     prods = [r[0] for r in cur.fetchall()]
     cur.close(); conn.close()
     urls = [f"  <url><loc>{SITE_URL}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>"]
+    urls.append(f"  <url><loc>{SITE_URL}/links</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>")
     urls.append(f"  <url><loc>{SITE_URL}/privacy</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>")
     urls.append(f"  <url><loc>{SITE_URL}/returns</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>")
     urls += [f"  <url><loc>{SITE_URL}/category/{c}</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>" for c in cats]
@@ -10009,7 +10013,7 @@ def _social_post_row(r):
     return {"id": r[0], "created_at": r[1].isoformat() if r[1] else None, "origin": r[2], "status": r[3], "topic": r[4],
             "product_ids": list(r[5] or []), "caption": r[6], "hashtags": r[7], "image_url": r[8], "note": r[9],
             "fb_link": r[10], "ig_link": r[11], "error": r[12], "decided_at": r[13].isoformat() if r[13] else None,
-            "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
+            "channel_status": r[21], "decided_by": r[14], "media": r[15], "video_url": r[16], "video_status": r[17], "video_error": r[18],
             "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or "",
             "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error"),
             "video_style": (json.loads(r[20] or "{}") or {}).get("video_style"),
@@ -10018,7 +10022,7 @@ def _social_post_row(r):
 
 _SOCIAL_SELECT = """SELECT id, created_at, origin, status, topic, product_ids, caption, hashtags, image_url, note,
                            fb_link, ig_link, error, decided_at, decided_by, media, video_url, video_status, video_error,
-                           video_frame_url, design
+                           video_frame_url, design, channel_status
                     FROM social_posts"""
 
 _AI_KEEP = (" The attached photos show the store's real products: use them exactly as they are (same shape, colours, "
@@ -10437,7 +10441,7 @@ def admin_social(sess: dict = Depends(require_admin)):
     now = datetime.now(ISRAEL_TZ)
     return {"settings": st, "posts": posts, "meta_token": bool(social.meta_token()),
             "ai_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "gemini_key": bool(social.gemini_key()),
-            "video_cap": _AI_VIDEO_CAP,
+            "video_cap": _AI_VIDEO_CAP, "whatsapp": bool(_wa_configured() and whatsapp_admin_number()),
             "today_rest": social.is_rest_day(now.date()), "upcoming": social.upcoming_holidays(now.date(), 30)}
 
 @app.put("/api/admin/social/settings")
@@ -10597,7 +10601,100 @@ def admin_social_edit(post_id: int, body: SocialEditBody, sess: dict = Depends(r
 def admin_social_approve(post_id: int, sess: dict = Depends(require_admin)):
     row = social_publish(post_id, sess.get("name"))
     _audit(sess, "social_publish", "social_post", post_id, {"status": row["status"]})
+    if row["status"] in ("published", "partial"):
+        try:
+            row["channel_status"] = _channel_queue(post_id, first_only=True) or row["channel_status"]
+        except Exception as e:                  # the post is already out: never report it as failed because of this
+            print(f"[CHANNEL] queueing post {post_id} failed: {e}")
     return row
+
+# --- The owner's WhatsApp channel ---
+# WhatsApp has no official API for posting to a channel, so the bot sends each approved post (picture or video,
+# with its text) to the owner's own chat, and she forwards it to the channel. When she hasn't written to the bot in
+# the last 24 hours Meta wouldn't deliver it: the post waits, and goes out as soon as she writes anything.
+_CHANNEL_WORDS = {"ערוץ", "לערוץ", "הערוץ"}
+_channel_lock = threading.Lock()
+
+def _channel_text(caption):
+    """The post's text for the channel: no hashtags (they do nothing on WhatsApp) and a link to the site."""
+    text = (caption or "").strip()
+    return text if "bakeparty.co.il" in text else (text + f"\n\n🛒 להזמנות: {SITE_URL}").strip()
+
+def _channel_queue(post_id, first_only=False):
+    """Queues a post for the owner's WhatsApp. Returns "sending" (on its way now), "pending" (waits until she
+    writes to the bot), or None when nothing was queued. first_only: skip a post that was already sent."""
+    if not (_wa_configured() and whatsapp_admin_number()):
+        return None
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("UPDATE social_posts SET channel_status = 'pending', channel_at = NOW() WHERE id = %s"
+                + (" AND channel_status IS NULL" if first_only else " AND channel_status IS DISTINCT FROM 'sending'")
+                + " RETURNING id;", (post_id,))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if not ok:
+        return None
+    if _owner_on_whatsapp():
+        threading.Thread(target=_channel_flush, daemon=True).start()
+        return "sending"
+    push_to_admins("📢 פוסט מוכן לערוץ הווטסאפ", "כתבי לבוט בווטסאפ את המילה \"ערוץ\", והוא ישלח לך אותו מיד", "/admin.html#social")
+    return "pending"
+
+def _channel_send(to, caption, image_url, video_url):
+    text = _channel_text(caption)
+    in_caption = text if len(text) <= 1000 else None      # WhatsApp cuts longer captions: then the text goes separately
+    if video_url:
+        try:
+            data = social.whatsapp_video(os.path.join(IMAGES_DIR, os.path.basename(video_url)))
+        except Exception as e:
+            print(f"[CHANNEL] preparing the video failed: {e}")
+            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), "סרטון לערוץ", False, str(e)[:200])
+            return False
+        ok = send_whatsapp(to, in_caption, video=("bakeparty.mp4", data))
+    else:
+        ok = send_whatsapp(to, in_caption, image_url)
+    if ok and not in_caption:
+        ok = send_whatsapp(to, text)
+    return ok
+
+def _channel_flush():
+    """Sends the owner every post that waits for the channel, oldest first. Returns how many were sent."""
+    to, sent = whatsapp_admin_number(), 0
+    if not (to and _wa_configured()):
+        return 0
+    with _channel_lock:
+        while True:
+            # Claimed one by one, so two workers can't send the same post. A 'sending' left by a restart is retried.
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("""UPDATE social_posts SET channel_status = 'sending', channel_at = NOW() WHERE id = (
+                               SELECT id FROM social_posts
+                               WHERE (channel_status = 'pending' AND channel_at > NOW() - INTERVAL '7 days')
+                                  OR (channel_status = 'sending' AND channel_at < NOW() - INTERVAL '15 minutes')
+                               ORDER BY channel_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                           RETURNING id, caption, image_url, CASE WHEN media = 'video' THEN video_url END;""")
+            r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+            if not r:
+                return sent
+            try:
+                ok = _channel_send(to, r[1], r[2], r[3])
+            except Exception as e:
+                print(f"[CHANNEL] sending post {r[0]} failed: {e}"); ok = False
+            conn = get_conn(); cur = conn.cursor()
+            cur.execute("UPDATE social_posts SET channel_status = %s, channel_at = NOW() WHERE id = %s;", ("sent" if ok else "failed", r[0]))
+            conn.commit(); cur.close(); conn.close()
+            sent += bool(ok)
+
+@app.post("/api/admin/social/posts/{post_id}/channel")
+def admin_social_channel(post_id: int, sess: dict = Depends(require_admin)):
+    """The "to my WhatsApp, for the channel" button: sends (again) the picture or video with its text."""
+    if not (_wa_configured() and whatsapp_admin_number()):
+        raise HTTPException(status_code=400, detail="הווטסאפ של הבוט לא מוגדר (WHATSAPP_NOTIFY_TO ב-Railway)")
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT media, video_url, channel_status FROM social_posts WHERE id = %s;", (post_id,))
+    r = cur.fetchone(); cur.close(); conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="הפוסט לא נמצא")
+    if r[0] == "video" and not r[1]:
+        raise HTTPException(status_code=409, detail="הסרטון עוד לא מוכן")
+    return {"channel_status": _channel_queue(post_id) or r[2]}
 
 class SocialMediaBody(BaseModel):
     media: str
@@ -12770,10 +12867,11 @@ def _wa_upload(name, data):
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())["id"]
 
-def send_whatsapp(to, text=None, image_url=None, document=None):
+def send_whatsapp(to, text=None, image_url=None, document=None, video=None):
     """Sends one WhatsApp message from the shop's number. Returns True when Meta accepted it.
     to: a phone number in any format (054-..., +972...); text: the message (the caption with a photo or file);
-    image_url: a photo on the site (/images/...) or a full https link; document: (file name, bytes), e.g. a ZIP.
+    image_url: a photo on the site (/images/...) or a full https link; document: (file name, bytes), e.g. a ZIP;
+    video: (file name, bytes), an MP4 up to 16MB (see social.whatsapp_video).
     Meta lets a business write first only within 24 hours of that person's last message to the number;
     outside that window this returns False (logged in the notification log), so keep email / push as well."""
     to = _wa_number(to)
@@ -12785,15 +12883,17 @@ def send_whatsapp(to, text=None, image_url=None, document=None):
                     "הוואטסאפ לא מוגדר בשרת: חסר ב-Railway " + " ו-".join(missing))
         return False
     url = f"{WA_GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
-    if document:
+    if document or video:
+        name, data = document or video
         try:
-            media_id = _wa_upload(document[0], document[1])
+            media_id = _wa_upload(name, data)
         except Exception as e:
             detail = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
-            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), document[0], False, detail)
+            _log_notify("whatsapp", to[-4:].rjust(len(to), "•"), name, False, detail)
             return False
-        body = {"messaging_product": "whatsapp", "to": to, "type": "document",
-                "document": {"id": media_id, "filename": document[0], **({"caption": text[:1000]} if text else {})}}
+        kind = "document" if document else "video"
+        body = {"messaging_product": "whatsapp", "to": to, "type": kind,
+                kind: {"id": media_id, **({"filename": name} if document else {}), **({"caption": text[:1000]} if text else {})}}
     elif image_url:
         body = {"messaging_product": "whatsapp", "to": to, "type": "image",
                 "image": {"link": SITE_URL + image_url if image_url.startswith("/") else image_url, **({"caption": text[:1000]} if text else {})}}
@@ -12827,6 +12927,10 @@ def _wa_user_for(number):
 
 def _wa_handle(msg):
     number = _wa_number(msg.get("from"))
+    if number and number == whatsapp_admin_number() and ((msg.get("text") or {}).get("body") or "").strip(" .!?\"'") in _CHANNEL_WORDS:
+        if not _channel_flush():
+            send_whatsapp(number, "אין כרגע פוסט שמחכה לערוץ 🙂 אפשר לשלוח כל פוסט מהפאנל ← רשתות חברתיות ← 📢 לערוץ הווטסאפ.")
+        return
     user = _wa_user_for(number)
     if not user:
         print(f"[WHATSAPP] message from a number that isn't a staff account (…{number[-4:]}), ignored")
@@ -12981,6 +13085,11 @@ async def whatsapp_webhook(request: Request):
                             user = _pc_wa_skipped.pop(n, None) if _pc_wa_inflight[n] == 0 else None
                         if user:
                             _pc_schedule(user, "whatsapp")    # the check a text skipped while it was downloading
+            if whatsapp_admin_number() in {_wa_number(m.get("from")) for m in msgs}:
+                try:
+                    _channel_flush()                              # she wrote, so posts waiting for the channel can go out
+                except Exception as e:
+                    print(f"[CHANNEL] sending the waiting posts failed: {e}")
         threading.Thread(target=run, daemon=True).start()
     return {"ok": True}
 
@@ -13053,6 +13162,120 @@ def serve_logo_web():
 def serve_logo():
     # Old links and social previews point here; serve the optimized logo
     return FileResponse(os.path.join(STATIC_DIR, "logo-web.jpg"), headers={"Cache-Control": "public, max-age=604800"})
+
+# --- Links page (/links): one address for the bio of every social network ---
+# Shown as saved in the admin panel; an empty value hides the button.
+LINKS_DEFAULTS = {
+    "facebook": "",     # empty until saved: filled from the connected Meta page (see _links_find_facebook)
+    "instagram": "https://www.instagram.com/bake.and.party/",
+    "tiktok": "https://www.tiktok.com/@bakeparty6",
+    "whatsapp_channel": "https://whatsapp.com/channel/0029Vb9XfHd9RZAggsO6hb3D",
+}
+_LINK_HOSTS = {"facebook": ("facebook.com", "fb.com"), "instagram": ("instagram.com",), "tiktok": ("tiktok.com",),
+               "whatsapp_channel": ("whatsapp.com",)}
+_LINK_NAMES = {"facebook": "פייסבוק", "instagram": "אינסטגרם", "tiktok": "טיקטוק", "whatsapp_channel": "ערוץ הוואטסאפ"}
+_links_fb_tried = 0.0
+
+def _links_find_facebook():
+    """Saves the address of the connected Facebook page, once, unless the owner has already set one."""
+    try:
+        url = f"https://www.facebook.com/{social.find_accounts()['page_id']}"
+        conn = get_conn(); cur = conn.cursor()
+        cur.execute("INSERT INTO settings (key, value) VALUES ('link_facebook', %s) ON CONFLICT (key) DO NOTHING;", (url,))
+        conn.commit(); cur.close(); conn.close()
+    except Exception as e:
+        print(f"[LINKS] facebook page lookup failed: {e}")
+
+def _get_links():
+    global _links_fb_tried
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT key, value FROM settings WHERE key = ANY(%s);", ([f"link_{k}" for k in LINKS_DEFAULTS],))
+    data = dict(cur.fetchall()); cur.close(); conn.close()
+    if "link_facebook" not in data and social.meta_token() and time_module.time() - _links_fb_tried > 600:
+        _links_fb_tried = time_module.time()
+        threading.Thread(target=_links_find_facebook, daemon=True).start()    # never keeps a visitor waiting for Meta
+    return {k: data.get(f"link_{k}", d) for k, d in LINKS_DEFAULTS.items()}
+
+class LinksBody(BaseModel):
+    facebook: str = ""
+    instagram: str = ""
+    tiktok: str = ""
+    whatsapp_channel: str = ""
+
+@app.get("/api/admin/links")
+def admin_get_links(sess: dict = Depends(require_admin)):
+    links = _get_links()
+    if not links["facebook"] and social.meta_token():
+        _links_find_facebook()      # here we do wait, so the form shows the address it found
+        links = _get_links()
+    return links
+
+@app.put("/api/admin/links")
+def admin_save_links(body: LinksBody, sess: dict = Depends(require_admin)):
+    vals = {}
+    for k, hosts in _LINK_HOSTS.items():
+        v = getattr(body, k).strip()
+        if v:
+            if "://" not in v:
+                v = "https://" + v
+            try:
+                u = urllib.parse.urlsplit(v); host = (u.hostname or "").lower()
+            except ValueError:
+                u = None; host = ""
+            if not u or u.scheme not in ("http", "https") or not any(host == h or host.endswith("." + h) for h in hosts):
+                raise HTTPException(status_code=400, detail=f"הקישור של {_LINK_NAMES[k]} לא נראה תקין. צריך להעתיק את הכתובת המלאה.")
+        vals[k] = v
+    conn = get_conn(); cur = conn.cursor()
+    for k, v in vals.items():
+        # A Facebook address that was never found isn't "hidden on purpose": keep looking for it
+        if v or k != "facebook" or _setting_get(cur, "link_facebook") is not None:
+            _setting_set(cur, f"link_{k}", v)
+    conn.commit(); cur.close(); conn.close()
+    return vals
+
+_LINK_ICONS = {
+    "site": "M12 2 3 6v2h18V6zM4 10v11h7v-6h5v6h4V10zm3 3h2v3H7z",
+    "whatsapp": "M16.005 3C9.377 3 4 8.373 4 15c0 2.34.68 4.523 1.86 6.36L4 29l7.84-1.83A11.93 11.93 0 0 0 16.005 27C22.633 27 28 21.627 28 15S22.633 3 16.005 3zm0 21.7c-1.94 0-3.75-.53-5.31-1.45l-.38-.22-4.65 1.09 1.11-4.53-.25-.4A9.63 9.63 0 0 1 6.3 15c0-5.36 4.36-9.7 9.7-9.7 5.36 0 9.7 4.34 9.7 9.7 0 5.36-4.34 9.7-9.7 9.7zm5.32-7.27c-.29-.15-1.72-.85-1.99-.95-.27-.1-.46-.15-.66.15-.2.29-.76.95-.93 1.15-.17.2-.34.22-.63.07-.29-.15-1.22-.45-2.32-1.43-.86-.76-1.44-1.71-1.6-2-.17-.29-.02-.45.13-.6.13-.13.29-.34.44-.51.15-.17.2-.29.29-.49.1-.2.05-.37-.02-.51-.07-.15-.66-1.59-.9-2.18-.24-.57-.48-.5-.66-.51-.17-.01-.37-.01-.56-.01-.2 0-.51.07-.78.37-.27.29-1.02 1-1.02 2.43 0 1.43 1.05 2.81 1.19 3 .15.2 2.06 3.14 5 4.4.7.3 1.24.48 1.67.62.7.22 1.34.19 1.84.12.56-.08 1.72-.7 1.97-1.38.24-.68.24-1.26.17-1.38-.07-.13-.26-.2-.55-.35z",
+    "channel": "M3 10v4h3l9 5V5L6 10zm15-1.5v7a4 4 0 0 0 0-7z",
+    "instagram": "M7.5 2h9A5.5 5.5 0 0 1 22 7.500v9a5.500 5.500 0 0 1-5.500 5.500h-9A5.500 5.500 0 0 1 2 16.500v-9A5.500 5.500 0 0 1 7.500 2zm0 2A3.500 3.500 0 0 0 4 7.500v9A3.500 3.500 0 0 0 7.500 20h9a3.500 3.500 0 0 0 3.500-3.500v-9A3.500 3.500 0 0 0 16.500 4zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm5.200-3.400a1.200 1.200 0 1 1 0 2.400 1.200 1.200 0 0 1 0-2.400z",
+    "facebook": "M13.500 22v-8.500h2.900l.5-3.500h-3.400V7.800c0-1 .4-1.800 1.900-1.800H17V2.900A20 20 0 0 0 14.500 2.700c-2.600 0-4.400 1.600-4.400 4.500V10H7.200v3.500h2.900V22z",
+    "tiktok": "M16.500 2h-3.400v13.400a2.700 2.700 0 1 1-2.700-2.700c.3 0 .5 0 .8.1V9.300a6.200 6.200 0 1 0 5.300 6.100V8.600A7.600 7.600 0 0 0 21 10V6.600A4.500 4.500 0 0 1 16.500 2z",
+    "mail": "M3 5h18a1 1 0 0 1 1 1v.700l-10 6-10-6V6a1 1 0 0 1 1-1zm-1 4v9a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1V9l-10 6z",
+}
+
+def _links_items():
+    c, l = _get_contact(), _get_links()
+    ig = re.search(r"instagram\.com/([\w.]+)", l["instagram"]); tt = re.search(r"tiktok\.com/(@[\w.]+)", l["tiktok"])
+    wa = re.sub(r"\D", "", c["whatsapp"] or "")
+    items = [   # icon, color, title, subtitle, address
+        ("site", "", "לאתר ולכל המוצרים", "הזמנה מראש ואיסוף מהחנות", "/"),
+        ("whatsapp", "#1FAF55", "וואטסאפ", "שאלות? כתבו לנו", f"https://wa.me/{wa}" if wa else ""),
+        ("channel", "#128C7E", "ערוץ הוואטסאפ", "מוצרים חדשים ורעיונות לאפייה", l["whatsapp_channel"]),
+        ("instagram", "#C13584", "אינסטגרם", "@" + ig.group(1) if ig else "", l["instagram"]),
+        ("facebook", "#1877F2", "פייסבוק", "Bake & Party", l["facebook"]),
+        ("tiktok", "#111111", "טיקטוק", tt.group(1) if tt else "", l["tiktok"]),
+        ("mail", "#8A5A6A", "מייל", c["email"], f"mailto:{c['email']}" if c["email"] else ""),
+    ]
+    return [i for i in items if i[4]]
+
+@app.get("/links")
+@app.get("/links.html")
+def serve_links():
+    rows = []
+    for icon, color, title, sub, url in _links_items():
+        box = "0 0 32 32" if icon == "whatsapp" else "0 0 24 24"
+        attrs = ' class="main"' if icon == "site" else ' target="_blank" rel="noopener"' if url.startswith("http") else ""
+        rows.append(f'    <li><a href="{_e(url)}"{attrs}><span class="ic" style="--c:{color or "#fff"}"><svg viewBox="{box}" aria-hidden="true">'
+                    f'<path fill-rule="evenodd" d="{_LINK_ICONS[icon]}"/></svg></span><span class="tx"><b>{_e(title)}</b>'
+                    + (f'<span><bdi>{_e(sub)}</bdi></span>' if sub else "") + "</span></a></li>")
+    c = _get_contact()
+    with open(os.path.join(STATIC_DIR, "links.html"), encoding="utf-8") as f:
+        page = f.read()
+    for key, val in (("SITE_URL", SITE_URL), ("ADDRESS", c["address"]), ("PHONE", c["phone"]),
+                     ("TEL", "tel:" + re.sub(r"[^0-9+]", "", c["phone"] or "")),
+                     ("MAP", "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(c["address"] or ""))):
+        page = page.replace("{{" + key + "}}", _e(val))
+    return HTMLResponse(page.replace("{{LINKS}}", "\n".join(rows)), headers=_NO_CACHE_HTML)
 
 @app.get("/privacy")
 @app.get("/privacy.html")
