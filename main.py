@@ -12852,7 +12852,8 @@ def _owner_alert(text, subject):
 
 # Dad's bot for messages to customers: another number, on the same webhook address
 import broadcast
-broadcast.setup(get_conn=get_conn, request=_wa_request, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL)
+broadcast.setup(get_conn=get_conn, request=_wa_request, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL,
+                shop=_get_contact)
 
 async def _broadcast_loop():
     import asyncio

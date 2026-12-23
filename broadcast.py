@@ -9,6 +9,9 @@ There are two kinds of messages:
   needs no agreement in advance. Its text is fixed, with no offer and no link, so it can never turn into an ad.
 - A promotion, with whatever he writes, only to people who agreed to get promotions (Israeli Communications Law, section 30A).
 
+A customer who writes to the bot gets one automatic answer a day, and the manager gets what they wrote. The bot never
+writes first by itself.
+
 Same webhook address as the product bot. Off until these are set in Railway:
   BROADCAST_PHONE_NUMBER_ID  the Phone number ID of this bot's own number
   BROADCAST_OWNERS           who may send, e.g. "0541234567,0529876543"
@@ -60,7 +63,6 @@ SCHEMA = """
         consent_at     TIMESTAMPTZ,
         batch          TEXT,                              -- the message this contact was shared in
         wa_user_id     TEXT,                              -- WhatsApp's id, for people who hide their number
-        replied_at     TIMESTAMPTZ,
         created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE TABLE IF NOT EXISTS broadcast_campaigns (
@@ -101,10 +103,10 @@ _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time
 _deps = {}
 
 
-def setup(get_conn, request, number, log, alert, site):
+def setup(get_conn, request, number, log, alert, site, shop):
     """get_conn: a new database connection. request(method, url, body, token=): a Graph API call. number: phone -> digits.
-    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://..."""
-    _deps.update(get_conn=get_conn, request=request, number=number, log=log, alert=alert, site=site)
+    log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://... shop(): the shop's phone and address."""
+    _deps.update(get_conn=get_conn, request=request, number=number, log=log, alert=alert, site=site, shop=shop)
     with _Db() as cur:
         cur.execute(SCHEMA)
 
@@ -587,7 +589,23 @@ def _owner_button(owner, bid):
 _OUT = re.compile(r"הסר|הסיר|תסיר|להסיר|תוריד|הורד|תפסיק|הפסיק|לא רוצה|לא מעוני|stop|unsubscribe|remove", re.I)
 
 
-def _customer(phone, text):
+_answered = {}                    # customer -> when they last got the automatic answer
+_forwarded = {}                   # customer -> [when, how many messages were passed on since]
+
+
+def _pass_on(phone, name, text):
+    """Nobody reads this number's chats, so the manager gets what the customer wrote (up to 5 messages a day from each)."""
+    now = time.time()
+    f = _forwarded.get(phone)
+    if not f or now - f[0] > 86400:
+        f = _forwarded[phone] = [now, 0]
+    f[1] += 1
+    if f[1] <= 5:
+        _deps["alert"](f"💬 {name or 'לקוח'} כתב לבוט ההודעות:\n{(text or 'תמונה או הקלטה')[:500]}\n\nלענות מהוואטסאפ שלך: https://wa.me/{phone}",
+                       "לקוח כתב לבוט ההודעות")
+
+
+def _customer(phone, text, name=None):
     if _OUT.search(text or ""):
         _remove(phone, "הלקוח ביקש הסרה בהודעה")
         return _say(phone, "הוסרת מהרשימה ולא יישלחו אליך עוד הודעות. אפשר לחזור בכל רגע במילה: הצטרפות")
@@ -598,12 +616,15 @@ def _customer(phone, text):
                            ON CONFLICT (phone) DO UPDATE SET consent = 'yes', consent_source = EXCLUDED.consent_source, consent_at = NOW();""",
                         (phone, "הלקוח נרשם בעצמו: " + clean))
         return _say(phone, "נרשמת לעדכונים ומבצעים מ-Bake & Party 🎉\nלהסרה בכל רגע כותבים: הסר")
-    with _Db() as cur:                                    # anything else: one answer a day, so it never turns into a loop
-        cur.execute("""UPDATE broadcast_contacts SET replied_at = NOW() WHERE phone = %s
-                       AND (replied_at IS NULL OR replied_at < NOW() - INTERVAL '24 hours') RETURNING phone;""", (phone,))
-        hit = cur.fetchone()
-    if hit:
-        _say(phone, "תודה על ההודעה! המספר הזה רק שולח עדכונים, ולא קוראים כאן הודעות. לשאלות ולהזמנות: bakeparty.co.il\nלהסרה מהרשימה כותבים: הסר")
+    now = time.time()                                     # anything else: one answer a day, so it never nags or loops
+    for p in [p for p, t in _answered.items() if now - t > 86400]:
+        _answered.pop(p, None)
+    if phone not in _answered:
+        _answered[phone] = now
+        shop = _deps["shop"]()
+        _say(phone, "היי, כאן Bake & Party 🎂 תודה שכתבת לנו! העברנו את ההודעה, ונחזור אליך.\n\n"
+                    f"📍 {shop['address']}\n📞 {shop['phone']}\n🛒 מוצרים ושעות פתיחה: {_deps['site']}")
+    _pass_on(phone, name, text)
 
 
 # --- Webhook ---
@@ -627,8 +648,9 @@ def handle_value(value, messages):
             phone = _sender(p.get("wa_id"), p.get("user_id"))
             if phone:
                 _safely(_remove, phone, "עצר הודעות פרסום בהגדרות וואטסאפ")
+    names = {c.get("wa_id"): (c.get("profile") or {}).get("name") for c in value.get("contacts") or []}
     for m in messages:
-        _safely(_handle_message, m)
+        _safely(_handle_message, m, names.get(m.get("from")))
 
 
 def _save_number(number):
@@ -656,14 +678,14 @@ def _sender(number, user_id):
     return r[0] if r else ""
 
 
-def _handle_message(m):
+def _handle_message(m, name=None):
     phone = _sender(m.get("from"), m.get("from_user_id"))
     if not phone:
         return _deps["log"]("whatsapp", "בוט ההודעות", "הודעה ממספר מוסתר", False, "לא ידוע מי כתב, ולכן לא טופל")
     kind = m.get("type")
     text = (m.get("text") or {}).get("body") if kind == "text" else (m.get("button") or {}).get("text") if kind == "button" else ""
     if phone not in owners():
-        return _customer(phone, text)
+        return None if kind in ("reaction", "system") else _customer(phone, text, name)
     if kind == "contacts":
         people = [((c.get("name") or {}).get("formatted_name"), [p.get("wa_id") or p.get("phone") for p in c.get("phones") or []])
                   for c in m.get("contacts") or []]
