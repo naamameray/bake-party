@@ -345,7 +345,7 @@ try:
         CREATE TABLE IF NOT EXISTS social_posts (
             id           SERIAL PRIMARY KEY,
             created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            origin       TEXT NOT NULL DEFAULT 'manual',      -- auto (daily) / manual
+            origin       TEXT NOT NULL DEFAULT 'manual',      -- auto (daily) / manual / review (a customer's kind words)
             status       TEXT NOT NULL DEFAULT 'draft',       -- draft, publishing, published, partial, failed, skipped, replaced
             topic        TEXT,
             product_ids  INT[] NOT NULL DEFAULT '{}',
@@ -10288,7 +10288,8 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
     if media is None:
         media = "video" if today.weekday() in st["video_days"] and social.gemini_key() else "image"
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE social_posts SET status = 'replaced' WHERE status = 'draft';")
+    # A customer's review waits for her own approval: the daily draft doesn't push it out
+    cur.execute("UPDATE social_posts SET status = 'replaced' WHERE status = 'draft' AND origin <> 'review';")
     cur.execute(f"""INSERT INTO social_posts (origin, topic, product_ids, caption, hashtags, image_url, note, design, media)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'image') RETURNING id;""",
                 (origin, post["topic"][:200], post["product_ids"], post["caption"], " ".join(post["hashtags"]),
@@ -10517,6 +10518,61 @@ def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_adm
     except Exception as e:
         import traceback; traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"שגיאה לא צפויה ביצירת הטיוטה ({type(e).__name__}: {str(e)[:120]})")
+
+REVIEW_TAGS = "#לקוחותמפרגנים #לקוחותמרוצים #אפייה #עוגותמעוצבות #עוגתיוםהולדת #בייקאנדפארטי #גבעתשמואל"
+
+def _review_caption(quote):
+    return (f"💗 לקוחות מפרגנים 💗\n\n\"{quote}\"\n\nאין כמו הודעה כזאת לעשות לנו את היום. תודה רבה! 🥰\n"
+            "הכנתם משהו עם מוצרים שלנו? שלחו לנו תמונה 📸")
+
+def _ready_post_image(im):
+    """A picture that was already designed goes up as it is. Instagram takes only 4:5 to 1.91:1: others get margins."""
+    from PIL import Image
+    im.thumbnail((1440, 1800))
+    w, h = im.size
+    nw, nh = max(w, -(-h * 4 // 5)), max(h, -(-w * 100 // 191))
+    if (nw, nh) != (w, h):
+        bg = Image.new("RGB", (nw, nh), (255, 255, 255)); bg.paste(im, ((nw - w) // 2, (nh - h) // 2)); im = bg
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=93)
+    return buf.getvalue()
+
+@app.post("/api/admin/social/review")
+def admin_social_review(quote: str = Form(""), name: str = Form(""), caption: str = Form(""), theme: str = Form("pink"),
+                        ready: bool = Form(False), files: List[UploadFile] = File([]), sess: dict = Depends(require_admin)):
+    """A "happy customers" draft: a customer's own words and photos (up to 2), designed in the store's style.
+    ready: the uploaded picture is already designed and is used as it is. Published only after approval, like any draft."""
+    from PIL import Image, ImageOps
+    quote, caption = quote.strip()[:900], caption.strip()[:2100]
+    if not (caption if ready else quote):
+        raise HTTPException(status_code=400, detail="צריך לכתוב את טקסט הפוסט" if ready else "צריך להדביק את ההודעה של הלקוח/ה")
+    photos = []
+    for f in files[:1 if ready else 2]:
+        data = f.file.read(MAX_IMAGE_BYTES * 2 + 1)
+        try:
+            if len(data) > MAX_IMAGE_BYTES * 2 or not _image_kind(data):
+                raise ValueError("not an image")
+            photos.append(ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="צריך תמונה (עד 16MB)")
+    if ready and not photos:
+        raise HTTPException(status_code=400, detail="צריך לבחור את התמונה המוכנה")
+    try:
+        jpg = _ready_post_image(photos[0]) if ready else social.compose_review(
+            photos, os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"), quote, name, theme)
+    except social.SocialError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    fname = f"social-{uuid.uuid4().hex}.jpg"
+    with open(os.path.join(IMAGES_DIR, fname), "wb") as out:
+        out.write(jpg)
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""INSERT INTO social_posts (origin, topic, caption, hashtags, image_url, media)
+                   VALUES ('review', 'לקוחות מפרגנים', %s, %s, %s, 'image') RETURNING id;""",
+                (caption or _review_caption(quote), REVIEW_TAGS, f"/images/{fname}"))
+    pid = cur.fetchone()[0]
+    cur.execute(_SOCIAL_SELECT + " WHERE id = %s;", (pid,))
+    row = _social_post_row(cur.fetchone())
+    conn.commit(); cur.close(); conn.close()
+    return row
 
 @app.post("/api/admin/social/posts/{post_id}/regenerate")
 def admin_social_regenerate(post_id: int, body: SocialNoteBody, sess: dict = Depends(require_admin)):

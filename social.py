@@ -328,14 +328,10 @@ def _paste_rot(canvas, im, cx, cy, angle):
     canvas.alpha_composite(im, (int(cx - im.width / 2), int(cy - im.height / 2)))
 
 
-def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None, **_):
-    """A designed 1080x1350 post: occasion colours with confetti, a big Hebrew headline, the products
-    on white cards (or the owner's own photo), a sticker, and the store strip with the logo at the bottom."""
-    import random
-    from PIL import Image, ImageDraw, ImageOps
-    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
-    rnd = random.Random(seed if seed is not None else headline)
-    # background: vertical gradient + confetti
+def _backdrop(top, bottom, confetti, rnd):
+    """The post's background: a vertical gradient with confetti."""
+    import math
+    from PIL import Image, ImageDraw
     canvas = Image.new("RGBA", (W, H))
     grad = Image.linear_gradient("L").resize((W, H))
     canvas.paste(Image.composite(Image.new("RGB", (W, H), bottom), Image.new("RGB", (W, H), top), grad).convert("RGBA"))
@@ -345,11 +341,41 @@ def compose_image(photo_paths, logo_path, headline="", subline="", badge="", the
         c = rnd.choice(confetti) + (rnd.randint(110, 220),)
         if rnd.random() < 0.55:          # sprinkle
             L, ang = rnd.randint(14, 30), rnd.random() * 3.14
-            import math
             dx, dy = math.cos(ang) * L / 2, math.sin(ang) * L / 2
             d.line((x - dx, y - dy, x + dx, y + dy), fill=c, width=8)
         else:
             r = rnd.randint(4, 10); d.ellipse((x - r, y - r, x + r, y + r), fill=c)
+    return canvas
+
+
+def _store_strip(canvas, logo_path, accent):
+    """The store strip with the logo at the bottom of a post."""
+    from PIL import Image, ImageDraw, ImageOps
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle((40, 1190, W - 40, 1310), radius=60, fill=accent + (255,))
+    try:
+        ls = 150
+        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
+        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
+        lx, ly = W - 40 - ls - 10, 1250 - ls // 2
+        d.ellipse((lx - 8, ly - 8, lx + ls + 8, ly + ls + 8), fill=(255, 255, 255, 255))
+        canvas.paste(logo, (lx, ly), mask)
+    except Exception:
+        lx = W - 60
+    tx = (40 + lx) // 2
+    d.text((tx, 1215), "Bake & Party", font=_font(True, 44), fill=(255, 255, 255, 255), anchor="ma")
+    _draw_rtl(d, (tx, 1266), "יוני נתניהו 25, גבעת שמואל · הזמנה באתר לאיסוף", _font(False, 30), (255, 255, 255, 235))
+
+
+def compose_image(photo_paths, logo_path, headline="", subline="", badge="", theme="pink", own_photo=False, seed=None, **_):
+    """A designed 1080x1350 post: occasion colours with confetti, a big Hebrew headline, the products
+    on white cards (or the owner's own photo), a sticker, and the store strip with the logo at the bottom."""
+    import random
+    from PIL import Image, ImageDraw, ImageOps
+    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
+    rnd = random.Random(seed if seed is not None else headline)
+    canvas = _backdrop(top, bottom, confetti, rnd)
+    d = ImageDraw.Draw(canvas)
     # headline + subline
     y = 70
     if headline:
@@ -421,22 +447,80 @@ def compose_image(photo_paths, logo_path, headline="", subline="", badge="", the
             _draw_rtl(sd, (10 + r, ty), ln, f, (255, 255, 255, 255)); ty += lh
         _paste_rot(canvas, stick, bx, by + r, 12)
         d = ImageDraw.Draw(canvas)
-    # bottom strip
-    d.rounded_rectangle((40, 1190, W - 40, 1310), radius=60, fill=accent + (255,))
-    try:
-        ls = 150
-        logo = ImageOps.fit(Image.open(logo_path).convert("RGB"), (ls, ls))
-        mask = Image.new("L", (ls, ls), 0); ImageDraw.Draw(mask).ellipse((0, 0, ls, ls), fill=255)
-        lx, ly = W - 40 - ls - 10, 1250 - ls // 2
-        d.ellipse((lx - 8, ly - 8, lx + ls + 8, ly + ls + 8), fill=(255, 255, 255, 255))
-        canvas.paste(logo, (lx, ly), mask)
-    except Exception:
-        lx = W - 60
-    tx = (40 + lx) // 2
-    d.text((tx, 1215), "Bake & Party", font=_font(True, 44), fill=(255, 255, 255, 255), anchor="ma")
-    _draw_rtl(d, (tx, 1266), "יוני נתניהו 25, גבעת שמואל · הזמנה באתר לאיסוף", _font(False, 30), (255, 255, 255, 235))
+    _store_strip(canvas, logo_path, accent)
     buf = io.BytesIO()
     canvas.convert("RGB").save(buf, "JPEG", quality=90, optimize=True)
+    return buf.getvalue()
+
+
+def _plain(text):
+    """The text without emojis (the font has none: they'd be printed as empty boxes)."""
+    import re
+    return re.sub(r"[^\u0000-\u024F\u0590-\u05FF\u2010-\u2027\u20AA]", "", text or "")
+
+
+def _heart(d, cx, cy, r, fill):
+    h = r / 2
+    d.ellipse((cx - r, cy - r * 0.8, cx, cy + r * 0.2), fill=fill)
+    d.ellipse((cx, cy - r * 0.8, cx + r, cy + r * 0.2), fill=fill)
+    d.polygon([(cx - r * 0.93, cy), (cx - h, cy - h * 0.4), (cx + h, cy - h * 0.4), (cx + r * 0.93, cy), (cx, cy + r)], fill=fill)
+
+
+def compose_review(photos_in, logo_path, quote, name="", theme="pink", headline="לקוחות מפרגנים"):
+    """A designed 1080x1350 "happy customers" post: the customer's photos (up to 2: paths or images) and
+    her own words, word for word (without emojis), in a speech bubble."""
+    import random
+    from PIL import Image, ImageDraw, ImageOps
+    top, bottom, accent, dark, confetti = THEMES.get(theme) or THEMES["pink"]
+    photos = []
+    for p in photos_in[:2]:
+        photos.append(p if isinstance(p, Image.Image) else ImageOps.exif_transpose(Image.open(p)).convert("RGB"))
+    # the words: as big as fits. Line breaks in the message are kept.
+    probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    paras = [" ".join(p.split()) for p in _plain(quote).splitlines() if p.strip()]
+    if not any(paras):
+        raise SocialError("חסרות המילים של הלקוח/ה")
+    max_h = 300 if photos else 640
+    for size in ((44, 40, 36, 32, 28) if photos else (64, 58, 52, 46, 40, 36, 32)):
+        f = _font(True, size); lh = int(size * 1.3)
+        lines = [ln for p in paras for ln in (_wrap(probe, p, f, W - 240, 99) or [p])]
+        if lh * len(lines) <= max_h:
+            break
+    else:
+        raise SocialError("ההודעה ארוכה מדי לתמונה. כדאי לקצר אותה למשפטים הכי יפים.")
+    name = " ".join(_plain(name).split())[:30]
+    bub_h = lh * len(lines) + 76 + (50 if name else 0)
+    bub_bot = 1140 if photos else 700 + bub_h // 2
+    bub_top = bub_bot - bub_h
+
+    canvas = _backdrop(top, bottom, confetti, random.Random(quote))
+    d = ImageDraw.Draw(canvas)
+    f_h = _font(True, 100)
+    _draw_rtl(d, (W // 2 + 4, 55), headline, f_h, (255, 255, 255, 200))
+    _draw_rtl(d, (W // 2, 50), headline, f_h, dark + (255,))
+    for i in (-1, 0, 1):
+        _heart(d, W // 2 + i * 62, 202, 27 if i == 0 else 20, (224, 82, 118, 255))
+    if photos:
+        a_top, a_bot = 250, bub_top + 24            # the bubble overlaps the bottom of the photo a little
+        ph = a_bot - a_top
+        if len(photos) == 1:
+            pw = int(max(620, min(W - 160, ph * photos[0].width / photos[0].height)))
+            _paste_rot(canvas, _card(photos[0], pw, ph), W // 2, a_top + ph / 2, 0)
+        else:
+            _paste_rot(canvas, _card(photos[1], 460, ph), W // 2 - 242, a_top + ph / 2, 0)
+            _paste_rot(canvas, _card(photos[0], 460, ph), W // 2 + 242, a_top + ph / 2, 0)
+    bubble = _card(Image.new("RGB", (8, 8), (255, 255, 255)), W - 140, bub_h, radius=56)
+    _paste_rot(canvas, bubble, W // 2, bub_top + bub_h / 2, 0)
+    d = ImageDraw.Draw(canvas)
+    d.polygon([(W - 200, bub_bot - 2), (W - 130, bub_bot - 2), (W - 130, bub_bot + 36)], fill=(255, 255, 255, 255))
+    y = bub_top + 34
+    for ln in lines:
+        _draw_rtl(d, (W // 2, y), ln, f, dark + (255,)); y += lh
+    if name:
+        _draw_rtl(d, (W // 2, y + 6), name, _font(False, 34), accent + (255,))
+    _store_strip(canvas, logo_path, accent)
+    buf = io.BytesIO()
+    canvas.convert("RGB").save(buf, "JPEG", quality=92, optimize=True)
     return buf.getvalue()
 
 

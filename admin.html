@@ -651,6 +651,24 @@
                     <p id="soc-msg" style="font-weight:bold; margin:6px 0 0;"></p>
                 </div>
                 <div class="card">
+                    <h2>💗 לקוחות מפרגנים</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">לקוח/ה שלחו הודעה יפה? מדביקים אותה כאן עם התמונות, ומקבלים פוסט מעוצב לפייסבוק, לאינסטגרם ולווטסאפ. מפרסמים רק מה שהלקוח/ה אישרו.</p>
+                    <div id="soc-reviews"></div>
+                    <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="rvp-ready" style="width:auto; margin:0;"> התמונה כבר מעוצבת, להעלות אותה כמו שהיא</label>
+                    <div id="rvp-design">
+                        <textarea id="rvp-quote" rows="3" placeholder="ההודעה של הלקוח/ה, מילה במילה" style="width:100%;"></textarea>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <input id="rvp-name" placeholder="שם שיופיע בתמונה (לא חובה)" style="flex:1; min-width:180px; margin:0;">
+                            <select id="rvp-theme" style="width:auto; margin:0;"><option value="pink">🌸 ורוד</option><option value="blue">💙 כחול</option><option value="gold">✨ זהב</option><option value="green">🌿 ירוק</option><option value="purple">💜 סגול</option></select>
+                        </div>
+                    </div>
+                    <textarea id="rvp-caption" rows="4" placeholder="טקסט הפוסט (לא חובה: אם ריק, נכתב לבד סביב ההודעה)" style="width:100%; margin-top:8px;"></textarea>
+                    <label style="font-size:0.85em;">תמונות (עד 2)</label>
+                    <input type="file" id="rvp-files" accept="image/*" multiple>
+                    <button class="btn" type="button" id="rvp-go" style="max-width:220px; margin-top:8px;">💗 צור פוסט</button>
+                    <p id="rvp-msg" style="font-weight:bold; margin:6px 0 0;"></p>
+                </div>
+                <div class="card">
                     <h2>📜 היסטוריה</h2>
                     <div id="soc-history">טוען...</div>
                 </div>
@@ -2335,6 +2353,7 @@
         // ----- Social media: daily post drafts -----
         const SOC_ST = { draft: ['📝 מחכה לאישור', '#c77700'], publishing: ['⏳ מפרסם...', '#c77700'], published: ['✓ פורסם', 'var(--ok)'],
             partial: ['⚠️ פורסם חלקית', '#c62828'], failed: ['✗ הפרסום נכשל', '#c62828'], skipped: ['דולג', '#888'] };
+        const SOC_OPEN = ['draft', 'failed', 'partial', 'publishing'];
         let socData = null;
         async function socCall(url, method = 'POST', body) {
             const r = await fetch(API + url, { method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined });
@@ -2367,11 +2386,13 @@
             if (!socData.meta_token) warn.push('⚠️ עוד לא הוגדר META_SYSTEM_USER_TOKEN ב-Railway (אפשר ליצור טיוטות, אבל לא לפרסם)');
             if (socData.upcoming.length) warn.push('🗓️ בקרוב: ' + socData.upcoming.map(([n, d]) => `${n} (${d ? 'בעוד ' + d + ' ימים' : 'היום'})`).join(', '));
             document.getElementById('soc-status').innerHTML = warn.map(escHtml).join('<br>');
-            const draft = socData.posts.find(p => ['draft', 'failed', 'partial', 'publishing'].includes(p.status));
+            const draft = socData.posts.find(p => p.origin !== 'review' && SOC_OPEN.includes(p.status));
             renderSocDraft(draft);
+            const reviews = socData.posts.filter(p => p.origin === 'review' && SOC_OPEN.includes(p.status));
+            renderSocReviews(reviews);
             document.getElementById('soc-badge').textContent = draft && draft.status === 'draft' ? '🔴' : '';
             const hist = document.getElementById('soc-history');
-            const done = socData.posts.filter(p => p !== draft);
+            const done = socData.posts.filter(p => p !== draft && !reviews.includes(p));
             hist.innerHTML = done.length ? '' : '<p style="color:var(--muted);">עוד אין פוסטים.</p>';
             done.forEach(p => {
                 const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
@@ -2380,7 +2401,9 @@
                 el.innerHTML = `<img src="${escHtml(p.image_url || '')}" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:8px; flex:none;">
                     <div style="flex:1; min-width:0; font-size:0.9em;"><b style="color:${col};">${lbl}</b> · ${p.media === 'video' ? '🎬 ' : ''}${new Date(p.created_at).toLocaleDateString('he-IL')} · ${escHtml(p.topic || '')}
                     <div style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(p.caption)}</div>
-                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}</div>`;
+                    ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}${p.origin === 'review' && p.status !== 'skipped' ? `<a href="#" class="soc-h-wa">💬 לווטסאפ</a> <span class="soc-h-wamsg" style="color:var(--muted);"></span>` : ''}</div>`;
+                const hw = el.querySelector('.soc-h-wa');
+                if (hw) hw.onclick = ev => { ev.preventDefault(); socShareImage(p, el.querySelector('.soc-h-wamsg'), p.caption); };
                 const hs = el.querySelector('.soc-h-share');
                 if (hs) hs.onclick = ev => { ev.preventDefault(); socShareVideo(p, hs, el.querySelector('.soc-h-msg'), p.caption + '\n\n' + (p.hashtags || '')); };
                 hist.appendChild(el);
@@ -2454,8 +2477,65 @@
             } catch (e) { sm.textContent = 'לא הצלחתי להכין את הסרטון: ' + e.message; }
             btn.disabled = false;
         }
-        function renderSocDraft(p) {
-            const box = document.getElementById('soc-draft');
+        // Same as the video: the picture is fetched ahead, because the share sheet opens only right after a tap
+        const socImageFiles = {};
+        function socPrefetchImage(p) {
+            return socImageFiles[p.image_url] = socImageFiles[p.image_url] || fetch(p.image_url)
+                .then(r => { if (!r.ok) throw new Error('התמונה לא נטענה'); return r.blob(); })
+                .then(b => (socImageFiles[p.image_url] = new File([b], `bakeparty-${p.id}.jpg`, { type: 'image/jpeg' })))
+                .catch(e => { delete socImageFiles[p.image_url]; throw e; });
+        }
+        async function socShareImage(p, sm, text) {
+            text = (text || '').trim();
+            const file = socImageFiles[p.image_url];
+            if (!(file instanceof File)) {
+                sm.textContent = '⏳ מכין את התמונה...';
+                try { await socPrefetchImage(p); sm.textContent = '✓ התמונה מוכנה. לחצי שוב כדי לשלוח.'; }
+                catch (e) { sm.textContent = e.message; }
+                return;
+            }
+            const copying = navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                try { await navigator.share({ files: [file], text }); sm.textContent = (await copying) ? '✓ הטקסט גם הועתק. אם הוא לא הופיע ליד התמונה: לחיצה ארוכה ← הדבק.' : ''; }
+                catch (e) { sm.textContent = e.name === 'AbortError' ? '' : 'השיתוף לא עבד (' + e.name + ').'; }
+            } else {
+                const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+                sm.textContent = ((await copying) ? '✓ התמונה ירדה והטקסט הועתק. ' : '✓ התמונה ירדה. ') + 'עכשיו אפשר לצרף אותה בווטסאפ.';
+            }
+        }
+        function renderSocReviews(list) {
+            const wrap = document.getElementById('soc-reviews'), sig = JSON.stringify(list);
+            if (wrap.dataset.sig === sig) return;       // nothing changed: don't wipe text that is being edited
+            wrap.dataset.sig = sig; wrap.innerHTML = '';
+            list.forEach(p => {
+                const box = document.createElement('div');
+                box.style.cssText = 'border-bottom:2px solid var(--pink-light); padding-bottom:14px; margin-bottom:14px;';
+                wrap.appendChild(box); renderSocDraft(p, box);
+            });
+        }
+        document.getElementById('rvp-ready').onchange = e => {
+            document.getElementById('rvp-design').style.display = e.target.checked ? 'none' : '';
+            document.getElementById('rvp-caption').placeholder = e.target.checked ? 'טקסט הפוסט' : 'טקסט הפוסט (לא חובה: אם ריק, נכתב לבד סביב ההודעה)';
+        };
+        document.getElementById('rvp-go').onclick = async e => {
+            const b = e.target, msg = document.getElementById('rvp-msg'), el = id => document.getElementById('rvp-' + id);
+            const fd = new FormData();
+            ['quote', 'name', 'caption', 'theme'].forEach(k => fd.append(k, el(k).value));
+            fd.append('ready', el('ready').checked);
+            [...el('files').files].slice(0, 2).forEach(f => fd.append('files', f));
+            b.disabled = true; msg.style.color = 'var(--muted)'; msg.textContent = '⏳ מכין את הפוסט...';
+            try {
+                const r = await fetch(`${API}/api/admin/social/review`, { method: 'POST', headers: { 'Authorization': authHeaders()['Authorization'] }, body: fd });
+                const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : `שגיאה (קוד ${r.status})`);
+                ['quote', 'name', 'caption', 'files'].forEach(k => el(k).value = '');
+                await loadSocialTab();
+                msg.style.color = 'var(--ok)'; msg.textContent = '✓ הפוסט מוכן, הוא מחכה לאישור שלך כאן למעלה';
+                document.getElementById('soc-reviews').scrollIntoView({ behavior: 'smooth' });
+            } catch (err) { msg.style.color = '#d9534f'; msg.textContent = err.message; }
+            b.disabled = false;
+        };
+        function renderSocDraft(p, box = document.getElementById('soc-draft')) {
+            const isReview = !!p && p.origin === 'review';
             if (!p) { box.innerHTML = '<p style="color:var(--muted);">אין טיוטה שמחכה. הטיוטה הבאה תיווצר אוטומטית, או לחצי "צור טיוטה עכשיו".</p>'; return; }
             const [lbl, col] = SOC_ST[p.status] || [p.status, '#888'];
             const editable = p.status === 'draft' || p.status === 'failed';
@@ -2482,7 +2562,9 @@
                     ${editable && p.media === 'video' && p.video_status === 'preview' ? `<div style="color:var(--muted); font-size:0.8em; margin-top:4px;">לא אהבת את הרעיון? "🔄 צור חדש" נותן רעיון אחר כמעט בחינם (אפשר לכתוב הערה, למשל "שהקאפקייק ירקוד"). משלמים רק על סרטון שיוצרים.</div>` : ''}
                     ${p.media !== 'video' && p.ai_error ? `<div style="background:#fff4e5; border:1px solid #f0b46a; border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.85em;">⚠️ ${escHtml(p.ai_error)}</div>
                         ${editable ? `<button class="btn" type="button" id="soc-img-retry" style="margin-top:6px; background:var(--pink-dark,#c2185b);">🎨 לנסות שוב תמונה מעוצבת (גוגל AI)</button>` : ''}` : ''}
-                    ${editable ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
+                    ${isReview ? `<button class="btn" type="button" id="soc-wa" style="margin-top:6px; background:#128C7E; color:#fff;">💬 לשלוח בווטסאפ</button>
+                        <div id="soc-wa-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">בטלפון: בוחרים ווטסאפ, ואז סטטוס, קבוצה או איש קשר.</div>` : ''}
+                    ${editable && !isReview ? `<button class="btn" type="button" id="soc-media" style="margin-top:6px; background:#fff; color:#333; border:1.5px solid #999;">${p.media === 'video' ? '🖼️ לפרסם כתמונה' : '🎬 להפוך לסרטון (רילס)'}</button>` : ''}
                     </div>
                     <div style="flex:1; min-width:240px;">
                         <div><b style="color:${col};">${lbl}</b> · ${escHtml(p.topic || '')}</div>
@@ -2496,14 +2578,14 @@
                     </div></div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
                     <button class="btn" type="button" id="soc-approve" style="max-width:220px; background:var(--ok,#2e7d32);">${p.status === 'draft' ? '✓ אשר ופרסם' : '🔁 לנסות לפרסם שוב'}</button>
-                    ${editable ? `<button class="btn" type="button" id="soc-regen" style="max-width:180px;">🔄 צור חדש</button>
-                    <button class="btn" type="button" id="soc-skip" style="max-width:140px; background:#999;">דלג</button>` : ''}
+                    ${editable && !isReview ? `<button class="btn" type="button" id="soc-regen" style="max-width:180px;">🔄 צור חדש</button>` : ''}
+                    ${editable ? `<button class="btn" type="button" id="soc-skip" style="max-width:140px; background:#999;">${isReview ? 'לא לפרסם' : 'דלג'}</button>` : ''}
                 </div>
-                ${editable ? `<input id="soc-regen-note" placeholder="הערה לגרסה החדשה (לא חובה): למשל &quot;יותר קצר&quot;, &quot;בלי מחיר&quot;" style="width:100%; margin-top:8px;">` : ''}`;
+                ${editable && !isReview ? `<input id="soc-regen-note" placeholder="הערה לגרסה החדשה (לא חובה): למשל &quot;יותר קצר&quot;, &quot;בלי מחיר&quot;" style="width:100%; margin-top:8px;">` : ''}`;
             box.querySelector('#soc-caption').value = p.caption;
             box.querySelector('#soc-tags').value = p.hashtags;
-            const msg = document.getElementById('soc-msg');
-            const busy = (on, text) => { box.querySelectorAll('button').forEach(b => b.disabled = on); msg.style.color = 'var(--muted)'; msg.textContent = text || ''; };
+            const msg = document.getElementById(isReview ? 'rvp-msg' : 'soc-msg');
+            const busy = (on, text) => { if (isReview) document.getElementById('soc-reviews').dataset.sig = ''; box.querySelectorAll('button').forEach(b => b.disabled = on); msg.style.color = 'var(--muted)'; msg.textContent = text || ''; };
             const saveEdits = async () => {
                 if (!editable) return;
                 const c = box.querySelector('#soc-caption').value, t = box.querySelector('#soc-tags').value;
@@ -2542,8 +2624,10 @@
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
+            const wa = box.querySelector('#soc-wa');
+            if (wa) { Promise.resolve(socPrefetchImage(p)).catch(() => {}); wa.onclick = () => socShareImage(p, box.querySelector('#soc-wa-msg'), box.querySelector('#soc-caption').value); }
             const share = box.querySelector('#soc-share');
-            if (share) socPrefetchVideo(p).catch(() => {});
+            if (share) Promise.resolve(socPrefetchVideo(p)).catch(() => {});
             if (share) share.onclick = () => socShareVideo(p, share, box.querySelector('#soc-share-msg'),
                 box.querySelector('#soc-caption').value.trim() + '\n\n' + box.querySelector('#soc-tags').value.trim());
             const vRetry = box.querySelector('#soc-video-retry');
@@ -2561,7 +2645,7 @@
             const skip = box.querySelector('#soc-skip');
             if (skip) skip.onclick = async () => {
                 busy(true);
-                try { await socCall(`/api/admin/social/posts/${p.id}/skip`); msg.textContent = 'דולג. מחר תגיע טיוטה חדשה.'; }
+                try { await socCall(`/api/admin/social/posts/${p.id}/skip`); msg.textContent = isReview ? 'הפוסט ירד.' : 'דולג. מחר תגיע טיוטה חדשה.'; }
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
