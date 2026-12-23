@@ -391,6 +391,9 @@ try:
                      "WHERE key = 'contact_address' AND value ~ 'יוני נתניהו (21|23)\\M';")
     # The shop's new email address (replaces the old one if it was saved in the settings)
     init_cur.execute("UPDATE settings SET value = 'bakeparty2026@gmail.com' WHERE key = 'contact_email' AND lower(trim(value)) = 'pinukimmam@gmail.com';")
+    # ... and in product descriptions (the custom sugar sheet asks customers to email their picture there)
+    init_cur.execute("UPDATE Products SET notes = regexp_replace(notes, 'pinukimmam@gmail\\.com', 'bakeparty2026@gmail.com', 'gi') "
+                     "WHERE notes ILIKE '%pinukimmam@gmail.com%';")
 
     # The site's WhatsApp buttons open the customer-messages bot (23.12.2026). Once only, so a later change in the panel stays
     init_cur.execute("""UPDATE settings SET value = '15559203504' WHERE key = 'contact_whatsapp'
