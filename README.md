@@ -88,6 +88,7 @@ flowchart LR
 ├── broadcast.py             WhatsApp bot for messages to customers who opted in
 ├── invoice_ai.py            Reads supplier invoices with Claude; pricing rules
 ├── photo_studio.py          Product photo clean-up: cut-out, straighten, white background
+├── keep-place.js           After a refresh: the same filters and scroll position
 ├── ui-inputs.js             Typeable date/time inputs for the admin and staff screens
 ├── sw.js                    Service worker: push notifications and offline page
 ├── manifest*.webmanifest    PWA manifests (store app and staff app)

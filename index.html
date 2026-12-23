@@ -1127,6 +1127,7 @@
         </div>
     </div>
 
+    <script src="/keep-place.js"></script>
     <script>
         // Products are sized in grams, or in ml for liquids (syrups, colours, essences)
         function unitLabel(p) { return p && p.size_unit === 'ml' ? 'מ"ל' : 'גרם'; }
@@ -1141,7 +1142,7 @@
         let adminSubcategories = [];
         let allProducts = [], allCategories = [], categoryTree = [];
         let view = 'mains', currentMain = null, currentSub = null;
-        let currentFilteredProducts = null, shownCount = PAGE_SIZE;
+        let currentFilteredProducts = null, restoreShown = 0, shownCount = PAGE_SIZE;
         let contactInfo = null;
 
         // ---------- Helpers ----------
@@ -1599,7 +1600,17 @@
                 loadFaq();
                 const ordersReady = loadOrdersConfig(); updateCartBar(); loadReviews();
                 const { p, buy, base } = parseHash();
+                // After a refresh: the same filter, sorting and position in the same list
+                const place = window.keepPlace && keepPlace.read('bp_place_shop');
+                if (place && place.base === base) {
+                    document.getElementById('f-instock').checked = !!place.instock;
+                    document.getElementById('f-sort').value = place.sort || '';
+                    restoreShown = place.shown || 0;
+                }
                 applyBase(base);
+                if (place && place.base === base) setTimeout(() => keepPlace.scroll(place.y), FADE_MS + 30);
+                if (window.keepPlace) keepPlace.track('bp_place_shop', () => ({ base: parseHash().base, shown: currentFilteredProducts ? shownCount : 0,
+                    instock: document.getElementById('f-instock').checked, sort: document.getElementById('f-sort').value }));
                 if (p) openProductDetail(p, true);
                 // #p=55&buy=1 ("add to cart" on a product page from Google): open the product with it already in the cart
                 if (p && buy) {
@@ -2103,7 +2114,7 @@
             setTimeout(go, FADE_MS);
         }
         function renderProductView(prods, title, crumbs) {
-            currentFilteredProducts = prods; shownCount = PAGE_SIZE;
+            currentFilteredProducts = prods; shownCount = restoreShown || PAGE_SIZE; restoreShown = 0;
             document.getElementById('main-title').textContent = title;
             document.getElementById('categories-container').style.display = 'none';
             document.getElementById('filters').classList.add('show');
@@ -2149,6 +2160,7 @@
             const container = document.getElementById('products-container'), more = document.getElementById('more-wrap');
             const list = filteredSorted();
             container.innerHTML = ''; more.innerHTML = '';
+            if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
             document.getElementById('result-count').textContent = list.length ? `${list.length} מוצרים` : '';
             if (!list.length) {
                 const q = searchInput.value.trim();
@@ -2160,11 +2172,29 @@
             list.slice(0, shownCount).forEach(p => frag.appendChild(productCard(p)));
             container.appendChild(frag);
             decorateArrange();
+            autoMore(list);
+        }
+        // The next products are added by themselves when the end of the list gets near (the button is only a fallback)
+        let moreObserver = null;
+        function autoMore(list) {
+            const more = document.getElementById('more-wrap'); more.innerHTML = '';
+            if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
             if (list.length > shownCount) {
                 const b = document.createElement('button'); b.className = 'btn btn-ghost'; b.type = 'button';
                 b.textContent = `הצגת עוד (${list.length - shownCount} נוספים)`;
-                b.onclick = () => { shownCount += PAGE_SIZE; renderProducts(); };
+                const add = () => {
+                    const frag = document.createDocumentFragment();
+                    list.slice(shownCount, shownCount + PAGE_SIZE).forEach(p => frag.appendChild(productCard(p)));
+                    shownCount += PAGE_SIZE;
+                    document.getElementById('products-container').appendChild(frag);
+                    autoMore(list);
+                };
+                b.onclick = add;
                 more.appendChild(b);
+                if ('IntersectionObserver' in window) {
+                    moreObserver = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) add(); }, { rootMargin: '800px' });
+                    moreObserver.observe(b);
+                }
             }
         }
 

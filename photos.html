@@ -93,8 +93,10 @@ input:focus{outline:none;border-color:var(--pink-main)}
       <p class="muted" style="margin-top:0">מוצרים באתר שאין להם תמונה. לוחצים "📸 צילום" ליד המוצר: התמונה נשמרת בשבילו ומחכה לאישור של המנהלת.</p>
       <input type="search" id="mq" placeholder="חיפוש מוצר לפי שם או ברקוד" style="margin-bottom:6px">
       <div class="muted" id="mcount"></div>
-      <div id="mlist"></div>
-      <button class="btn ghost small" type="button" id="mmore" hidden style="margin-top:8px">הצגת עוד</button>
+      <div id="mbox" style="max-height:60vh;overflow-y:auto">
+        <div id="mlist"></div>
+        <button class="btn ghost small" type="button" id="mmore" hidden style="margin-top:8px">הצגת עוד</button>
+      </div>
       <input type="file" id="mcam" accept="image/*" capture="environment" hidden>
     </div>
 
@@ -109,6 +111,7 @@ input:focus{outline:none;border-color:var(--pink-main)}
     </div>
   </div>
 </div>
+<script src="/keep-place.js"></script>
 <script>
 const API = /^(localhost|127\.0\.0\.1)$|\.railway\.app$|(^|\.)bakeparty\.co\.il$/.test(location.hostname) ? '' : 'https://bake-party-production.up.railway.app';
 const TOKEN_KEY = 'bp_token';
@@ -218,10 +221,15 @@ function adminActs(ph) {
 }
 
 // "What still needs a photo"
+const mWatch = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadMissing(false).catch(() => {}); }, { root: $('mbox'), rootMargin: '300px' });
+// (the list scrolls in its own box, and the next products load by themselves near its end)
+let mSeq = 0;
 async function loadMissing(reset) {
+  const seq = ++mSeq; mWatch.disconnect();
   if (reset) { mOffset = 0; $('mlist').innerHTML = ''; }
   const p = new URLSearchParams({ q: $('mq').value.trim(), offset: mOffset, limit: 40 });
   const d = await api('/api/library/missing?' + p);
+  if (seq !== mSeq) return;      // a newer search or page is already on its way
   $('mcount').textContent = d.total ? `${d.total} מוצרים בלי תמונה` : '✓ לכל המוצרים יש תמונה';
   d.items.forEach(it => {
     const row = document.createElement('div'); row.className = 'miss';
@@ -234,7 +242,8 @@ async function loadMissing(reset) {
     $('mlist').appendChild(row);
   });
   mOffset += d.items.length;
-  $('mmore').hidden = mOffset >= d.total;
+  $('mmore').hidden = !d.items.length || mOffset >= d.total;
+  if (!$('mmore').hidden) mWatch.observe($('mmore'));
 }
 $('mcam').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f || !mTarget) return;
@@ -291,6 +300,9 @@ $('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loa
   if (!me || !['admin', 'employee'].includes(me.role)) { $('login-needed').hidden = false; return; }
   $('main').hidden = false;
   if (isAdmin() && new URLSearchParams(location.search).get('show') === 'pending') filter = 'pending';
+  const s = window.keepPlace && keepPlace.read('bp_place_photos');     // after a refresh: the same filter, search and position
+  if (s) { filter = s.filter || filter; $('q').value = s.q || ''; $('mq').value = s.mq || ''; keepPlace.scroll(s.y); }
+  if (window.keepPlace) keepPlace.track('bp_place_photos', () => ({ filter, q: $('q').value, mq: $('mq').value }));
   setFilter(filter);
   loadMissing(true).catch(e => { $('mcount').textContent = e.message; });
 })();
