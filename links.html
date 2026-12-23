@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bake & Party | כל הקישורים שלנו</title>
+<meta name="description" content="כל הדרכים להגיע ל-Bake & Party, חנות אפייה ומסיבות בגבעת שמואל: אתר, וואטסאפ, אינסטגרם, פייסבוק, טיקטוק ומייל.">
+<link rel="canonical" href="{{SITE_URL}}/links">
+<meta property="og:site_name" content="Bake & Party">
+<meta property="og:title" content="Bake & Party | כל הקישורים שלנו">
+<meta property="og:description" content="חנות אפייה ומסיבות בגבעת שמואל. כל הקישורים במקום אחד.">
+<meta property="og:image" content="{{SITE_URL}}/logo-web.jpg">
+<meta property="og:url" content="{{SITE_URL}}/links">
+<meta property="og:locale" content="he_IL">
+<meta name="theme-color" content="#FFE4EC">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #2B1C21; --muted: #7A6369; --line: #F1E3E7; --brand: #D13F66; --brand-soft: #FFE4EC; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font-family: 'Rubik', system-ui, sans-serif; color: var(--ink); line-height: 1.45;
+    background: linear-gradient(180deg, #FFE4EC 0, #FFFAF7 320px) no-repeat #FFFAF7; }
+  main { max-width: 460px; margin: 0 auto; padding: 32px 18px 28px; }
+  header { text-align: center; margin-bottom: 22px; }
+  header img { width: 104px; height: 104px; border-radius: 28px; object-fit: cover; border: 4px solid #fff; }
+  h1 { margin: 12px 0 2px; font-size: 1.7em; line-height: 1.2; }
+  header p { margin: 0; color: #5F4A50; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  li a { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 14px; background: #fff; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 18px; text-decoration: none; transition: border-color .15s, background .15s; }
+  li a:hover { border-color: var(--brand); }
+  li a:active { background: var(--brand-soft); }
+  a:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+  li a.main { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .ic { flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: var(--c); }
+  .ic svg { width: 24px; height: 24px; fill: #fff; }
+  .main .ic { background: #fff; }
+  .main .ic svg { fill: var(--brand); }
+  .tx { min-width: 0; }
+  .tx b { display: block; font-weight: 700; }
+  .tx span { display: block; font-size: .88em; color: var(--muted); overflow-wrap: anywhere; }
+  .main .tx span { color: #fff; }
+  footer { text-align: center; color: var(--muted); font-size: .92em; margin-top: 24px; }
+  footer a { color: var(--brand); display: inline-block; padding: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="/logo-web.jpg" alt="" width="104" height="104">
+    <h1>Bake &amp; Party</h1>
+    <p>הכול לאפייה ולמסיבות, בגבעת שמואל</p>
+  </header>
+  <ul>
+{{LINKS}}
+  </ul>
+  <footer>
+    <a href="{{MAP}}" target="_blank" rel="noopener">{{ADDRESS}}</a><br>
+    <a href="{{TEL}}">{{PHONE}}</a>
+  </footer>
+</main>
+</body>
+</html>
