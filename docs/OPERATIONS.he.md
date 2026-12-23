@@ -41,6 +41,7 @@
 | `GEMINI_API_KEY` | לא | מפתח Google AI Studio: תמונות AI מעוצבות וסרטונים מונפשים לפוסטים (סרטונים דורשים חיוב פעיל בחשבון) |
 | `SOCIAL_VIDEO_DAILY_CAP` | לא | כמה סרטוני AI מותר ליצור ביום (ברירת מחדל 3; כל סרטון עולה כסף בגוגל) |
 | `GEMINI_IMAGE_MODEL` / `OMNI_VIDEO_MODEL` | לא | לכפות מודל מסוים של גוגל לתמונות / לסרטונים (בדרך כלל לא צריך; ברירת המחדל לסרטונים `gemini-omni-1.2-flash`) |
+| `PRODUCT_IMAGE_MODEL` / `PRODUCT_IMAGE_CHECK_MODEL` | לא | המודל של גוגל שמנקה תמונות מוצר (ברירת מחדל `gemini-nano-banana-3`), והמודל שבודק שהכיתוב על האריזה לא השתנה (`gemini-3.8-flash`). כיתוב שגוי: ניסיון נוסף, ואם גם הוא שגוי נשאר הצילום המקורי כמו שצולם |
 | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | לצ'אט המוצרים בוואטסאפ | מ-Meta (WhatsApp ← API Setup). הטוקן סודי: רק ב-Railway |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | לצ'אט המוצרים בוואטסאפ | מילה סודית שבוחרים (נכתבת גם בהגדרות ה-Webhook במטא), והסוד של האפליקציה במטא (App settings ← Basic) |
 | `WHATSAPP_NOTIFY_TO` | לא | המספר שלך בוואטסאפ, לקבלת תמונת הוולט של כל מוצר חדש מהצ'אט |
