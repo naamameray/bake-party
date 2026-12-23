@@ -389,6 +389,11 @@ try:
     # The shop's new email address (replaces the old one if it was saved in the settings)
     init_cur.execute("UPDATE settings SET value = 'bakeparty2026@gmail.com' WHERE key = 'contact_email' AND lower(trim(value)) = 'pinukimmam@gmail.com';")
 
+    # The site's WhatsApp buttons open the customer-messages bot (23.12.2026). Once only, so a later change in the panel stays
+    init_cur.execute("""UPDATE settings SET value = '15559203504' WHERE key = 'contact_whatsapp'
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'whatsapp_moved_to_bot');""")
+    init_cur.execute("INSERT INTO settings (key, value) VALUES ('whatsapp_moved_to_bot', '1') ON CONFLICT (key) DO NOTHING;")
+
     # --- FAQ, including items that are "discovered" automatically from the chat ---
     # topic_key: a fixed label the AI assigns to every chat question (see _ai_build_context / ai_chat).
     # Once a topic has been asked FAQ_AUTO_PUBLISH_THRESHOLD times, it is published on the site automatically.
@@ -3336,7 +3341,7 @@ CONTACT_DEFAULTS = {
     "contact_phone": "054-9881998",
     "contact_address": "יוני נתניהו 25, גבעת שמואל",
     "contact_email": "bakeparty2026@gmail.com",
-    "contact_whatsapp": "972549881998",
+    "contact_whatsapp": "15559203504",       # the customer-messages bot (broadcast.py); calls go to contact_phone
 }
 
 def _get_contact():
@@ -12981,11 +12986,9 @@ def _wa_note_inbound(numbers):
     except Exception as e:
         print(f"[WHATSAPP] saving the last message time failed: {e}")
 
-def _owner_on_whatsapp():
-    """True when the owner gets WhatsApp messages right now: the number is set and she wrote to the shop's
-    WhatsApp in the last 24 hours. Outside that window Meta accepts a message but never delivers it, so the
-    email (and push) is sent instead."""
-    n = _wa_number(whatsapp_admin_number() or "")
+def _on_whatsapp(n):
+    """True when this number gets WhatsApp messages from the products bot right now: they wrote to it in the last
+    24 hours. Outside that window Meta accepts a message but never delivers it."""
     if not n:
         return False
     try:
@@ -12995,12 +12998,27 @@ def _owner_on_whatsapp():
     except Exception:
         return False
 
+def _owner_on_whatsapp():
+    """The same for the owner. When it's False, the email (and push) is sent instead."""
+    return _on_whatsapp(whatsapp_admin_number())
+
 def _owner_alert(text, subject):
     """A warning for the owner: WhatsApp, and email + push too when WhatsApp can't reach her now."""
     if whatsapp_admin_number():
         send_whatsapp(whatsapp_admin_number(), text)
-    if _owner_on_whatsapp():
-        return
+    if not _owner_on_whatsapp():
+        _alert_admins(text, subject)
+
+def _tell_owners(missed, reached, text, subject):
+    """A customer wants to talk to the shop. missed: owners the customer-messages bot couldn't reach. They get it from the
+    products bot when it can reach them, and if someone is still missing, it goes by push and email to the admins."""
+    admin = whatsapp_admin_number()
+    if admin and admin not in missed + reached:
+        missed = missed + [admin]
+    if [n for n in missed if not (_on_whatsapp(n) and send_whatsapp(n, text))]:
+        _alert_admins(text, subject)
+
+def _alert_admins(text, subject):
     try:
         push_to_admins(subject, text[:120], "/app")
     except Exception as e:
@@ -13025,13 +13043,14 @@ def _shop_facts():
             groups.append([name, name, h])
     cur.close(); conn.close()
     c = _get_contact()
-    return {"address": c["address"], "phone": c["phone"], "email": c["email"], "today": today["opening_hours"],
+    return {"address": c["address"], "phone": c["phone"], "email": c["email"], "wolt": WOLT_URL,
+            "map": "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(c["address"] or ""), "today": today["opening_hours"],
             "hours": "\n".join((a if a == b else f"{a} עד {b}") + f": {h}" for a, b, h in groups)}
 
 # Dad's bot for messages to customers: another number, on the same webhook address
 import broadcast
-broadcast.setup(get_conn=get_conn, request=_wa_request, upload=_wa_upload, number=_wa_number, log=_log_notify, alert=_owner_alert, site=SITE_URL,
-                shop=_shop_facts)
+broadcast.setup(get_conn=get_conn, request=_wa_request, upload=_wa_upload, number=_wa_number, log=_log_notify, alert=_owner_alert, tell=_tell_owners,
+                site=SITE_URL, shop=_shop_facts)
 
 async def _broadcast_loop():
     import asyncio

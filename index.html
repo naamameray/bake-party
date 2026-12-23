@@ -1154,7 +1154,7 @@
         function clearToken(){ ls(TOKEN_KEY, null); }
         function authHeaders(){ return { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' }; }
         function waLink(text) {
-            const num = contactInfo && contactInfo.whatsapp ? contactInfo.whatsapp.replace(/[^0-9]/g, '') : '972549881998';
+            const num = contactInfo && contactInfo.whatsapp ? contactInfo.whatsapp.replace(/[^0-9]/g, '') : '15559203504';
             return `https://wa.me/${num}?text=${encodeURIComponent(text)}`;
         }
 
