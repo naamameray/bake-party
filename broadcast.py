@@ -57,7 +57,7 @@ HELP = ("היי! אני שולח הודעות ללקוחות שלך 📣\n\n"
         "ברכות ומבצעים יוצאים רק למי שהסכים לקבל עוד הודעות.\n\n"
         "תמיד אני מראה קודם איך זה ייראה, ורק אחרי לחיצה על \"לשלוח\" זה יוצא.\n\n"
         "עוד מילים שאני מבין:\n"
-        "• *רשימה*: כמה לקוחות יש\n"
+        "• *רשימה*: כל אנשי הקשר, שמות ומספרים\n"
         "• *מצב*: מה קרה עם ההודעה האחרונה\n"
         "• *קישור*: קישור שלקוחות נרשמים דרכו לבד\n"
         "• *הסר 0541234567*: להוריד מישהו מהרשימה\n"
@@ -439,6 +439,33 @@ def _audience(cur):
     return n.get("yes", 0), n.get("pending", 0), n.get("no", 0)
 
 
+def _list(owner):
+    """Everyone the bot knows, newest first, in as many messages as it takes."""
+    with _Db() as cur:
+        cur.execute("SELECT consent, name, phone FROM broadcast_contacts ORDER BY created_at DESC, phone;")
+        people = cur.fetchall()
+    if not people:
+        return _say(owner, "עוד אין אנשי קשר. משתפים איתי איש קשר, או כותבים לי מספר.")
+    lines = [f"👥 {len(people)} אנשי קשר"]
+    for consent, title in (("yes", "✅ הסכימו גם לברכות ולמבצעים"), ("pending", "🙏 מקבלים רק תודה"), ("no", "🚫 ביקשו הסרה")):
+        group = [(name, phone) for c, name, phone in people if c == consent]
+        if group:
+            lines += ["", f"*{title} ({len(group)}):*"]
+            lines += [f"• {' '.join((name or 'ללא שם').split())}: {_local(phone)}" for name, phone in group]
+    part = ""
+    for line in lines:
+        if len(part) + len(line) > 3500:                  # WhatsApp takes up to 4096 characters in a message
+            if not _say(owner, part):
+                return
+            part = ""
+        part += line + "\n"
+    _say(owner, part.strip())
+
+
+def _local(phone):
+    return f"0{phone[3:5]}-{phone[5:]}" if phone.startswith("972") else "+" + phone
+
+
 # --- What he writes ---
 
 def _one_line(text):
@@ -561,9 +588,7 @@ def _owner_text(owner, text, msg_id):
     if word in ("עזרה", "היי", "הי", "שלום", "תפריט", "בוקר טוב", "ערב טוב"):
         return _say(owner, HELP)
     if word in ("רשימה", "כמה", "לקוחות"):
-        with _Db() as cur:
-            yes, pending, no = _audience(cur)
-        return _say(owner, f"👥 {yes} לקוחות הסכימו לקבל גם ברכות ומבצעים.\n{pending} מקבלים רק הודעת תודה.\n{no} ביקשו הסרה.")
+        return _list(owner)
     if _GREETING.search(text) and not _OFFER.search(text):
         return _draft(owner, "greeting", text)
     if word == "תודה" or _THANKS.match(text) and len(text) <= 80 and not _OFFER.search(text):
