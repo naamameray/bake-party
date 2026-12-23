@@ -2420,6 +2420,12 @@
                     ${p.fb_link ? `<a href="${escHtml(p.fb_link)}" target="_blank" rel="noopener">פייסבוק</a> ` : ''}${p.ig_link ? `<a href="${escHtml(p.ig_link)}" target="_blank" rel="noopener">אינסטגרם</a> ` : ''}${p.media === 'video' && p.video_url ? `<a href="#" class="soc-h-share">📲 לטיקטוק</a> <span class="soc-h-msg" style="color:var(--muted);"></span>` : ''}</div>`;
                 const hs = el.querySelector('.soc-h-share');
                 if (hs) hs.onclick = ev => { ev.preventDefault(); socShareVideo(p, hs, el.querySelector('.soc-h-msg'), p.caption + '\n\n' + (p.hashtags || '')); };
+                if (p.media !== 'video' && p.image_url) {     // picture posts: to TikTok too
+                    const a = document.createElement('a'); a.href = '#'; a.textContent = '📲 לטיקטוק';
+                    const m = document.createElement('span'); m.style.color = 'var(--muted)';
+                    a.onclick = ev => { ev.preventDefault(); socShareVideo(socAsImage(p), a, m, p.caption + '\n\n' + (p.hashtags || '')); };
+                    el.children[1].append(' ', a, ' ', m);
+                }
                 hist.appendChild(el);
             });
         }
@@ -2461,13 +2467,18 @@
         function socPrefetchVideo(p) {
             if (!p || !p.video_url || socVideoFiles[p.video_url]) return socVideoFiles[p && p.video_url];
             socVideoFiles[p.video_url] = fetch(p.video_url).then(r => { if (!r.ok) throw new Error('הסרטון לא נטען'); return r.blob(); })
-                .then(b => (socVideoFiles[p.video_url] = new File([b], `bakeparty-reel-${p.id}.mp4`, { type: 'video/mp4' })))
+                .then(b => (socVideoFiles[p.video_url] = p.isImage
+                    ? new File([b], `bakeparty-post-${p.id}.${(b.type || '').includes('png') ? 'png' : 'jpg'}`, { type: b.type || 'image/jpeg' })
+                    : new File([b], `bakeparty-reel-${p.id}.mp4`, { type: 'video/mp4' })))
                 .catch(e => { delete socVideoFiles[p.video_url]; throw e; });
             return socVideoFiles[p.video_url];
         }
+        // A picture post goes to TikTok the same way (TikTok makes a photo post from it)
+        const socAsImage = p => ({ id: p.id, video_url: p.image_url, isImage: true });
         async function socShareVideo(p, btn, sm, text) {
             // TikTok has no auto-posting without its approval: copy the text, then hand the video to the phone's share sheet
             text = (text || '').trim();
+            const what = p.isImage ? 'התמונה' : 'הסרטון';
             const ready = socVideoFiles[p.video_url];
             if (ready instanceof File) {
                 const copying = navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
@@ -2476,19 +2487,20 @@
                         await navigator.share({ files: [ready] });      // called right away, while the tap still counts
                         sm.textContent = (await copying) ? '✓ הטקסט מועתק. בטיקטוק: לחיצה ארוכה על שדה הכיתוב ← הדבק.' : 'את הטקסט אפשר להעתיק מתיבת הטקסט כאן.';
                     } catch (e) {
-                        sm.textContent = e.name === 'AbortError' ? ((await copying) ? '✓ הטקסט מועתק.' : '') : 'השיתוף לא עבד (' + e.name + '). אפשר להוריד את הסרטון ולהעלות בטיקטוק.';
+                        sm.textContent = e.name === 'AbortError' ? ((await copying) ? '✓ הטקסט מועתק.' : '') : 'השיתוף לא עבד (' + e.name + '). אפשר להוריד את ' + what + ' ולהעלות בטיקטוק.';
                     }
                 } else {
                     const a = document.createElement('a'); a.href = URL.createObjectURL(ready); a.download = ready.name; a.click();
-                    sm.textContent = ((await copying) ? '✓ הטקסט מועתק והסרטון ירד. ' : '✓ הסרטון ירד. ') + 'עכשיו מעלים אותו בטיקטוק ומדביקים את הטקסט.';
+                    const done = p.isImage ? 'התמונה ירדה' : 'הסרטון ירד';
+                    sm.textContent = ((await copying) ? `✓ הטקסט מועתק ו${done}. ` : `✓ ${done}. `) + 'עכשיו מעלים בטיקטוק ומדביקים את הטקסט.';
                 }
                 return;
             }
-            btn.disabled = true; sm.textContent = '⏳ מכין את הסרטון...';
+            btn.disabled = true; sm.textContent = `⏳ מכין את ${what}...`;
             try {
                 await socPrefetchVideo(p);
-                sm.textContent = '✓ הסרטון מוכן. לחצי שוב על הכפתור כדי לשלוח לטיקטוק.';
-            } catch (e) { sm.textContent = 'לא הצלחתי להכין את הסרטון: ' + e.message; }
+                sm.textContent = `✓ ${what} ${p.isImage ? 'מוכנה' : 'מוכן'}. לחצי שוב על הכפתור כדי לשלוח לטיקטוק.`;
+            } catch (e) { sm.textContent = `לא הצלחתי להכין את ${what}: ` + e.message; }
             btn.disabled = false;
         }
         function renderSocDraft(p) {
@@ -2512,6 +2524,8 @@
                     ${p.media === 'video' && p.story ? `<div style="background:var(--pink-light,#fde4ec); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:0.9em;">🎬 <b>מה יקרה בסרטון${isRecipe && CHAR[p.character] ? ' (' + CHAR[p.character] + ')' : ''}:</b> ${escHtml(p.story)}
                         ${isRecipe && p.lines && p.lines.length ? `<ol style="margin:6px 0 0; padding-inline-start:20px;">${p.lines.map(l => `<li>🗣️ "${escHtml(l)}"</li>`).join('')}</ol>` : ''}</div>` : ''}
                     ${p.media === 'video' && p.video_status === 'failed' && !p.video_url ? `<div style="color:#c62828; font-size:0.85em; margin-top:6px;">🎬 ${escHtml(p.video_error || 'הסרטון לא הצליח')}</div>` : ''}
+                    ${p.media !== 'video' && p.image_url ? `<button class="btn" type="button" id="soc-share-img" style="margin-top:6px; background:#111; color:#fff;">📲 לטיקטוק: העתקת הטקסט + שליחת התמונה</button>
+                        <div id="soc-share-img-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">בטלפון: הטקסט מועתק, ונפתחת רשימת אפליקציות. בוחרים טיקטוק, ובמסך הכיתוב לוחצים לחיצה ארוכה ← הדבק.</div>` : ''}
                     ${p.media === 'video' && p.video_url ? `<button class="btn" type="button" id="soc-share" style="margin-top:6px; background:#111; color:#fff;">📲 לטיקטוק: העתקת הטקסט + שליחת הסרטון</button>
                         <div id="soc-share-msg" style="font-size:0.8em; color:var(--muted); margin-top:4px;">בטלפון: הטקסט מועתק, ונפתחת רשימת אפליקציות. בוחרים טיקטוק, ובמסך הכיתוב לוחצים לחיצה ארוכה ← הדבק.</div>
                         <a href="${escHtml(p.video_url)}" download="bakeparty-reel-${p.id}.mp4" style="display:inline-block; font-size:0.85em; margin-top:4px;">⬇️ או רק להוריד את הסרטון</a>` : ''}
@@ -2579,6 +2593,10 @@
                 catch (e) { msg.style.color = '#d9534f'; msg.textContent = e.message; }
                 loadSocialTab();
             };
+            const shareImg = box.querySelector('#soc-share-img');
+            if (shareImg) socPrefetchVideo(socAsImage(p)).catch(() => {});
+            if (shareImg) shareImg.onclick = () => socShareVideo(socAsImage(p), shareImg, box.querySelector('#soc-share-img-msg'),
+                box.querySelector('#soc-caption').value.trim() + '\n\n' + box.querySelector('#soc-tags').value.trim());
             const share = box.querySelector('#soc-share');
             if (share) socPrefetchVideo(p).catch(() => {});
             if (share) share.onclick = () => socShareVideo(p, share, box.querySelector('#soc-share-msg'),
