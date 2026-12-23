@@ -4,9 +4,10 @@ He shares contacts from his phone with the bot, writes what to send, sees a prev
 The bot sends it as a template approved by Meta. Anyone can answer "הסר" and is never written to again, even if
 their contact is shared a second time; only they themselves can join back.
 
-There are two kinds of messages:
+There are three kinds of messages:
 - A thank-you after a purchase ("תודה"), to everyone he shared who didn't ask to be removed. The owner decided it
   needs no agreement in advance. Its text is fixed, with no offer and no link, so it can never turn into an ad.
+- A holiday greeting ("חג שמח..."), in his own words, only to people who agreed to more messages.
 - A promotion, with whatever he writes, only to people who agreed to get promotions (Israeli Communications Law, section 30A).
 
 A customer who writes to the bot gets one automatic answer a day, and the manager gets what they wrote. The bot never
@@ -16,7 +17,8 @@ Same webhook address as the product bot. Off until these are set in Railway:
   BROADCAST_PHONE_NUMBER_ID  the Phone number ID of this bot's own number
   BROADCAST_OWNERS           who may send, e.g. "0541234567,0529876543"
 Only when the number belongs to another Meta app: BROADCAST_TOKEN and BROADCAST_APP_SECRET (otherwise WHATSAPP_*).
-Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_THANKS_TEMPLATE (shop_thanks), BROADCAST_TEMPLATE_LANG (he), BROADCAST_DAILY_LIMIT (250,
+Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_THANKS_TEMPLATE (shop_thanks),
+BROADCAST_GREETING_TEMPLATE (shop_greeting), BROADCAST_TEMPLATE_LANG (he), BROADCAST_DAILY_LIMIT (250,
 Meta's starting limit of different people a business may write to first in 24 hours).
 main.py calls setup() once, handle_value() for each webhook event of this number, and tick() every few minutes.
 """
@@ -40,12 +42,15 @@ TEMPLATE_BODY = ("פרסומת מ-Bake & Party, החנות לאפייה ולמס
 THANKS_BODY = ("שלום, כאן Bake & Party מגבעת שמואל.\nתודה שקניתם אצלנו! שמחנו לראות אתכם.\n\n"
                "לא רוצים לקבל מאיתנו הודעות? לוחצים על הכפתור הסר.")
 
+GREETING_BODY = "שלום, כאן Bake & Party מגבעת שמואל.\n{{1}}\n\nלא רוצים לקבל מאיתנו הודעות? לוחצים על הכפתור הסר."
 BUTTON = "\n[ הסר ]"                      # how the template's button looks in the preview
 THANKS_LABEL = "תודה על הקנייה"
 
 HELP = ("היי! אני שולח הודעות ללקוחות שלך 📣\n\n"
         "🙏 *תודה על קנייה:* משתפים איתי את איש הקשר של הלקוח (📎 ← איש קשר, אפשר כמה ביחד), או כותבים רק את המספר, ואני מכין הודעת תודה.\n"
-        "🎉 *מבצע או עדכון:* כותבים לי מה לשלוח. זה יוצא רק למי שהסכים לקבל פרסומות.\n\n"
+        "🕎 *ברכה לחג:* כותבים אותה במילים שלכם, למשל: חג שמח לכל הלקוחות שלנו!\n"
+        "🎉 *מבצע או עדכון:* כותבים לי מה לשלוח.\n"
+        "ברכות ומבצעים יוצאים רק למי שהסכים לקבל עוד הודעות.\n\n"
         "תמיד אני מראה קודם איך זה ייראה, ורק אחרי לחיצה על \"לשלוח\" זה יוצא.\n\n"
         "עוד מילים שאני מבין:\n"
         "• *רשימה*: כמה לקוחות יש\n"
@@ -58,7 +63,7 @@ SCHEMA = """
     CREATE TABLE IF NOT EXISTS broadcast_contacts (
         phone          TEXT PRIMARY KEY,                  -- international digits, 972541234567
         name           TEXT,
-        consent        TEXT NOT NULL DEFAULT 'pending',   -- to promotions: pending / yes / no ('no': asked to be removed, gets nothing at all)
+        consent        TEXT NOT NULL DEFAULT 'pending',   -- to greetings and promotions: pending / yes / no ('no': asked to be removed, gets nothing at all)
         consent_source TEXT,                              -- who said so and how, kept as proof
         consent_at     TIMESTAMPTZ,
         batch          TEXT,                              -- the message this contact was shared in
@@ -84,7 +89,7 @@ SCHEMA = """
         PRIMARY KEY (campaign_id, phone)
     );
     ALTER TABLE broadcast_contacts ADD COLUMN IF NOT EXISTS thanks_due BOOLEAN NOT NULL DEFAULT FALSE;  -- shared since their last thank-you
-    ALTER TABLE broadcast_campaigns ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promo';        -- promo / thanks
+    ALTER TABLE broadcast_campaigns ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promo';        -- promo / greeting / thanks
     CREATE INDEX IF NOT EXISTS broadcast_recipients_wamid ON broadcast_recipients (wamid);
 """
 
@@ -195,11 +200,11 @@ def _say(to, text, buttons=None):
 
 
 def _template(to, kind, text):
-    thanks = kind == "thanks"
-    name = os.environ.get("BROADCAST_THANKS_TEMPLATE" if thanks else "BROADCAST_TEMPLATE", "").strip()
-    t = {"name": name or ("shop_thanks" if thanks else "shop_update"),
+    env, default = {"thanks": ("BROADCAST_THANKS_TEMPLATE", "shop_thanks"),
+                    "greeting": ("BROADCAST_GREETING_TEMPLATE", "shop_greeting")}.get(kind, ("BROADCAST_TEMPLATE", "shop_update"))
+    t = {"name": os.environ.get(env, "").strip() or default,
          "language": {"code": os.environ.get("BROADCAST_TEMPLATE_LANG", "").strip() or "he"}}
-    if not thanks:
+    if kind != "thanks":
         t["components"] = [{"type": "body", "parameters": [{"type": "text", "text": text}]}]
     return {"to": to, "type": "template", "template": t}
 
@@ -457,16 +462,16 @@ def _draft(owner, kind, text, intro="", batch=None):
         if thanks:
             return _say(owner, "אין כרגע למי לשלוח תודה: כולם כבר קיבלו. אחרי קנייה משתפים איתי את איש הקשר של הלקוח.")
         more = f" יש {pending} אנשי קשר שלא סומנו כמסכימים, ולהם אפשר לשלוח רק *תודה*." if pending else ""
-        return _say(owner, "עוד אין ברשימה לקוחות שהסכימו לקבל פרסומות." + more + "\n\n" + _join_help())
+        return _say(owner, "עוד אין ברשימה לקוחות שהסכימו לקבל עוד הודעות." + more + "\n\n" + _join_help())
     who = f"ל-{n} לקוחות" if n > 1 else "ללקוח אחד"
     if thanks:
         who += " שעוד לא קיבלו תודה על הקנייה" if n > 1 else " שעוד לא קיבל תודה על הקנייה"
     days = f", ב-{-(-n // _daily_limit())} ימים" if n > _daily_limit() else ""
-    body = THANKS_BODY if thanks else TEMPLATE_BODY.replace("{{1}}", text)
+    body = {"thanks": THANKS_BODY, "greeting": GREETING_BODY}.get(kind, TEMPLATE_BODY).replace("{{1}}", text)
     buttons = [(f"send:{cid}", "✅ לשלוח"), (f"cancel:{cid}", "❌ לבטל")]
     if batch:
-        buttons.append((f"agree:{batch}", "הסכימו גם לפרסומות"))
-    _say(owner, (intro + "\n\n" if intro else "") + f"כך זה ייראה:\n\n{body}{BUTTON if thanks else ''}\n\n———\nיישלח {who}{days}. עלות: {'עד ' if thanks else ''}בערך ${max(n * PRICE_USD, 0.01):.2f}. לשלוח?", buttons)
+        buttons.append((f"agree:{batch}", "הסכימו לעוד הודעות"))
+    _say(owner, (intro + "\n\n" if intro else "") + f"כך זה ייראה:\n\n{body}{'' if kind == 'promo' else BUTTON}\n\n———\nיישלח {who}{days}. עלות: {'עד ' if thanks else ''}בערך ${max(n * PRICE_USD, 0.01):.2f}. לשלוח?", buttons)
 
 
 def _approve(owner, cid):
@@ -507,6 +512,7 @@ def _status(owner):
 
 
 _THANKS = re.compile(r"תודה (רבה )?(ש|על )")
+_GREETING = re.compile(r"חג .{0,20}שמח|חנוכה שמח|פורים שמח|פסח (כשר|שמח)|שנה טובה|שנה מתוקה|חתימה טובה|מועדים לשמחה|חג אורים|עצמאות שמח|שבת שלום|שבוע טוב")
 _OFFER = re.compile(r"\d|₪|%|מבצע|הנחה|קופון|מתנה|חדש|בואו|http|www", re.I)
 
 
@@ -520,7 +526,9 @@ def _owner_text(owner, text, msg_id):
     if word in ("רשימה", "כמה", "לקוחות"):
         with _Db() as cur:
             yes, pending, no = _audience(cur)
-        return _say(owner, f"👥 {yes} לקוחות הסכימו לקבל פרסומות.\n{pending} מקבלים רק הודעת תודה.\n{no} ביקשו הסרה.")
+        return _say(owner, f"👥 {yes} לקוחות הסכימו לקבל גם ברכות ומבצעים.\n{pending} מקבלים רק הודעת תודה.\n{no} ביקשו הסרה.")
+    if _GREETING.search(text) and not _OFFER.search(text):
+        return _draft(owner, "greeting", text)
     if word == "תודה" or _THANKS.match(text) and len(text) <= 80 and not _OFFER.search(text):
         return _draft(owner, "thanks", THANKS_LABEL)   # his own words of thanks also become the fixed text, shown in the preview
     if word == "מצב":
@@ -580,9 +588,9 @@ def _owner_button(owner, bid):
     if action == "agree":
         with _Db() as cur:
             cur.execute("""UPDATE broadcast_contacts SET consent = 'yes', consent_at = NOW(), consent_source = %s
-                           WHERE batch = %s AND consent = 'pending';""", (f"אישור של {_mask(owner)} שהלקוח הסכים לפרסומות", arg))
+                           WHERE batch = %s AND consent = 'pending';""", (f"אישור של {_mask(owner)} שהלקוח הסכים לברכות ולפרסומות", arg))
             n = cur.rowcount
-        return _say(owner, (f"👍 סימנתי ש-{n} הסכימו לקבל גם פרסומות." if n else "הם כבר מסומנים 🙂")
+        return _say(owner, (f"👍 סימנתי ש-{n} הסכימו לקבל גם ברכות ומבצעים." if n else "הם כבר מסומנים 🙂")
                     + (" הודעת התודה עוד מחכה ללחיצה על \"לשלוח\"." if _last(owner, ["draft"]) else ""))
 
 
