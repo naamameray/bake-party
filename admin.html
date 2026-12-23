@@ -677,6 +677,19 @@
                     </div>
                     <p id="soc-set-msg" style="font-weight:bold; margin:6px 0 0;"></p>
                 </div>
+                <div class="card">
+                    <h2>🔗 דף הקישורים</h2>
+                    <p style="color:var(--muted); font-size:0.9em; margin-top:-8px;">הדף <a href="/links" target="_blank" rel="noopener">bakeparty.co.il/links</a> מרכז את כל הקישורים של החנות. שדה ריק מסתיר את הכפתור מהדף. הוואטסאפ והמייל נלקחים מפרטי הקשר באתר.</p>
+                    <label for="lk-instagram">אינסטגרם</label><input id="lk-instagram" type="url" dir="ltr">
+                    <label for="lk-facebook">פייסבוק</label><input id="lk-facebook" type="url" dir="ltr">
+                    <label for="lk-tiktok">טיקטוק</label><input id="lk-tiktok" type="url" dir="ltr">
+                    <label for="lk-whatsapp_channel">ערוץ הוואטסאפ</label><input id="lk-whatsapp_channel" type="url" dir="ltr">
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                        <button class="btn" type="button" id="lk-save" style="max-width:160px;" disabled>💾 שמירה</button>
+                        <button class="btn ghost" type="button" id="lk-copy" style="max-width:220px;">📋 העתקת הקישור לדף</button>
+                    </div>
+                    <p id="lk-msg" role="status" style="font-weight:bold; margin:6px 0 0;"></p>
+                </div>
             </div>
 
             <div class="tab-page" id="tab-page-audit">
@@ -980,7 +993,7 @@
             if (name === 'ailog') loadAiLogTab();
             document.getElementById('tab-btn-social').classList.toggle('active', name === 'social');
             document.getElementById('tab-page-social').classList.toggle('active', name === 'social');
-            if (name === 'social') loadSocialTab();
+            if (name === 'social') { loadSocialTab(); loadLinks(); }
             document.getElementById('tab-btn-audit').classList.toggle('active', name === 'audit');
             document.getElementById('tab-page-audit').classList.toggle('active', name === 'audit');
             if (name === 'audit') loadAuditTab();
@@ -2340,6 +2353,30 @@
             const r = await fetch(API + url, { method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined });
             const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `שגיאה (קוד ${r.status})`); return d;
         }
+        // ---------- Links page ----------
+        const LINK_KEYS = ['instagram', 'facebook', 'tiktok', 'whatsapp_channel'];
+        function linksMsg(text, ok) { const m = document.getElementById('lk-msg'); m.style.color = ok ? 'green' : 'var(--pink-dark)'; m.textContent = text; }
+        async function loadLinks() {
+            try {
+                const d = await socCall('/api/admin/links', 'GET');
+                LINK_KEYS.forEach(k => document.getElementById('lk-' + k).value = d[k]);
+                document.getElementById('lk-save').disabled = false;     // never save over links that failed to load
+            } catch (e) { linksMsg(e.message, false); }
+        }
+        document.getElementById('lk-save').onclick = async e => {
+            e.target.disabled = true;
+            try {
+                const d = await socCall('/api/admin/links', 'PUT', Object.fromEntries(LINK_KEYS.map(k => [k, document.getElementById('lk-' + k).value])));
+                LINK_KEYS.forEach(k => document.getElementById('lk-' + k).value = d[k]);
+                linksMsg('✓ נשמר', true);
+            } catch (err) { linksMsg(err.message, false); }
+            e.target.disabled = false;
+        };
+        document.getElementById('lk-copy').onclick = async () => {
+            const url = 'https://www.bakeparty.co.il/links';
+            try { await navigator.clipboard.writeText(url); linksMsg('✓ הקישור הועתק', true); } catch (e) { linksMsg(url, true); }
+        };
+
         async function loadSocialTab() {
             try { socData = await socCall('/api/admin/social', 'GET'); } catch (e) { document.getElementById('soc-draft').textContent = e.message; return; }
             const st = socData.settings;
