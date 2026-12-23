@@ -174,7 +174,9 @@ def _error(e):
 
 
 def _post(body):
-    return _deps["request"]("POST", f"{GRAPH}/{phone_id()}/messages", {"messaging_product": "whatsapp", **body}, token=_token())
+    # The "+" matters: without it Meta may add the country code of the bot's own number, which isn't Israeli
+    body = {"messaging_product": "whatsapp", **body, "to": "+" + body["to"].lstrip("+")}
+    return _deps["request"]("POST", f"{GRAPH}/{phone_id()}/messages", body, token=_token())
 
 
 def _say(to, text, buttons=None):
