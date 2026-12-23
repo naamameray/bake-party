@@ -85,6 +85,7 @@ flowchart LR
 ├── index.html               Customer storefront (single page, hash routing)
 ├── staff.html               Staff app: order board and time clock
 ├── admin.html               Owner's admin panel
+├── broadcast.py             WhatsApp bot for messages to customers who opted in
 ├── invoice_ai.py            Reads supplier invoices with Claude; pricing rules
 ├── photo_studio.py          Product photo clean-up: cut-out, straighten, white background
 ├── ui-inputs.js             Typeable date/time inputs for the admin and staff screens
