@@ -8,7 +8,10 @@ Two outputs:
   - square (1200x1200) for the site
   - 16:9 (1280x720) for Wolt, which asks for a white background in that ratio
 """
+import base64
 import io
+import json
+import os
 import threading
 
 from PIL import Image, ImageOps, ImageFilter, ImageDraw
@@ -191,7 +194,13 @@ def process(data: bytes):
 
 # --- AI studio (Gemini image model, "Nano Banana") ---
 # For photos the local clean-up can't fix: a price sticker on the label, a clear bottle, bad light.
-# About $0.04 a photo. The model redraws the photo, so the prompt insists the product itself stays as it is.
+# The model redraws the whole photo, so it can misspell the packaging (mostly Hebrew). Every result is
+# therefore compared with the phone photo (_check_text); a misspelled one is made once more, and if that
+# one is wrong too, the product keeps its real photo, as it was taken.
+# About $0.06 a photo with the check (Dec 2026), and about double when a second try is needed.
+IMAGE_MODEL = os.environ.get("PRODUCT_IMAGE_MODEL") or "gemini-nano-banana-3"
+CHECK_MODEL = os.environ.get("PRODUCT_IMAGE_CHECK_MODEL") or "gemini-3.8-flash"
+
 AI_PROMPT = """Turn this phone photo into a professional e-commerce product photo for an online store.
 Rules:
 - Keep the product EXACTLY as it is: same shape, proportions, colors, materials, lid or cap, logos and every printed word, letter by letter (including Hebrew text). Do not redraw, translate, invent, add or remove any text or design on the packaging.
@@ -203,52 +212,168 @@ Rules:
 - Only this one product. No added props, text, watermark or frame."""
 
 
-def _whiten_border_bg(im):
-    """Makes the background around the product pure white (near-white areas touching the edge), and returns
-    the product crop box."""
+CHECK_PROMPT = """Image 1 is a phone photo of a product. Image 2 is a cleaned-up copy of it for an online store.
+The copy was redrawn by an AI that often misspells the printed text, mostly in Hebrew: a letter swapped for a similar
+one (מ/א, ז/ל, ס/ם, ה/ח, כ/ב, פ/נ), a letter missing or added, or letters that are not real letters.
+Go over every line of text printed on the product that is clearly readable in image 1. For each one write:
+- original: the line as printed in image 1.
+- copy: the same line as it really appears in image 2, letter by letter. Copy the mistakes. Never correct a word to
+  what it should say. Write □ for a shape that is not a real letter. Empty string if the line is gone.
+Skip: text too small or blurry to read in image 1, digits under a barcode, price stickers, handwritten prices, and
+expiry-date or batch stamps (those are removed on purpose), and anything that is not on the main product.
+same_product: false only if the product itself changed: another shape, colour, number of items, or a missing part."""
+
+CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "lines": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"original": {"type": "string"}, "copy": {"type": "string"}},
+            "required": ["original", "copy"]}},
+        "same_product": {"type": "boolean"},
+    },
+    "required": ["lines", "same_product"],
+}
+
+
+def _letters(text):
+    """Only the letters and digits, so spacing and punctuation don't count as a difference.
+    □ marks a shape that isn't a letter."""
+    return "".join(ch for ch in text.lower() if ch.isalnum() or ch == "□")
+
+
+def _text_errors(result):
+    """What is wrong in the copy, from the check's answer: a list of short descriptions, empty when it's fine."""
+    errors = [f"{ln['original']} -> {ln['copy']}" for ln in result.get("lines") or []
+              if "□" not in ln["original"] and _letters(ln["original"])       # unreadable in the photo: can't compare
+              and _letters(ln["original"]) != _letters(ln["copy"])]
+    if result.get("same_product") is False:
+        errors.append("the product itself changed")
+    return errors
+
+
+def _jpeg(img, quality=92):
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def _image_part(data):
+    return {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(data).decode()}}
+
+
+def _check_text(original, copy):
+    """Compares the packaging text of the two JPEGs. Returns the list of mistakes in the copy."""
+    import social
+    body = {"contents": [{"parts": [{"text": CHECK_PROMPT}, _image_part(original), _image_part(copy)]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": CHECK_SCHEMA,
+                                 "thinkingConfig": {"thinkingLevel": "LOW"}}}
+    r = social._gem("POST", f"models/{CHECK_MODEL}:generateContent", body, timeout=90)
+    parts = ((r.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+    return _text_errors(json.loads("".join(p.get("text") or "" for p in parts if not p.get("thought"))))
+
+
+def _clean_background(im):
+    """Makes the background pure white and returns (image, product box). The background fades to white
+    gradually, so the soft shadow under the product keeps a smooth edge instead of a torn one."""
     import numpy as np
     import cv2
-    arr = np.array(im)
-    near = (arr.min(axis=2) >= 238).astype("uint8")
-    n, labels = cv2.connectedComponents(near, 4)
+    arr = np.asarray(im.convert("RGB")).astype("float32")
+    border = np.concatenate([arr[:4].reshape(-1, 3), arr[-4:].reshape(-1, 3),
+                             arr[:, :4].reshape(-1, 3), arr[:, -4:].reshape(-1, 3)])
+    level = np.median(border, axis=0)
+    if level.min() >= 225:                           # a slightly grey "white" background
+        arr = np.minimum(arr * (255.0 / level), 255)
+    low = arr.min(axis=2)
+    _, labels = cv2.connectedComponents((low >= 225).astype("uint8"), connectivity=4)
     edge = set(np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))) - {0}
-    bg = np.isin(labels, list(edge)) & (near == 1)
-    arr[bg] = 255
-    ys, xs = np.where(~bg)
-    box = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1) if len(xs) else None
-    return Image.fromarray(arr), box
+    bg = np.isin(labels, list(edge))
+    keep = np.clip((250.0 - low) / 25.0, 0, 1)[..., None]      # 250 and up: white. 225: unchanged
+    arr = np.where(bg[..., None], 255 - (255 - arr) * keep, arr)
+    # The product: everything that isn't background, without specks
+    n, _, stats, _ = cv2.connectedComponentsWithStats((~bg).astype("uint8"), connectivity=8)
+    big = [s for s in stats[1:] if s[cv2.CC_STAT_AREA] >= bg.size * 0.0005]
+    box = None
+    if big:
+        box = (int(min(s[0] for s in big)), int(min(s[1] for s in big)),
+               int(max(s[0] + s[2] for s in big)), int(max(s[1] + s[3] for s in big)))
+    return Image.fromarray(arr.round().astype("uint8")), box
 
 
-def ai_process(data: bytes):
-    """Same outputs as process(), made by the AI studio. Raises social.SocialError with a Hebrew message."""
+def _place_on_white(im, box, size, fill=0.86):
+    """The whole picture (with its shadow) on a white canvas, scaled and centered by the product's box."""
+    W, H = size
+    x0, y0, x1, y1 = box or (0, 0, im.width, im.height)
+    s = min(W * fill / (x1 - x0), H * fill / (y1 - y0))
+    new = im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
+    canvas = Image.new("RGB", size, (255, 255, 255))
+    canvas.paste(new, (round(W / 2 - (x0 + x1) / 2 * s), round(H / 2 - (y0 + y1) / 2 * s)))
+    return canvas
+
+
+def _ai_image(photo):
+    """One picture from the AI studio (PIL image). Raises social.SocialError with a Hebrew message."""
     import social
-    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-    img.thumbnail((1600, 1600))
-    buf = io.BytesIO(); img.save(buf, "JPEG", quality=92)
-    image_model, _ = social.pick_models()
-    if not image_model:
-        raise social.SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
-    body = {"contents": [{"parts": [{"text": AI_PROMPT},
-                                    {"inline_data": {"mime_type": "image/jpeg", "data": social._b64(buf.getvalue())}}]}],
-            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": "1:1"}}}
-    r = social._gem("POST", f"models/{image_model}:generateContent", body, timeout=180)
+
+    def ask(model, config):
+        return social._gem("POST", f"models/{model}:generateContent", {
+            "contents": [{"parts": [{"text": AI_PROMPT}, _image_part(photo)]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": config}}, timeout=240)
+
+    try:
+        r = ask(IMAGE_MODEL, {"aspectRatio": "1:1", "imageSize": "2K"})
+    except social.SocialError as e:
+        if "(404)" not in str(e):
+            raise
+        model, _ = social.pick_models()              # the model was retired: the newest one this key has
+        if not model:
+            raise social.SocialError("לחשבון של גוגל AI אין מודל ליצירת תמונות")
+        print(f"[PHOTO] {IMAGE_MODEL} is not available, using {model}")
+        r = ask(model, {"aspectRatio": "1:1"})
     inline = None
     for c in r.get("candidates") or []:
         for part in (c.get("content") or {}).get("parts") or []:
-            inline = part.get("inlineData") or part.get("inline_data") or inline
+            if not part.get("thought"):              # a thinking model may also return its drafts
+                inline = part.get("inlineData") or part.get("inline_data") or inline
     if not inline or not inline.get("data"):
         raise social.SocialError("גוגל AI לא החזיר תמונה. אפשר לנסות שוב, או לצלם מקרוב באור טוב.")
-    import base64
-    out_img = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
-    out_img, box = _whiten_border_bg(out_img)
-    product = out_img.crop(box) if box else out_img
-    out = {}
-    for key, size in (("square", (1200, 1200)), ("wide", (1280, 720))):
-        W, H = size
-        s = min(W * 0.86 / product.width, H * 0.86 / product.height)
-        p = product.resize((max(1, int(product.width * s)), max(1, int(product.height * s))), Image.LANCZOS)
-        canvas = Image.new("RGB", size, (255, 255, 255))
-        canvas.paste(p, ((W - p.width) // 2, (H - p.height) // 2))
-        b = io.BytesIO(); canvas.save(b, "JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
-        out[key] = b.getvalue()
-    return out
+    return Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
+
+
+def ai_process(data: bytes):
+    """Same outputs as process(), made by the AI studio and checked against the photo.
+    Raises social.SocialError with a Hebrew message when the AI studio itself doesn't work."""
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    img.thumbnail((2048, 2048))
+    photo = _jpeg(img)
+    for attempt in (1, 2):
+        try:
+            made = _ai_image(photo)
+        except Exception:
+            if attempt == 1:
+                raise
+            break                                    # the first one had mistakes: use the real photo
+        try:
+            errors = _check_text(photo, _jpeg(made))
+        except Exception as e:                       # the check is down: better an unchecked photo than none
+            print(f"[PHOTO] text check failed, photo not checked: {e}")
+            errors = []
+        if not errors:
+            made, box = _clean_background(made)
+            return {key: _final_jpeg(_place_on_white(made, box, size))
+                    for key, size in (("square", (1200, 1200)), ("wide", (1280, 720)))}
+        print(f"[PHOTO] AI photo {attempt} rejected: {' | '.join(errors)[:300]}")
+    return _real_photo(img)
+
+
+def _final_jpeg(img):
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
+    return buf.getvalue()
+
+
+def _real_photo(img):
+    """The phone photo itself, whole, on white. Not the local cut-out: it tears pieces out of patterned boxes
+    and clear packaging."""
+    return {key: _final_jpeg(_place_on_white(img, None, size, fill=1.0))
+            for key, size in (("square", (1200, 1200)), ("wide", (1280, 720)))}
