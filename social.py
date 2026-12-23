@@ -161,15 +161,15 @@ VIDEO_STYLES = {
 }
 
 
-def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None, video_style="funny"):
+def write_post(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None, video_style="funny", topic=None):
     hol = upcoming_holidays(today)
     lines = [
         "## Business profile", profile or "(none yet)", "",
         f"## Today: {today.isoformat()} ({['שני','שלישי','רביעי','חמישי','שישי','שבת','ראשון'][today.weekday()]})",
         "Upcoming: " + (", ".join(f"{n} (in {d} days)" for n, d in hol) if hol else "no holiday soon"),
         f"Prices in the post: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
-        "## Candidate products (id | name | category | price)",
-        *[f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" for c in candidates], "",
+        *(["## The topic the owner chose for today (the post must be about it)", topic, ""] if topic else []),
+        "## Candidate products (id | name | category | price)", *_candidate_lines(candidates), "",
         VIDEO_STYLES.get(video_style) or VIDEO_STYLES["funny"], "",
         "## Recent posts (do not repeat)",
         *([f"- {r}" for r in recent] or ["(none)"]),
@@ -181,12 +181,7 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
     out = _claude(POST_SYSTEM, "\n".join(lines), POST_SCHEMA)
     valid = {c["id"] for c in candidates}
     out["product_ids"] = [i for i in out.get("product_ids", []) if i in valid][:3] or [candidates[0]["id"]]
-    tags = []
-    for t in out.get("hashtags") or []:
-        t = "#" + t.strip().lstrip("#").replace(" ", "_")
-        if len(t) > 1 and t not in tags:
-            tags.append(t)
-    out["hashtags"] = tags[:20]
+    out["hashtags"] = _clean_tags(out.get("hashtags"))
     out["caption"] = out["caption"].strip()
     out["design"] = {"headline": (out.get("headline") or "").strip()[:60], "subline": (out.get("subline") or "").strip()[:80],
                      "badge": (out.get("badge") or "").strip()[:20],
@@ -195,6 +190,105 @@ def write_post(profile, candidates, recent, today: date, allow_prices=True, note
                      "video_scene": (out.get("video_scene") or "").strip()[:1500], "video_style": video_style,
                      "story_he": (out.get("story_he") or "").strip()[:300]}
     return out
+
+
+# ---------------------------------------------------------------- product Reels made in code (product_reel.py, no paid video)
+
+REEL_LOOKS = ("doily", "picnic", "window")
+
+REEL_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "topic": {"type": "string", "description": "short Hebrew label of the idea, for the history (3-6 words)"},
+        "hook": {"type": "array", "items": {"type": "string"},
+                 "description": "the opening title, 1-2 lines, each up to 13 characters: a question or a promise that makes people stay (e.g. 'יש יום הולדת' / 'בקרוב?')"},
+        "end_title": {"type": "string", "description": "title of the closing screen, 2-3 words, up to 16 characters"},
+        "products": {
+            "type": "array", "description": "3 to 5 products, in the order they appear",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "integer"},
+                    "label": {"type": "string", "description": "the big title of this product's scene, 1-2 words, up to 11 characters, that continues the idea of the hook (e.g. 'לעוגה', 'לקיר', 'מתנה קטנה')"},
+                    "name": {"type": "string", "description": "the product's name, shortened to up to 28 characters: what it is, without brand, size or codes unless they matter"},
+                    "motion": {"type": "string", "enum": ["drop", "cake", "banner", "squish", "drive", "swing"],
+                               "description": "how it moves. cake = ONLY for a cake stand or cake plate photographed empty (a drawn cake stacks up on it); banner = only for a wide banner or garland; squish = something soft; drive = something with wheels; swing = something light or hanging on a card; drop = everything else"},
+                },
+                "required": ["id", "label", "name", "motion"],
+            }},
+        "caption": {"type": "string", "description": "Hebrew post text, without hashtags"},
+        "hashtags": {"type": "array", "items": {"type": "string"}, "description": "8-15 hashtags, each starting with #"},
+    },
+    "required": ["topic", "hook", "end_title", "products", "caption", "hashtags"],
+}
+
+REEL_SYSTEM = """You plan one short product Reel (Instagram + Facebook + TikTok) for a small family baking & party supply store in Israel.
+The video is an animation of the store's own product photos: an opening title, then one scene per product (big label, product name, price),
+then a closing screen with the store's name. There is no voice, so the words on the screen carry it.
+Write in natural, warm, everyday Hebrew, like the owner talking to her customers. Not salesy, no exaggerations, no invented facts.
+Rules:
+- One clear idea connects all the scenes: the hook opens it, each label continues it, the closing title ends it.
+- Follow the requested topic closely. Every product you choose must really fit it; 3 that fit are better than 5 that don't.
+- Choose products that look different from each other (shape, colour, category). Never the same product twice.
+- Use only the facts in the business profile and the candidate products. Never invent prices, discounts, sales, stock or opening hours.
+  Say "new" only about products marked NEW, and "sale" only about products marked SALE.
+- No emojis in the words on the screen. Keep to the character limits: long lines become too small to read.
+- The caption: 2-5 short lines (max ~350 characters), emojis in moderation, one easy call to action (come to the store / order on the site
+  for pickup). Mention a price only if the owner's settings allow it, and then only the exact price given.
+- Pick an idea that is DIFFERENT from the recent posts listed.
+- Hashtags: mix Hebrew and a few English, relevant to the products, plus #bakeparty.
+- If the owner gave a note for this version, follow it."""
+
+
+def _candidate_lines(cands):
+    return [f"{c['id']} | {c['name']} | {c['category']} | ₪{c['price']:.2f}" + (" | NEW" if c.get("new") else "") + (" | SALE" if c.get("sale") else "")
+            for c in cands]
+
+
+def _clean_tags(tags):
+    out = []
+    for t in tags or []:
+        t = "#" + t.strip().lstrip("#").replace(" ", "_")
+        if len(t) > 1 and t not in out:
+            out.append(t)
+    return out[:20]
+
+
+def write_reel(profile, candidates, recent, today: date, allow_prices=True, note=None, previous=None, look="doily", topic=None):
+    """Claude chooses the products and writes the words of a product Reel. The colours and the film are made in code."""
+    hol = upcoming_holidays(today)
+    lines = [
+        "## Business profile", profile or "(none yet)", "",
+        f"## Today: {today.isoformat()} ({['שני','שלישי','רביעי','חמישי','שישי','שבת','ראשון'][today.weekday()]})",
+        "Upcoming: " + (", ".join(f"{n} (in {d} days)" for n, d in hol) if hol else "no holiday soon"),
+        f"Prices in the caption: {'allowed' if allow_prices else 'do NOT mention prices'}", "",
+        *(["## The topic the owner chose for today", topic, ""] if topic else []),
+        "## Candidate products (id | name | category | price)", *_candidate_lines(candidates), "",
+        "## Recent posts (do not repeat)", *([f"- {r}" for r in recent] or ["(none)"]),
+    ]
+    if previous:
+        lines += ["", "## The previous version the owner did not want", previous]
+    if note:
+        lines += ["", "## Owner's note for this version", note]
+    out = _claude(REEL_SYSTEM, "\n".join(lines), REEL_SCHEMA)
+    by_id, products, seen = {c["id"]: c for c in candidates}, [], set()
+    colors = ["butter", "sky", "peach", "mint", "rose"]
+    shift = today.toordinal() % 5
+    for p in out.get("products") or []:
+        c = by_id.get(p.get("id"))
+        if not c or c["id"] in seen or len(products) == 5:
+            continue
+        seen.add(c["id"])
+        products.append({"id": c["id"], "label": (p.get("label") or "").strip()[:18] or c["name"][:18], "name": (p.get("name") or "").strip()[:40] or c["name"][:40],
+                         "price": c["price"] if allow_prices else None, "motion": p.get("motion") or "drop", "color": colors[(shift + len(products)) % 5]})
+    if len(products) < 2:
+        raise SocialError("לא נמצאו מספיק מוצרים שמתאימים לנושא. נסו נושא אחר או כתבו אותו במילים אחרות.")
+    hook = [h.strip()[:22] for h in out.get("hook") or [] if h.strip()][:2] or ["חדש", "בחנות"]
+    reel = {"look": look if look in REEL_LOOKS else REEL_LOOKS[0], "hook": hook, "end_title": (out.get("end_title") or "").strip()[:24] or "מחכים לכם בחנות",
+            "products": products}
+    return {"topic": out["topic"], "product_ids": [p["id"] for p in products], "caption": out["caption"].strip(), "hashtags": _clean_tags(out.get("hashtags")),
+            "design": {"video_style": "reel", "reel": reel, "headline": " ".join(hook)[:60], "subline": "", "badge": "", "theme": "pink",
+                       "story_he": " ← ".join([" ".join(hook)] + [p["label"] for p in products] + [reel["end_title"]])[:300]}}
 
 
 # ---------------------------------------------------------------- image

@@ -1,22 +1,26 @@
 """Product Reels made in code: 1080x1920 animation from the shop's own product photos, with music made here too.
 
 No video service is called, so a Reel costs nothing but about a minute of the server's CPU.
-render_reel(spec, out_path, logo_path) takes:
-  {"hook": ["line", "line"], "end_title": "...",
+Three looks (LOOKS): "doily" colourful paper doilies, "picnic" photos dropped on a gingham cloth, "window" an elegant
+shop window whose lights turn on. render_reel(spec, out_path, logo_path) takes:
+  {"look": one of LOOKS, "hook": ["line", "line"], "end_title": "...",
    "products": [{"photo": path (or a list of up to 3 for "banner"), "label": "short big title", "name": "product name", "price": 19.9 or None,
                  "motion": one of MOTIONS, "color": one of COLORS}]}      # 3-5 products
 Every cut lands on the music's beat, so scene lengths are whole beats.
+main.py runs it as a separate low-priority process:  python product_reel.py spec.json out.mp4 logo.jpg
 """
+import json
 import math
 import os
 import random
 import subprocess
+import sys
 import tempfile
 import wave
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 import social
 
@@ -62,14 +66,24 @@ def _back(t, s=1.9):
 
 # ---------------------------------------------------------------- sprites (drawn once)
 
-def _text(text, size, fill, max_w=940, bold=True):
+def _font(kind, size):
+    """bold / regular: Rubik. hand: Gveret Levin, handwriting. serif: Frank Ruhl Libre, bold."""
+    if kind in ("bold", "regular"):
+        return social._font(kind == "bold", size)
+    f = ImageFont.truetype(os.path.join(social.FONT_DIR, "GveretLevin-Regular.ttf" if kind == "hand" else "FrankRuhlLibre.ttf"), size)
+    if kind == "serif":
+        f.set_variation_by_axes([800])
+    return f
+
+
+def _text(text, size, fill, max_w=940, kind="bold"):
     """One line of Hebrew as an RGBA sprite, made smaller when it is wider than max_w."""
     d = ImageDraw.Draw(Image.new("L", (8, 8)))
-    while social._text_w(d, text, social._font(bold, size)) > max_w and size > 30:
+    while social._text_w(d, text, _font(kind, size)) > max_w and size > 30:
         size -= 2
-    font = social._font(bold, size)
-    w = social._text_w(d, text, font) + 24
-    im = Image.new("RGBA", (w, int(size * 1.4)), (*fill, 0))
+    font = _font(kind, size); pad = 12 if kind in ("bold", "regular") else size // 2
+    w = social._text_w(d, text, font) + 2 * pad
+    im = Image.new("RGBA", (w, int(size * 1.7)), (*fill, 0))
     social._draw_rtl(ImageDraw.Draw(im), (w // 2, int(size * 0.12)), text, font, (*fill, 255))
     box = im.getchannel("A").getbbox()
     return np.array(im.crop((0, 0, w, min(im.height, box[3] + 6))) if box else im)
@@ -126,6 +140,31 @@ def _photo(path, size):
     sq = Image.new("RGB", (size, size), WHITE); sq.paste(im, ((size - im.width) // 2, (size - im.height) // 2))
     a = np.array(sq); a[a.min(axis=2) > 246] = 255
     return a, im.size
+
+
+ADDRESS, CTA = "יוני נתניהו 25, גבעת שמואל", "מזמינים באתר ואוספים מהחנות"
+
+
+def _button(bg, fg, w=880, h=124):
+    btn = Image.new("RGBA", (w * 2, h * 2), (*bg, 0))
+    ImageDraw.Draw(btn).rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), h, fill=(*bg, 255))
+    btn = btn.resize((w, h), Image.LANCZOS); t = Image.fromarray(_text(CTA, 54, fg, w - 120))
+    btn.alpha_composite(t, ((w - t.width) // 2, (h - t.height) // 2 - 2))
+    return np.array(btn)
+
+
+def _still(p, size):
+    """The product for a look that shows it still: up to three banners are hung one under the other."""
+    if len(_photos(p)) < 2:
+        return _photo(_photos(p)[0], size)
+    parts = [_photo(x, size) for x in _photos(p)[:3]]; hs = [h for _, (_, h) in parts]; gap = int(size * .09)
+    total = min(size, sum(hs) + gap * (len(hs) - 1)); y = (size - total) // 2
+    out = np.full((size, size, 3), 255, np.uint8)
+    for (im, _), h in zip(parts, hs):
+        t = (size - h) // 2; h = min(h, size - y); out[y:y + h] = im[t:t + h]; y += h + gap
+        if y >= size:
+            break
+    return out, (size, total)
 
 
 def _logo(path, s=250):
@@ -326,7 +365,7 @@ class _Scene:
         self.sprinkles, self.doily = _Sprinkles(i + 5, self.bg), doily
         self.product = _Product(p)
         self.label = _text(p["label"], 150, fg)
-        self.name = _text(p["name"], 62, fg, 900, bold=False)
+        self.name = _text(p["name"], 62, fg, 900, kind="regular")
         self.price = _price(p["price"], tag_bg, tag_fg) if p.get("price") else None
         self.side = -1 if i % 2 else 1
 
@@ -381,12 +420,8 @@ class _End:
         self.pos = [(W / 2 + (k - (m - 1) / 2) * 330, y) for m, y in rows for k in range(m)]
         self.logo = _logo(logo_path)
         self.shop = _text("Bake & Party", 96, fg)
-        self.addr = _text("יוני נתניהו 25, גבעת שמואל", 56, fg, bold=False)
-        cta = _text("מזמינים באתר ואוספים מהחנות", 54, tag_fg, 760)
-        btn = Image.new("RGBA", (880 * 2, 124 * 2), (*tag, 0))
-        ImageDraw.Draw(btn).rounded_rectangle((0, 0, 880 * 2 - 1, 124 * 2 - 1), 124, fill=(*tag, 255))
-        btn = btn.resize((880, 124), Image.LANCZOS); t = Image.fromarray(cta)
-        btn.alpha_composite(t, ((880 - t.width) // 2, (124 - t.height) // 2 - 2)); self.cta = np.array(btn)
+        self.addr = _text(ADDRESS, 56, fg, kind="regular")
+        self.cta = _button(tag, tag_fg)
 
     def draw(self, f):
         c = np.empty((H, W, 3), np.uint8); c[:] = self.bg
@@ -430,7 +465,20 @@ class _Icing:
 
 # ---------------------------------------------------------------- music (made here, so there is no licence to pay)
 
-def _music(path, total, cuts, pops):
+MUSIC = {        # chords: (bass, notes), four beats each; tune: half beats
+    "doily": {"chords": [(48, (60, 64, 67)), (43, (59, 62, 67)), (45, (60, 64, 69)), (41, (60, 65, 69))], "end": (60, 64, 67, 72),
+              "tune": [79, None, 76, 79, None, 81, 79, None, 74, None, 71, 74, None, 76, 74, None,
+                       76, None, 72, 76, None, 79, 76, None, 77, None, 72, 77, 76, 74, 72, None]},
+    "picnic": {"chords": [(43, (59, 62, 67)), (48, (60, 64, 67)), (43, (59, 62, 67)), (50, (57, 62, 66))], "end": (59, 62, 67, 71),
+               "tune": [86, None, None, 83, 86, None, 83, 79, 84, None, None, 88, 84, None, None, None,
+                        86, None, None, 83, 86, None, 91, None, 90, None, 86, 88, 86, None, None, None]},
+    "window": {"chords": [(41, (60, 64, 69)), (40, (59, 62, 67)), (38, (60, 65, 69)), (43, (59, 65, 69))], "end": (60, 64, 67, 71),
+               "tune": [None, None, 76, None, 72, None, None, None, None, None, 74, None, 71, None, None, None,
+                        None, None, 72, None, 69, None, 65, None, None, None, 74, None, 77, None, 76, None]},
+}
+
+
+def _music(path, total, cuts, pops, look="doily", beat_frames=BEAT):
     sr = 44100; n = int(total / FPS * sr) + sr; L = np.zeros(n); R = np.zeros(n); rnd = np.random.default_rng(4)
 
     def add(sig, at, gain=1.0, pan=0.0):
@@ -451,28 +499,58 @@ def _music(path, total, cuts, pops):
 
     note = lambda m: 440 * 2 ** ((m - 69) / 12)
     marimba = [(1, 1), (4, .22), (10, .05)]; pluck = [(1, 1), (2, .5), (3, .28), (4, .14)]
-    chords = [(48, (60, 64, 67)), (43, (59, 62, 67)), (45, (60, 64, 69)), (41, (60, 65, 69))]
-    tune = [79, None, 76, 79, None, 81, 79, None, 74, None, 71, 74, None, 76, 74, None,
-            76, None, 72, 76, None, 79, 76, None, 77, None, 72, 77, 76, 74, 72, None]
-    beat = BEAT / FPS; beats = int(total / BEAT); last = beats - 2
+    chords, tune = MUSIC[look]["chords"], MUSIC[look]["tune"]
+    beat = beat_frames / FPS; beats = total // beat_frames; last = beats - (2 if beat_frames < 18 else 1)
+
+    def whistle(freq, dur):
+        t = np.arange(int(dur * sr)) / sr
+        s = np.sin(math.tau * freq * t + .35 * np.sin(math.tau * 5.6 * t) * np.minimum(1, t / .15)) + .12 * np.sin(math.tau * 2 * freq * t)
+        return s * np.minimum(1, t / .03) * np.minimum(1, (dur - t) / .06)
+
+    epiano = [(1, 1), (2, .22), (3, .07), (7, .025)]
     for b in range(beats):
         at = b * beat; root, ch = chords[(b // 4) % 4]
         if b == last:
-            root, ch = 48, (60, 64, 67, 72)
-            for k, m in enumerate(ch):
-                add(tone(note(m), 1.6, 2.6, pluck), at + k * .025, .17, (k - 1.5) * .2)
-            add(tone(note(36), 1.4, 2.5, pluck), at, .3); break
+            for k, m in enumerate(MUSIC[look]["end"]):
+                add(tone(note(m), 1.6, 2.6, epiano if look == "window" else pluck), at + k * .025, .17, (k - 1.5) * .2)
+            add(tone(note(chords[0][0] if look == "picnic" else 36), 1.4, 2.5, pluck), at, .3); break
         t = np.arange(int(.2 * sr)) / sr
-        add(np.sin(math.tau * (48 * t + 9 * (1 - np.exp(-t * 32)) / 3)) * np.exp(-t * 17), at, .55)
-        if b % 2:
-            add(noise(.13, 34, 3), at, .32); add(noise(.09, 45), at + .011, .10)
-        add(noise(.05, 90), at + beat / 2, .10, .3); add(noise(.03, 130), at + beat / 4, .05, -.3); add(noise(.03, 130), at + beat * .75, .05, -.3)
-        add(tone(note(root + (7 if b % 4 == 3 else 0)), .42, 5, [(1, 1), (2, .35), (3, .1)]), at, .30)
-        for k, m in enumerate(ch):
-            add(tone(note(m), .3, 11, pluck), at + beat / 2 + k * .007, .085, (k - 1) * .35)
+        kick = np.sin(math.tau * (48 * t + 9 * (1 - np.exp(-t * 32)) / 3)) * np.exp(-t * 17)
+        if look == "window":             # slow and soft: electric piano, bass, a brush
+            if b % 4 == 0:
+                add(tone(note(root), 2.4, 1.3, [(1, 1), (2, .3)]), at, .34); add(kick, at, .22)
+            if b % 4 in (0, 2):
+                for k, m in enumerate(ch):
+                    add(tone(note(m), 1.9, 1.9, epiano), at + k * (.05 if b % 4 == 0 else .012), .13, (k - 1) * .3)
+            if b % 2:
+                add(noise(.16, 26, 2), at, .07)
+            add(noise(.05, 80), at + beat / 2, .035, .3)
+        elif look == "picnic":           # a strummed ukulele, claps and a whistle
+            if b % 2 == 0:
+                add(kick, at, .42); add(tone(note(root), .45, 5, [(1, 1), (2, .4), (3, .12)]), at, .30)
+            else:
+                add(noise(.12, 36, 3), at, .34); add(noise(.08, 48), at + .012, .11)
+            for off, gain, order in ((0, .10, 1), (.5, .085, 1), (.75, .06, -1)):
+                for k, m in enumerate((*ch, ch[0] + 12)[::order]):
+                    add(tone(note(m), .28, 12, [(1, 1), (2, .6), (3, .35), (4, .2), (5, .1)]), at + off * beat + k * .011, gain, (k - 1.5) * .15)
+            for off in (.25, .5, .75):
+                add(noise(.03, 120), at + off * beat, .055, .35)
+        else:
+            add(kick, at, .55)
+            if b % 2:
+                add(noise(.13, 34, 3), at, .32); add(noise(.09, 45), at + .011, .10)
+            add(noise(.05, 90), at + beat / 2, .10, .3); add(noise(.03, 130), at + beat / 4, .05, -.3); add(noise(.03, 130), at + beat * .75, .05, -.3)
+            add(tone(note(root + (7 if b % 4 == 3 else 0)), .42, 5, [(1, 1), (2, .35), (3, .1)]), at, .30)
+            for k, m in enumerate(ch):
+                add(tone(note(m), .3, 11, pluck), at + beat / 2 + k * .007, .085, (k - 1) * .35)
         for h in range(2):
-            m = tune[(b * 2 + h) % 32]
-            if m:
+            i = (b * 2 + h) % 32; m = tune[i]
+            if m and look == "picnic":
+                ln = 1 + next((n for n in range(3) if i + n + 1 >= 32 or tune[i + n + 1]), 2)
+                add(whistle(note(m), min(ln * beat / 2 * .92, .8)), at + h * beat / 2, .10, .1)
+            elif m and look == "window":
+                add(tone(note(m), 1.5, 2.6, epiano), at + h * beat / 2, .15, .15)
+            elif m:
                 add(tone(note(m), .5, 7.5, marimba), at + h * beat / 2, .20, .12)
     for f in cuts:                       # the icing: a soft rising swish
         m = int(.42 * sr); t = np.arange(m) / m
@@ -483,6 +561,8 @@ def _music(path, total, cuts, pops):
             add(np.sin(math.tau * (300 * t + 4200 * t * t)) * np.exp(-t * 38), f / FPS, .26)
         elif kind == "thud":
             t = np.arange(int(.16 * sr)) / sr; add(np.sin(math.tau * (150 * t - 260 * t * t)) * np.exp(-t * 24), f / FPS, .40)
+        elif kind == "click":            # a light switch
+            add(noise(.02, 260), f / FPS, .30); add(tone(1900, .03, 120, [(1, 1)]), f / FPS, .10)
         else:                            # price: a small bell
             add(tone(note(88), .7, 7, [(1, 1), (2.76, .4)]), f / FPS, .11); add(tone(note(95), .7, 7, [(1, 1), (2.76, .3)]), f / FPS + .06, .09)
     n = int(total / FPS * sr); mix = np.stack([L[:n], R[:n]], 1); mix[-int(.25 * sr):] *= np.linspace(1, 0, int(.25 * sr))[:, None]
@@ -493,7 +573,9 @@ def _music(path, total, cuts, pops):
 
 # ---------------------------------------------------------------- the film
 
-class Reel:
+class _DoilyReel:
+    beat = BEAT
+
     def __init__(self, spec, logo_path):
         doily = _doily()
         self.scenes = [_Hook(spec, doily)] + [_Scene(i, p, doily) for i, p in enumerate(spec["products"])] + [_End(spec, logo_path)]
@@ -531,14 +613,318 @@ class Reel:
         return cuts, pops
 
 
+class _PicnicReel:
+    """One table seen from above: photo prints drop on a gingham cloth and the camera glides from one to the next."""
+    beat = BEAT
+    PW, PH = 860, 1090
+    TINTS = [(255, 236, 170), (196, 230, 246), (255, 208, 190), (200, 236, 214), (255, 206, 222)]
+    INK, RED = (48, 40, 66), (206, 32, 58)
+
+    def __init__(self, spec, logo_path):
+        ps = spec["products"]; n = len(ps); lengths = [HOOK] + [SCENE] * n + [END]
+        self.starts = [sum(lengths[:i]) for i in range(len(lengths))]; self.total = sum(lengths)
+        self.cloth = [self._gingham(k) for k in (1, 2, 4)]
+        rnd = random.Random(8)
+        self.prints = [self._pyramid(self._print(p, self.TINTS[i % 5])) for i, p in enumerate(ps)]
+        self.stickers = [_price(p["price"], (255, 205, 64), PLUM) if p.get("price") else None for p in ps]
+        self.shadow = self._shadow(self.PW, self.PH)
+        self.pos = [((-1) ** i * 560, 1250 + i * 740, (-1) ** i * rnd.uniform(3, 6)) for i in range(n)]
+        self.poses = [(0, 0, 1.0, 0.0)] + [(x, y, 1.1, a * .75) for x, y, a in self.pos]
+        mid, tall = (self.pos[-1][1] + self.pos[0][1]) / 2, self.pos[-1][1] - self.pos[0][1] + self.PH + 260
+        self.poses.append((0, mid, min(W / 2350, H / tall), 0.0))
+        self.card = self._card([(t, 190, self.RED, "hand") for t in spec["hook"]], 960, 210 + 200 * len(spec["hook"]))
+        self.card_shadow = self._shadow(self.card.shape[1], self.card.shape[0])
+        self.end = self._end_card(spec, logo_path); self.end_shadow = self._shadow(self.end.shape[1], self.end.shape[0])
+        cols = [(255, 205, 64), (226, 48, 108), (92, 190, 236), (70, 196, 170), (255, 158, 128)]
+        self.crumbs = [(rnd.uniform(-1500, 1500), rnd.uniform(-1100, self.pos[-1][1] + 1300), rnd.uniform(0, 180), rnd.choice(cols)) for _ in range(230)]
+
+    @staticmethod
+    def _gingham(k, sq=96):
+        a = np.empty((sq * 2, sq * 2, 3), np.uint8); a[:] = (255, 253, 250)
+        yy, xx = np.mgrid[:sq * 2, :sq * 2]; weave = ((xx + yy) // 4) % 2 == 0
+        mid = (xx < sq) ^ (yy < sq); a[mid & weave] = (238, 132, 143); a[mid & ~weave] = (245, 158, 166); a[(xx < sq) & (yy < sq)] = (214, 44, 66)
+        a = np.tile(a, (4, 4, 1))
+        return cv2.resize(a, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA) if k > 1 else a
+
+    @staticmethod
+    def _pyramid(im):
+        return im, np.array(Image.fromarray(im).resize((im.shape[1] // 2, im.shape[0] // 2), Image.LANCZOS))
+
+    @staticmethod
+    def _shadow(w, h):
+        im = Image.new("L", ((w + 160) // 4, (h + 160) // 4), 0)
+        ImageDraw.Draw(im).rectangle((20, 20, 20 + w // 4, 20 + h // 4), fill=255)
+        out = Image.new("RGBA", im.size, (70, 10, 30, 0)); out.putalpha(im.filter(ImageFilter.GaussianBlur(7)))
+        return np.array(out)
+
+    def _print(self, p, tint):
+        m = 46; side = self.PW - 2 * m; im = Image.new("RGBA", (self.PW, self.PH), (255, 255, 255, 255))
+        ph, _ = _still(p, side - 70)
+        yy, xx = np.mgrid[:side, :side]; g = np.clip((np.hypot(xx - side / 2, yy - side / 2) / side - .30) / .34, 0, 1)[..., None]
+        box = (255 - g * (255 - np.array(tint))).astype(np.uint8)       # white behind the product, so its colours stay true
+        box[35:side - 35, 35:side - 35] = cv2.multiply(box[35:side - 35, 35:side - 35], ph, scale=1 / 255)
+        im.paste(Image.fromarray(box), (m, m))
+        for text, size, y, col in ((p["label"], 122, side + 66, self.RED), (p["name"], 66, side + 212, self.INK)):
+            t = Image.fromarray(_text(text, size, col, side - 60, "hand")); im.alpha_composite(t, ((self.PW - t.width) // 2, y))
+        out = Image.new("RGBA", (self.PW, self.PH + 60), (255, 255, 255, 0)); out.paste(im, (0, 30))
+        tape = Image.new("RGBA", (250, 66), (255, 226, 130, 215)); d = ImageDraw.Draw(tape)
+        for x in range(0, 250, 14):
+            d.line((x, 0, x, 66), fill=(255, 214, 100, 215), width=3)
+        tape = tape.rotate(-3, expand=True, resample=Image.BICUBIC); out.alpha_composite(tape, ((self.PW - tape.width) // 2, 0))
+        return np.array(out)
+
+    @staticmethod
+    def _card(lines, w, h):
+        im = Image.new("RGBA", (w, h), (255, 255, 255, 255)); d = ImageDraw.Draw(im); y = 78
+        d.rounded_rectangle((24, 24, w - 25, h - 25), 26, outline=(206, 32, 58, 255), width=5)
+        for text, size, col, kind in lines:
+            t = Image.fromarray(_text(text, size, col, w - 90, kind)); im.alpha_composite(t, ((w - t.width) // 2, y)); y += int(size * 1.08)
+        return np.array(im)
+
+    def _end_card(self, spec, logo_path):
+        im = Image.fromarray(self._card([(spec["end_title"], 136, self.RED, "hand")], 960, 1130))
+        for spr, y in ((_logo(logo_path, 330), 286), (_text("Bake & Party", 100, self.INK), 640), (_text(ADDRESS, 58, self.INK, 800, "regular"), 775),
+                       (_button(self.RED, WHITE, 820, 120), 910)):
+            t = Image.fromarray(spr); im.alpha_composite(t, ((960 - t.width) // 2, y))
+        return np.array(im)
+
+    def _camera(self, f):
+        i = max(k for k, s in enumerate(self.starts) if k == 0 or f >= s - 8)
+        local = f - self.starts[i]; b = self.poses[i]
+        drift = (local if i else f) * .0004
+        if i:
+            a = self.poses[i - 1]; t = _in_out((local + 8) / 19)
+            dip = math.sin(t * math.pi) * (.16 if i < len(self.poses) - 1 else 0)
+            x, y, s, r = (p + (q - p) * t for p, q in zip(a, b)); s = s * (1 - dip) + drift * t
+        else:
+            x, y, s, r = b; s += drift
+            r += math.sin(f * .05) * .5
+        if 0 < i < len(self.poses) - 1 and 11 <= local < 19:      # the table feels the print land
+            y += 9 * math.exp(-(local - 11) / 2.5) * math.cos((local - 11) * 2.2)
+        return x, y, s, -r
+
+    def frame(self, f):
+        cx, cy, s, r = self._camera(f); k = 0 if s > .8 else 1 if s > .5 else 2
+        ca, sa = math.cos(math.radians(r)), math.sin(math.radians(r))
+        see = lambda x, y: (W / 2 + s * (ca * (x - cx) - sa * (y - cy)), 900 + s * (sa * (x - cx) + ca * (y - cy)))
+        q = s * 2 ** k; ox, oy = see(0, 0)
+        m = np.array([[q * ca, -q * sa, ox], [q * sa, q * ca, oy]])
+        c = cv2.warpAffine(self.cloth[k], m, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+        for x, y, a, col in self.crumbs:
+            px, py = see(x, y)
+            if -30 < px < W + 30 and -30 < py < H + 30:
+                an = math.radians(a + r); dx, dy = math.cos(an) * 17 * s, math.sin(an) * 17 * s; th = max(3, int(15 * s))
+                cv2.line(c, (int(px - dx), int(py - dy + 4 * s)), (int(px + dx), int(py + dy + 4 * s)), (150, 40, 60), th, cv2.LINE_AA)
+                cv2.line(c, (int(px - dx), int(py - dy)), (int(px + dx), int(py + dy)), col, th, cv2.LINE_AA)
+
+        def lay(sprite, shadow, x, y, a, size, t):
+            """A paper falling on the table: t < 0 in the air, t >= 0 lying there."""
+            air = _clamp(-t / 7) ** 1.5; px, py = see(x, y); z = s * size * (1 + .75 * air)
+            _put(c, shadow, px + (10 + 90 * air) * s, py + (16 + 130 * air) * s, 4 * z, a + r, opacity=.5 - .28 * air)
+            big, half = sprite if isinstance(sprite, tuple) else (sprite, None)
+            small = half is not None and z < .62
+            _put(c, half if small else big, px, py - 60 * air * s, z * (2 if small else 1), a + r + 9 * air, opacity=_clamp((t + 7) / 2.5))
+
+        n = len(self.prints)
+        if f < self.starts[1] + 14:      # the opening: a card with small prints fanned under it
+            fan = min(3, n)
+            for j in range(fan):
+                t = f - BEAT if j == 2 else 0
+                if t > -7:
+                    lay(self.prints[(n - 1 - j) % n], self.shadow, (0, -285, 285)[j], (400, 340, 350)[j] - 10, (2, -11, 10)[j], .56, t)
+            lay(self.card, self.card_shadow, 0, -370, -2.5, 1, 0)
+        for i, (x, y, a) in enumerate(self.pos):
+            t = f - self.starts[i + 1] - 11
+            if t <= -7:
+                break
+            if i == 0 or f - self.starts[i + 1] < 5 * SCENE:
+                lay(self.prints[i], self.shadow, x, y, a, 1, t)
+                if self.stickers[i] is not None and t > 19:
+                    g = 1 + 1.1 * (1 - _clamp((t - 19) / 5)) ** 2 - .09 * math.sin(_clamp((t - 24) / 8) * math.pi)
+                    px, py = see(x - 330, y + 210); _put(c, self.stickers[i], px, py, s * g * .95, a + r - 9, opacity=_clamp((t - 19) / 3))
+        t = f - self.starts[-1] - 24
+        if t > -7:
+            air = _clamp(-t / 7) ** 1.5; z = 1 + .6 * air + (.012 * math.exp(-(f % BEAT) / 4) if t > 12 else 0)
+            _put(c, self.end_shadow, CX + 14 + 90 * air, 922 + 130 * air, 4 * z, -1.5, opacity=.55 - .3 * air)
+            _put(c, self.end, CX, 900, z, -1.5 + 7 * air, opacity=_clamp((t + 7) / 2.5))
+        return c
+
+    def sounds(self):
+        pops = [(BEAT, "thud")]
+        for i, s in enumerate(self.starts[1:-1]):
+            pops.append((s + 11, "thud"))
+            if self.stickers[i] is not None:
+                pops.append((s + 34, "bell"))
+        return [s - 8 for s in self.starts[1:]], pops + [(self.starts[-1] + 24, "thud")]
+
+
+class _WindowReel:
+    """A shop window at night: the camera goes down past lit niches, and each one's lights turn on as it arrives."""
+    beat = 20
+    STEP, FIRST = 1560, 960          # distance between niches; how far down the first stop is
+    TOP, NW, NH = 250, 780, 900      # the niche, relative to its stop
+    WALL, BRASS, IVORY = (20, 58, 52), (222, 178, 104), (255, 244, 222)
+
+    def __init__(self, spec, logo_path):
+        ps = spec["products"]; n = len(ps); b = self.beat; lengths = [3 * b] + [4 * b] * n + [6 * b]
+        self.starts = [sum(lengths[:i]) for i in range(len(lengths))]; self.total = sum(lengths)
+        self.stops = [0] + [self.FIRST + i * self.STEP for i in range(n)] + [self.FIRST + n * self.STEP + 120]
+        self.priced = [bool(p.get("price")) for p in ps]
+        tall = self.stops[-1] + H + 40
+        wall = np.empty((tall, W, 3), np.uint8); wall[:] = self.WALL
+        light = (np.clip(1 - np.abs(np.arange(W) - W / 2) / (W * .62), 0, 1) * 26).astype(np.uint8)      # softly lighter in the middle
+        wall = cv2.add(wall, np.repeat(np.repeat(light[None, :, None], 3, 2), tall, 0))
+        im = Image.fromarray(wall); d = ImageDraw.Draw(im)
+        for x in (46, W - 52):
+            d.rectangle((x, 0, x + 5, tall), fill=(58, 104, 92))
+        self._hook(im, spec["hook"])
+        self.unlit, self.lit, self.bulbs = im, [], []
+        for i, p in enumerate(ps):
+            dark, bright = self._niche(im.crop((0, self.stops[i + 1] + self.TOP - 60, W, self.stops[i + 1] + self.TOP - 60 + 1420)), p)
+            im.paste(dark, (0, self.stops[i + 1] + self.TOP - 60)); self.lit.append(np.array(bright))
+        self._ending(im, self.stops[-1], spec["end_title"], logo_path)
+        self.unlit = np.array(im)
+        cx, r, top, bottom = W / 2, self.NW / 2 + 34, self.TOP + self.NW / 2, self.TOP + self.NH - 20
+        self.bulb_xy = [(cx - r, y) for y in np.linspace(bottom, top, 6)] + \
+                       [(cx - r * math.cos(a), top - r * math.sin(a)) for a in np.linspace(0, math.pi, 17)[1:-1]] + \
+                       [(cx + r, y) for y in np.linspace(top, bottom, 6)]
+        self.glow = self._dot(70, (255, 206, 120), 16, 190); self.bulb = self._dot(24, (255, 246, 214), 1.2, 255)
+        rnd = random.Random(5)
+        self.bokeh = [(rnd.choice((rnd.uniform(-60, 130), rnd.uniform(W - 130, W + 60))), rnd.uniform(0, 5200), self._dot(int(rnd.uniform(110, 230)), rnd.choice([(255, 206, 130), (255, 170, 150), (255, 236, 190)]), 7, rnd.randint(26, 52)))
+                      for _ in range(20)]
+        g = np.zeros((self.NH, 520), np.uint8)
+        cv2.fillPoly(g, [np.array([[260, 0], [380, 0], [120, self.NH], [0, self.NH]])], 95)
+        cv2.fillPoly(g, [np.array([[420, 0], [460, 0], [200, self.NH], [160, self.NH]])], 70)
+        self.glint = np.dstack([np.full((*g.shape, 3), 255, np.uint8), cv2.GaussianBlur(g, (0, 0), 5)])
+
+    @staticmethod
+    def _dot(size, col, blur, alpha):
+        k = 2; im = Image.new("L", (size * k, size * k), 0); m = size * k * (.5 - (.5 - min(.32, blur * 2.2 / size)))
+        ImageDraw.Draw(im).ellipse((m, m, size * k - m, size * k - m), fill=alpha)
+        out = Image.new("RGBA", (size, size), (*col, 0)); out.putalpha(im.filter(ImageFilter.GaussianBlur(blur * k / 2)).resize((size, size), Image.LANCZOS))
+        return np.array(out)
+
+    def _hook(self, im, lines):
+        k = 2; aw = Image.new("RGBA", (W * k, 430 * k), (0, 0, 0, 0)); d = ImageDraw.Draw(aw); n = 9; w = W * k / n
+        for i in range(n):               # the awning
+            col = (206, 38, 84) if i % 2 == 0 else (255, 246, 230)
+            d.rectangle((i * w, 0, (i + 1) * w, 330 * k), fill=col); d.pieslice((i * w, 330 * k - w / 2, (i + 1) * w, 330 * k + w / 2), 0, 180, fill=col)
+        aw = aw.resize((W, 430), Image.LANCZOS)
+        sh = Image.new("RGBA", aw.size, (0, 18, 16, 0)); sh.putalpha(aw.getchannel("A").point(lambda v: v * 130 // 255).filter(ImageFilter.GaussianBlur(14)))
+        im.paste(sh, (0, 26), sh); im.paste(aw, (0, 0), aw)
+        for i, t in enumerate(lines):
+            t = Image.fromarray(_text(t, 176, self.IVORY, 940, "serif")); im.paste(t, ((W - t.width) // 2, 545 + i * 192), t)
+
+    def _niche(self, bg, p):
+        """The same piece of wall with its niche dark, and lit. Returns two images."""
+        k, y0 = 2, 60; arch = Image.new("L", (self.NW * k, self.NH * k), 0); d = ImageDraw.Draw(arch)
+        d.ellipse((0, 0, self.NW * k - 1, self.NW * k - 1), fill=255); d.rectangle((0, self.NW * k // 2, self.NW * k, self.NH * k), fill=255)
+        arch = arch.resize((self.NW, self.NH), Image.LANCZOS)
+        yy, xx = np.mgrid[:self.NH // 4, :self.NW // 4]; dist = np.sqrt((xx * 4 - self.NW / 2) ** 2 + (yy * 4 - 330) ** 2) / 720
+        inside = np.stack([255 - 6 * dist, 251 - 40 * dist, 243 - 92 * dist], 2).clip(0, 255).astype(np.uint8)
+        inside = cv2.resize(inside, (self.NW, self.NH), interpolation=cv2.INTER_LINEAR)
+        ph, (w, h) = _still(p, 610)
+        x, y = (self.NW - 610) // 2, self.NH - 26 - h - (610 - h) // 2     # the product stands on the shelf
+        if w > h * 2.2:
+            y -= 170                                                       # a banner hangs in the middle
+        a, b = max(0, y), min(self.NH, y + 610)
+        inside[a:b, x:x + 610] = cv2.multiply(inside[a:b, x:x + 610], ph[a - y:b - y], scale=1 / 255)
+        words = [(_text(p["label"], 150, self.IVORY, 900, "serif"), 1040), (_text(p["name"], 58, (214, 226, 214), 900, "regular"), 1215)]
+        if p.get("price"):
+            price = p["price"]; words.append((_text(f"₪{price:.2f}" if price != int(price) else f"₪{int(price)}", 84, self.BRASS), 1300))
+        out = []
+        for lit in (False, True):
+            im = bg.copy(); d = ImageDraw.Draw(im); x0 = (W - self.NW) // 2
+            frame = arch.resize((self.NW + 24, self.NH + 12), Image.LANCZOS)
+            im.paste(self.BRASS if lit else (120, 104, 66), (x0 - 12, y0 - 12), frame)
+            im.paste(Image.fromarray(inside if lit else cv2.multiply(inside, (.27, .23, .19, 0))), (x0, y0), arch)
+            d.rectangle((x0 - 56, y0 + self.NH, x0 + self.NW + 55, y0 + self.NH + 22), fill=self.BRASS if lit else (120, 104, 66))
+            d.rectangle((x0 - 56, y0 + self.NH + 22, x0 + self.NW + 55, y0 + self.NH + 30), fill=(10, 34, 30))
+            for t, ty in words:
+                t = Image.fromarray(t)
+                if not lit:
+                    t.putalpha(t.getchannel("A").point(lambda v: v // 5))
+                im.paste(t, ((W - t.width) // 2, ty), t)
+            out.append(im)
+        return out
+
+    def _ending(self, im, y, title, logo_path):
+        for spr, dy in ((_text(title, 140, self.IVORY, 940, "serif"), 245), (_logo(logo_path, 400), 515), (_text("Bake & Party", 118, self.BRASS, kind="serif"), 965),
+                        (_text(ADDRESS, 60, self.IVORY, 900, "regular"), 1130), (_button(self.BRASS, (20, 46, 42)), 1270)):
+            t = Image.fromarray(spr); im.paste(t, ((W - t.width) // 2, y + dy), t)
+
+    def _camera(self, f):
+        i = max(k for k, s in enumerate(self.starts) if k == 0 or f >= s - 12)
+        if not i:
+            return 0.0, 1.0, 0
+        t = _in_out((f - self.starts[i] + 12) / 24); t = t * t * (3 - 2 * t) * .4 + t * .6
+        return self.stops[i - 1] + (self.stops[i] - self.stops[i - 1]) * t, 1 + .035 * _clamp((f - self.starts[i] - 6) / 70), i
+
+    def _power(self, i, f):
+        """How bright niche i is: a small flicker, then on."""
+        t = f - self.starts[i + 1] - 6
+        if i == 0 and t < 0:
+            return .72
+        return 0.0 if t < 0 else .7 if t < 2 else .15 if t < 5 else _clamp(.6 + (t - 5) / 10)
+
+    def frame(self, f):
+        y, zoom, _ = self._camera(f); y0 = int(round(y)); c = self.unlit[y0:y0 + H].copy()
+        for i, lit in enumerate(self.lit):
+            p = self._power(i, f); top = self.stops[i + 1] + self.TOP - 60 - y0; a, b = max(0, top), min(H, top + lit.shape[0])
+            if b <= a:
+                continue
+            if p > 0:
+                c[a:b] = cv2.addWeighted(c[a:b], 1 - p, lit[a - top:b - top], p, 0) if p < 1 else lit[a - top:b - top]
+            t = f - self.starts[i + 1] - 6; off = self.stops[i + 1] - y0; n = len(self.bulb_xy)
+            if 26 < t < 52:              # light runs over the glass
+                x0 = (W - self.NW) // 2; ga, gb = max(0, off + self.TOP), min(H, off + self.TOP + self.NH)
+                keep = c[ga:gb].copy(); _put(c, self.glint, x0 - 300 + (self.NW + 600) * _in_out((t - 26) / 26), off + self.TOP + self.NH / 2)
+                edge = np.abs(np.arange(W) - W / 2)[None, :]; rows = np.arange(ga, gb)[:, None] - off - self.TOP; r = self.NW / 2
+                out = (edge > r) | ((rows < r) & (edge ** 2 + (rows - r) ** 2 > r * r))
+                cv2.copyTo(keep, out.astype(np.uint8), c[ga:gb])
+            for j, (bx, by) in enumerate(self.bulb_xy):
+                yy = by + off
+                if not -40 < yy < H + 40:
+                    continue
+                on = t > 2 + abs(j - n / 2) * -.5 + n * .25 or (i == 0 and t < 0)
+                if on:
+                    tw = .55 + .45 * (((j + f // 10) % 3) != 0); _put(c, self.glow, bx, yy, 1, opacity=tw)
+                _put(c, self.bulb, bx, yy, 1, opacity=1 if on else .22)
+        t = f - self.starts[-1]
+        if t > -12:
+            for j in range(28):          # a ring of bulbs around the logo
+                a = j * math.tau / 28; bx, by = CX + 252 * math.cos(a), self.stops[-1] - y0 + 715 + 252 * math.sin(a)
+                if -40 < by < H + 40:
+                    if t > 6 + j * .6:
+                        _put(c, self.glow, bx, by, 1, opacity=.55 + .45 * (((j + f // 10) % 3) != 0))
+                    _put(c, self.bulb, bx, by, 1, opacity=1 if t > 6 + j * .6 else .22)
+        for x, by, spr in self.bokeh:    # out-of-focus lights in front, moving faster than the wall
+            yy = (by - y * 1.55 - f * .5) % 5200 - 300
+            if yy < H + 200:
+                _put(c, spr, x, yy)
+        if zoom > 1:
+            m = np.array([[zoom, 0, CX * (1 - zoom)], [0, zoom, 850 * (1 - zoom)]]); c = cv2.warpAffine(c, m, (W, H), flags=cv2.INTER_LINEAR)
+        return c
+
+    def sounds(self):
+        pops = []
+        for i, s in enumerate(self.starts[1:-1]):
+            pops += [(s + 6, "click"), (s + 11, "click")] + ([(s + 34, "bell")] if self.priced[i] else [])
+        return [s - 10 for s in self.starts[1:]], pops + [(self.starts[-1] + 6, "click")]
+
+
+LOOKS = {"doily": _DoilyReel, "picnic": _PicnicReel, "window": _WindowReel}
+
+
 def render_reel(spec, out_path, logo_path):
     import imageio_ffmpeg
-    reel = Reel(spec, logo_path)
+    look = spec.get("look") if spec.get("look") in LOOKS else "doily"
+    reel = LOOKS[look](spec, logo_path)
     with tempfile.TemporaryDirectory() as td:
-        wav = os.path.join(td, "music.wav"); _music(wav, reel.total, *reel.sounds())
+        wav = os.path.join(td, "music.wav"); _music(wav, reel.total, *reel.sounds(), look, reel.beat)
         cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
                "-r", str(FPS), "-i", "-", "-i", wav, "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-               "-af", "loudnorm=I=-15:TP=-1.5:LRA=11", "-ar", "44100", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+               "-af", "loudnorm=I=-15:TP=-1.5:LRA=11", "-ar", "44100", "-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "20", "-maxrate", "7M", "-bufsize", "14M",
                "-profile:v", "high", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", out_path]
         with open(os.path.join(td, "err.txt"), "w+b") as err:
@@ -553,3 +939,20 @@ def render_reel(spec, out_path, logo_path):
                 err.seek(0); print(f"[SOCIAL] ffmpeg (reel): {err.read()[-600:]!r}")
                 raise social.SocialError("יצירת הסרטון נכשלה")
     return out_path
+
+
+def cover(spec, logo_path):
+    """The first frame as a JPEG file's bytes: the picture shown before the video plays."""
+    import io
+    look = spec.get("look") if spec.get("look") in LOOKS else "doily"
+    buf = io.BytesIO(); Image.fromarray(LOOKS[look](spec, logo_path).frame(0)).save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+if __name__ == "__main__":
+    if hasattr(os, "nice"):
+        os.nice(10)                      # customers on the site come first
+    cv2.setNumThreads(2)
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        _spec = json.load(fh)
+    render_reel(_spec, sys.argv[2], sys.argv[3])
