@@ -9954,7 +9954,20 @@ def catalog_audit_file(sess: dict = Depends(require_admin)):
 import social
 
 SOCIAL_DEFAULTS = {"social_enabled": "1", "social_hour": "9", "social_prices": "1", "social_video_days": "1,3",
-                   "social_video_style": "funny", "social_video_tier": "lite", "social_recipe_character": "random"}
+                   "social_video_style": "funny", "social_video_tier": "lite", "social_recipe_character": "random",
+                   "social_other_days": "reel", "social_reel_look": "random", "social_ask_first": "1"}
+SOCIAL_ASK_HOURS = 2      # how long the owner has to choose today's post before one is made without her
+
+# The topics offered in the "what goes up today" picker: key -> (label, what Claude is told, words to find products by).
+# "new", "sale" and "holiday" are added by _social_topics only when they are relevant.
+SOCIAL_TOPICS = {
+    "birthday": ("🎂 יום הולדת", "ימי הולדת: כל מה שצריך למסיבה ולעוגה", ["הולדת", "birthday", "בלון", "נרות", "כרזת", "טופר"]),
+    "baking": ("🧁 אופים בבית", "אפייה ביתית: חומרי גלם ואביזרי אפייה", ["אפייה", "קמח", "שוקולד", "תבנית", "קאפקייק", "אבקת", "מיקסר", "מטרפה"]),
+    "shabbat": ("🍞 שבת ואירוח", "מתכוננים לשבת ולאירוח: אפייה, הגשה ושולחן יפה", ["חלה", "שבת", "הגשה", "אירוח", "מגש", "מעמד"]),
+    "decor": ("✨ קישוט עוגות", "קישוט עוגות וקינוחים", ["קישוט", "סוכריות", "זילוף", "בצק סוכר", "צבע מאכל", "טופר", "דף סוכר", "אכיל"]),
+    "kids": ("🧸 ילדים ומתנות", "ילדים: מתנות קטנות, הפתעות ויצירה", ["מתנה", "ילדים", "משחק", "סקווישי", "יצירה", "צעצוע", "הפתעה"]),
+    "balloons": ("🎈 בלונים ומסיבות", "בלונים וקישוטים למסיבה", ["בלון", "בלונים", "שרשרת", "כרזת", "קונפטי", "מסיבה"]),
+}
 
 def _social_settings(cur):
     cur.execute("SELECT key, value FROM settings WHERE key LIKE 'social_%%';")
@@ -9968,6 +9981,10 @@ def _social_settings(cur):
             # who tells the recipe in talking recipe videos: random / man / woman / kid
             "recipe_character": d.get("social_recipe_character") or SOCIAL_DEFAULTS["social_recipe_character"],
             "dad_photos": _social_dad_photos(cur),
+            # what the draft is on the days that aren't video days: reel (made in code, free) / image
+            "other_days": d.get("social_other_days") or SOCIAL_DEFAULTS["social_other_days"],
+            "reel_look": d.get("social_reel_look") or SOCIAL_DEFAULTS["social_reel_look"],         # random / one of social.REEL_LOOKS
+            "ask_first": d.get("social_ask_first", SOCIAL_DEFAULTS["social_ask_first"]) == "1",
             "video_tier": d.get("social_video_tier") or SOCIAL_DEFAULTS["social_video_tier"],      # lite (cheap) / fast (better)
             "profile": d.get("social_profile") or ""}
 
@@ -10024,6 +10041,7 @@ def _social_post_row(r):
             "frame_url": r[19], "story": (json.loads(r[20] or "{}") or {}).get("story_he") or "",
             "ai_error": (json.loads(r[20] or "{}") or {}).get("ai_error"),
             "video_style": (json.loads(r[20] or "{}") or {}).get("video_style"),
+            "look": ((json.loads(r[20] or "{}") or {}).get("reel") or {}).get("look"),
             "character": (json.loads(r[20] or "{}") or {}).get("character"),
             "lines": [c.get("say", "") for c in ((json.loads(r[20] or "{}") or {}).get("clips") or [])]}
 
@@ -10146,6 +10164,67 @@ def _social_video_job(post_id, product_ids, design, frame_url=None):
         else:
             push_to_admins("🎬 הסרטון לא הצליח", (err or "")[:120], "/admin.html#social")
 
+_reel_lock = threading.Lock()      # one film at a time, so the site stays quick for customers
+
+def _social_reel_job(post_id, reel):
+    """Runs in a background thread: makes the product Reel in a separate low-priority process (no paid service)."""
+    import shutil, subprocess, sys, tempfile
+    url, status, err = None, "failed", None
+    try:
+        conn = get_conn(); cur = conn.cursor()
+        ids = [p["id"] for p in reel["products"]]
+        cur.execute("SELECT id, image_url FROM Products WHERE id = ANY(%s);", (ids,))
+        imgs = {i: os.path.join(IMAGES_DIR, os.path.basename(u)) for i, u in cur.fetchall() if u}
+        cur.close(); conn.close()
+        products = [{**p, "photo": imgs[p["id"]]} for p in reel["products"] if os.path.isfile(imgs.get(p["id"], ""))]
+        if len(products) < 2:
+            raise social.SocialError("למוצרים של הסרטון אין תמונות")
+        name = f"social-{uuid.uuid4().hex}.mp4"
+        with _reel_lock, tempfile.TemporaryDirectory() as td:
+            conn = get_conn(); cur = conn.cursor()      # replaced or skipped while it waited its turn: nothing to make
+            cur.execute("SELECT status FROM social_posts WHERE id = %s;", (post_id,))
+            now_is = cur.fetchone(); cur.close(); conn.close()
+            if not now_is or now_is[0] not in ("draft", "failed"):
+                raise social.SocialError("הפוסט הוחלף")
+            spec, out = os.path.join(td, "spec.json"), os.path.join(td, "reel.mp4")
+            with open(spec, "w", encoding="utf-8") as f:
+                json.dump({**reel, "products": products}, f, ensure_ascii=False)
+            r = subprocess.run([sys.executable, os.path.join(STATIC_DIR_ROOT, "product_reel.py"), spec, out,
+                                os.path.join(STATIC_DIR_ROOT, "logo-web.jpg")], capture_output=True, text=True, timeout=1500)
+            if r.returncode != 0 or not os.path.isfile(out):
+                print(f"[SOCIAL] reel for post {post_id}: {(r.stderr or r.stdout)[-800:]}")
+                raise social.SocialError("יצירת הסרטון נכשלה. אפשר לנסות שוב.")
+            shutil.copyfile(out, os.path.join(IMAGES_DIR, name))
+        url, status = f"/images/{name}", "ready"
+    except Exception as e:
+        print(f"[SOCIAL] reel for post {post_id} failed: {e}")
+        err = (str(e) if isinstance(e, social.SocialError) else "יצירת הסרטון נכשלה. אפשר לנסות שוב.")[:300]
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""UPDATE social_posts SET video_url = COALESCE(%s, video_url), video_status = %s, video_error = %s
+                   WHERE id = %s AND video_status = 'rendering' RETURNING status;""", (url, status, err, post_id))
+    r = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if r and r[0] == "draft":
+        push_to_admins(*(("🎬 הסרטון של היום מוכן", "אפשר לצפות ולאשר") if status == "ready" else ("🎬 הסרטון לא הצליח", err[:120])), "/admin.html#social")
+
+def _social_start_reel(post_id, look=None):
+    """Starts making a draft's product Reel, optionally in another look. False when one is already being made."""
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT design, product_ids FROM social_posts WHERE id = %s;", (post_id,))
+    r = cur.fetchone(); design = json.loads((r and r[0]) or "{}") or {}; reel = design.get("reel")
+    if not reel:
+        cur.close(); conn.close()
+        raise social.SocialError("לפוסט הזה אין סרטון מוצרים. צרו טיוטה חדשה.")
+    if look in social.REEL_LOOKS:
+        reel["look"] = look
+    cur.execute("""UPDATE social_posts SET media = 'video', video_status = 'rendering', video_error = NULL, video_url = NULL,
+                       video_started_at = NOW(), design = %s
+                   WHERE id = %s AND status IN ('draft', 'failed') AND video_status IS DISTINCT FROM 'rendering' RETURNING id;""",
+                (json.dumps(design, ensure_ascii=False), post_id))
+    ok = cur.fetchone(); conn.commit(); cur.close(); conn.close()
+    if ok:
+        threading.Thread(target=_social_reel_job, args=(post_id, reel), daemon=True).start()
+    return bool(ok)
+
 def _social_video_day_key():
     return "social_vids_made_" + datetime.now(ISRAEL_TZ).date().isoformat()
 
@@ -10163,7 +10242,7 @@ def _social_start_video(post_id, product_ids, design):
     # Only videos that were really made count (failed attempts aren't charged by Google), plus ones in progress
     cur.execute("SELECT value FROM settings WHERE key = %s;", (_social_video_day_key(),))
     r = cur.fetchone()
-    cur.execute("SELECT COUNT(*) FROM social_posts WHERE video_status = 'rendering';")
+    cur.execute("SELECT COUNT(*) FROM social_posts WHERE video_status = 'rendering' AND COALESCE(design, '') NOT LIKE '%\"video_style\": \"reel\"%';")
     if (int(r[0] or 0) if r else 0) + cur.fetchone()[0] >= _AI_VIDEO_CAP:
         cur.close(); conn.close()
         raise social.SocialError(f"הגעתם למגבלה של {_AI_VIDEO_CAP} סרטונים ביום (כל סרטון עולה כסף בגוגל). אפשר שוב מחר.")
@@ -10221,9 +10300,94 @@ def _social_catalog():
              "photo": bool(r[4]) and r[4].startswith("/images/") and os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(r[4])))}
             for r in rows]
 
-def social_generate(origin="manual", note=None, replace_id=None, media=None, style=None, character=None):
+_HOLIDAY_WORDS = {"חנוכה": ["חנוכה", "סופגני", "נרות"], "ט״ו בשבט": ["פירות", "מיובש", "אגוז", "תמר", "שקד"], "פורים": ["פורים", "תחפוש", "משלוח מנות", "אוזני"],
+                  "פסח": ["לפסח", "קוקוס", "שקדים"], "שביעי של פסח": ["לפסח"], "יום העצמאות": ["עצמאות", "דגל", "כחול"],
+                  "שבועות": ["שבועות", "גבינה", "ביסקוויט"], "ט״ו באב": ["לבבות", "אהבה", "לב "], "ראש השנה": ["דבש", "ראש השנה", "רימון"],
+                  "סוכות": ["סוכה", "סוכות", "שרשרת"]}
+
+def _social_topics(cur):
+    """The topics offered today: [{key, label}], the timely ones first."""
+    out = []
+    cur.execute("""SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '14 days'), COUNT(*) FILTER (WHERE is_on_sale)
+                   FROM Products WHERE NOT hidden AND stock_quantity > 0 AND category_id IS NOT NULL AND image_url LIKE '/images/%%';""")
+    new, sale = cur.fetchone()
+    if new >= 3:
+        out.append({"key": "new", "label": "🆕 חדש בחנות"})
+    if sale >= 3:
+        out.append({"key": "sale", "label": "🏷️ מבצעים"})
+    for n, _days in social.upcoming_holidays(datetime.now(ISRAEL_TZ).date(), 30)[:2]:
+        out.append({"key": "holiday:" + n, "label": "🗓️ " + n})
+    return out + [{"key": k, "label": v[0]} for k, v in SOCIAL_TOPICS.items()]
+
+def _social_topic(key):
+    """A topic from the picker -> (what Claude is told, words to find products by, SQL condition)."""
+    if key == "new":
+        return "מוצרים חדשים שהגיעו עכשיו לחנות", [], "p.created_at > NOW() - INTERVAL '30 days'"
+    if key == "sale":
+        return "מוצרים שנמצאים עכשיו במבצע", [], "p.is_on_sale"
+    if (key or "").startswith("holiday:"):
+        name = key[8:]
+        if name in {h[1] for h in social.HOLIDAYS}:
+            return f"מתכוננים ל{name}", _HOLIDAY_WORDS.get(name.split(" (")[0], [name.split(" (")[0]]), None
+    if key in SOCIAL_TOPICS:
+        return SOCIAL_TOPICS[key][1], SOCIAL_TOPICS[key][2], None
+    return None, [], None
+
+_NOTE_STOP = {"משהו", "פוסט", "סרטון", "תמונה", "בלי", "עם", "על", "של", "את", "לא", "כן", "יותר", "פחות", "קצר", "מחיר", "מחירים", "היום", "מחר",
+              "רק", "גם", "או", "זה", "יש", "אני", "רוצה", "שיהיה", "מוצרים", "מוצר", "חנות", "בחנות"}
+
+def _note_words(note):
+    """The words of the owner's own idea that may name products, also without a leading ל/ה/ב/ו/מ/ש."""
+    out = []
+    for w in re.findall(r"[\w״\"']{3,}", note or ""):
+        if w in _NOTE_STOP:
+            continue
+        out.append(w)
+        if len(w) > 4 and w[0] in "להבומש":
+            out.append(w[1:])
+    return out[:14]
+
+def _social_topic_products(cur, words, cond, used):
+    """Products that fit the topic (found by name, category and search words), those not posted lately first."""
+    if not words and not cond:
+        return []
+    where, args = cond, []
+    if not cond:
+        where = "(p.name || ' ' || COALESCE(c.name, '') || ' ' || COALESCE(p.search_terms, '')) ILIKE ANY(%s)"
+        args = [["%" + w.replace("%", "").replace("_", "") + "%" for w in words]]
+    cur.execute(f"""SELECT p.id, p.name, COALESCE(c.name, ''), p.price, p.image_url, p.category_id FROM Products p
+                    LEFT JOIN Categories c ON c.id = p.category_id
+                    WHERE NOT p.hidden AND p.stock_quantity > 0 AND p.category_id IS NOT NULL AND p.image_url LIKE '/images/%%' AND {where}
+                    ORDER BY (p.id = ANY(%s)), random() LIMIT 300;""", (*args, list(used) or [0]))
+    # Up to 5 of a category, so one big category doesn't fill the whole list
+    out, per = [], {}
+    for r in cur.fetchall():
+        if per.get(r[5], 0) < 5 and os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(r[4]))):
+            per[r[5]] = per.get(r[5], 0) + 1; out.append(r)
+        if len(out) == 32:
+            break
+    return out
+
+def _social_mark_today(cur):
+    """Today's post was already taken care of: the automatic draft doesn't come on top of it."""
+    _setting_set(cur, "social_last_auto", datetime.now(ISRAEL_TZ).date().isoformat())
+
+def _social_pick_look(look, st):
+    """The Reel's look: the one asked for, else the one in the settings, else one not used in the last Reel."""
+    for l in (look, st["reel_look"]):
+        if l in social.REEL_LOOKS:
+            return l
+    import random
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""SELECT design FROM social_posts WHERE design LIKE '%%"video_style": "reel"%%' ORDER BY created_at DESC LIMIT 1;""")
+    r = cur.fetchone(); cur.close(); conn.close()
+    last = ((json.loads(r[0]) or {}).get("reel") or {}).get("look") if r else None
+    return random.choice([l for l in social.REEL_LOOKS if l != last])
+
+def social_generate(origin="manual", note=None, replace_id=None, media=None, style=None, character=None, topic=None, look=None):
     """Creates a new draft: picks products, Claude writes the text, builds the image. Older drafts are
-    marked 'replaced'. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
+    marked 'replaced'. media: image / video (a paid Google video) / reel (a product Reel made in code, free) / None = by the day.
+    topic: a key from _social_topics. Returns the new post (dict). Raises social.SocialError with a Hebrew message."""
     conn = get_conn(); cur = conn.cursor()
     try:
         st = _social_settings(cur)
@@ -10249,7 +10413,29 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
                 continue
             seen_cat.add(r[5])
             cands.append({"id": r[0], "name": r[1], "category": r[2], "price": float(r[3]), "image": r[4]})
-        cands = cands[:24]
+        topic_text, words, cond = None, [], None
+        prev_design = {}
+        if replace_id:
+            cur.execute("SELECT design FROM social_posts WHERE id = %s;", (replace_id,))
+            pr = cur.fetchone(); prev_design = json.loads((pr and pr[0]) or "{}") or {}
+            topic = topic or prev_design.get("topic_key")
+        topic_text, words, cond = _social_topic(topic)
+        fit = _social_topic_products(cur, words or _note_words(note), cond, used)
+        if fit:           # products of the topic first; a few random others only when there aren't enough
+            picked = [{"id": r[0], "name": r[1], "category": r[2], "price": float(r[3]), "image": r[4]} for r in fit]
+            ids = {c["id"] for c in picked}
+            cands = picked + [c for c in cands if c["id"] not in ids][:max(0, 12 - len(picked))]
+        elif cond:
+            raise social.SocialError("אין כרגע מוצרים עם תמונה שמתאימים לנושא הזה. בחרו נושא אחר.")
+        cands = cands[:32 if fit else 24]
+        cur.execute("""SELECT id, created_at > NOW() - INTERVAL '30 days', is_on_sale, sale_price FROM Products WHERE id = ANY(%s);""",
+                    ([c["id"] for c in cands] or [0],))
+        flags = {r[0]: r[1:] for r in cur.fetchall()}
+        for c in cands:
+            new, sale, sale_price = flags.get(c["id"], (False, False, None))
+            c["new"], c["sale"] = bool(new), bool(sale)
+            if sale and sale_price:
+                c["price"] = float(sale_price)
         # Photos already cleaned up on white (they have a "-wide" twin) look best in the design: those first
         cands.sort(key=lambda c: not os.path.isfile(os.path.join(IMAGES_DIR, os.path.basename(c["image"]).replace(".jpg", "-wide.jpg"))))
         prev = None
@@ -10262,36 +10448,48 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
                 pd = json.loads(pr[2] or "{}") or {}
                 if pd.get("video_style") == "recipe" and style is None:
                     style, character = "recipe", character or pd.get("character")
+                if pd.get("video_style") == "reel" and media == "video":
+                    media, look = "reel", look or (pd.get("reel") or {}).get("look")
     finally:
         cur.close(); conn.close()
     if not cands:
         raise social.SocialError("אין מוצרים במלאי עם תמונה שעוד לא פורסמו לאחרונה")
     profile = st["profile"] or _social_build_profile()
     today = datetime.now(ISRAEL_TZ).date()
+    if media is None and style is None:      # by the day: a Google video on its days, on the others what the settings say
+        media = "video" if today.weekday() in st["video_days"] and social.gemini_key() else st["other_days"]
     style = style if style in ("funny", "elegant", "recipe") else st["video_style"]
     if style == "recipe" and media == "image":
         style = "funny"      # a picture post: the talking recipe is only for videos
     if style == "recipe" and not media and today.weekday() not in st["video_days"]:
         style = "funny"      # the daily draft is a picture today
-    if style == "recipe":
+    if media == "reel":
+        post = social.write_reel(profile, cands, recent_topics, today, st["allow_prices"], note, prev, _social_pick_look(look, st), topic_text)
+    elif style == "recipe":
         import random
         ok_chars = list(social.CHARACTERS) + (["dad"] if st["dad_photos"] else [])
         character = character if character in ok_chars else st["recipe_character"]
         if character not in ok_chars:
             character = "dad" if st["dad_photos"] else random.choice(list(social.CHARACTERS))
-        post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"], note, prev,
+        post = social.write_recipe(profile, cands, recent_topics, today, character, st["allow_prices"],
+                                   " · ".join(x for x in (topic_text and f"הנושא: {topic_text}", note) if x) or None, prev,
                                    catalog=_social_catalog(), fmt=_social_pick_format())
         if AI_NOTE not in post["caption"]:
             post["caption"] = post["caption"] + "\n\n" + AI_NOTE
         media = "video"
     else:
-        post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, style)
+        post = social.write_post(profile, cands, recent_topics, today, st["allow_prices"], note, prev, style, topic_text)
+    if topic:
+        post["design"]["topic_key"] = topic[:60]
     # The recipe can pick any product from the whole catalogue (not only these candidates), so look the photos up
     paths = _social_product_paths(post["product_ids"])
     if not paths:
         post["product_ids"] = [cands[0]["id"]]
         paths = _social_product_paths(post["product_ids"])
-    jpg, why = _social_still(paths, post["design"])
+    if media == "reel":      # the free picture of our own design: the Reel is what goes up
+        jpg, why = social.compose_image(paths[:3], os.path.join(STATIC_DIR_ROOT, "logo-web.jpg"), **post["design"]), None
+    else:
+        jpg, why = _social_still(paths, post["design"])
     post["design"]["ai_error"] = why
     name = f"social-{uuid.uuid4().hex}.jpg"
     with open(os.path.join(IMAGES_DIR, name), "wb") as f:
@@ -10307,6 +10505,8 @@ def social_generate(origin="manual", note=None, replace_id=None, media=None, sty
                  f"/images/{name}", (note or None), json.dumps(post["design"], ensure_ascii=False)))
     pid = cur.fetchone()[0]
     conn.commit(); cur.close(); conn.close()
+    if media == "reel":
+        _social_start_reel(pid)
     if media == "video":
         try:
             _social_set_preview(pid, post["product_ids"], post["design"])
@@ -10380,6 +10580,20 @@ def run_social_daily(now=None):
         cur.execute("SELECT 1 FROM special_days WHERE holiday_date = %s AND is_closed;", (today,))
         if cur.fetchone():
             return {"skipped": "closed_day"}
+        # First ask the owner what goes up today; make one without her only if she didn't choose in time
+        wait_until = min(st["hour"] * 60 + SOCIAL_ASK_HOURS * 60, 19 * 60 + 45)
+        if st["ask_first"] and now.hour * 60 + now.minute < wait_until:
+            cur.execute("SELECT 1 FROM settings WHERE key = 'social_last_auto' AND value = %s;", (today.isoformat(),))
+            if cur.fetchone():
+                return {"skipped": "done_today"}
+            cur.execute("""INSERT INTO settings (key, value) VALUES ('social_last_ask', %s)
+                           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                           WHERE settings.value IS DISTINCT FROM EXCLUDED.value RETURNING key;""", (today.isoformat(),))
+            first = cur.fetchone(); conn.commit()
+            if first:
+                push_to_admins("📣 מה מעלים היום?", f"בוחרים סוג פוסט ונושא. בלי בחירה, אכין טיוטה לבד ב-{wait_until // 60:02d}:{wait_until % 60:02d}",
+                               "/admin.html#social")
+            return {"asked": bool(first)}
         # Claim today's run atomically (safe with several workers)
         cur.execute("""INSERT INTO settings (key, value) VALUES ('social_last_auto', %s)
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
@@ -10396,6 +10610,8 @@ def run_social_daily(now=None):
         print(f"[SOCIAL] daily draft failed: {e}")
         push_to_admins("📣 לא הצלחתי להכין את הפוסט של היום", msg[:150], "/admin.html#social")
         return {"error": msg}
+    if post.get("video_status") == "rendering":      # a Reel: one notice, when it's ready to watch
+        return {"created": post["id"]}
     push_to_admins("📣 הפוסט של היום מחכה לאישור",
                    ("🎬 רעיון לסרטון: " + post["story"] if post.get("video_status") == "preview" and post.get("story") else post["caption"])[:120],
                    "/admin.html#social")
@@ -10421,12 +10637,17 @@ class SocialSettingsBody(BaseModel):
     video_style: Optional[str] = None
     video_tier: Optional[str] = None
     recipe_character: Optional[str] = None
+    other_days: Optional[str] = None
+    reel_look: Optional[str] = None
+    ask_first: Optional[bool] = None
 
 class SocialNoteBody(BaseModel):
     note: Optional[str] = None
     media: Optional[str] = None
     style: Optional[str] = None          # funny / elegant / recipe (talking recipe video)
     character: Optional[str] = None      # for recipe: random / man / woman / kid
+    topic: Optional[str] = None          # a key from _social_topics
+    look: Optional[str] = None           # for a product Reel: one of social.REEL_LOOKS
 
 class SocialEditBody(BaseModel):
     caption: str
@@ -10444,9 +10665,11 @@ def admin_social(sess: dict = Depends(require_admin)):
     conn.commit()
     cur.execute(_SOCIAL_SELECT + " WHERE status <> 'replaced' ORDER BY created_at DESC LIMIT 40;")
     posts = [_social_post_row(r) for r in cur.fetchall()]
-    cur.close(); conn.close()
+    topics = _social_topics(cur)
     now = datetime.now(ISRAEL_TZ)
-    return {"settings": st, "posts": posts, "meta_token": bool(social.meta_token()),
+    done_today = _setting_get(cur, "social_last_auto") == now.date().isoformat()
+    cur.close(); conn.close()
+    return {"settings": st, "posts": posts, "topics": topics, "done_today": done_today, "ask_hours": SOCIAL_ASK_HOURS, "meta_token": bool(social.meta_token()),
             "ai_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "gemini_key": bool(social.gemini_key()),
             "video_cap": _AI_VIDEO_CAP, "whatsapp": bool(_wa_configured() and whatsapp_admin_number()),
             "today_rest": social.is_rest_day(now.date()), "upcoming": social.upcoming_holidays(now.date(), 30)}
@@ -10468,6 +10691,12 @@ def admin_social_settings(body: SocialSettingsBody, sess: dict = Depends(require
         _setting_set(cur, "social_recipe_character", body.recipe_character)
     if body.video_tier in ("lite", "fast"):
         _setting_set(cur, "social_video_tier", body.video_tier)
+    if body.other_days in ("reel", "image"):
+        _setting_set(cur, "social_other_days", body.other_days)
+    if body.reel_look in ("random", *social.REEL_LOOKS):
+        _setting_set(cur, "social_reel_look", body.reel_look)
+    if body.ask_first is not None:
+        _setting_set(cur, "social_ask_first", "1" if body.ask_first else "0")
     if body.video_days is not None:
         _setting_set(cur, "social_video_days", ",".join(str(x) for x in sorted(set(body.video_days)) if 0 <= x <= 6))
     conn.commit(); cur.close(); conn.close()
@@ -10521,14 +10750,38 @@ def admin_social_profile_rebuild(sess: dict = Depends(require_admin)):
 @app.post("/api/admin/social/generate")
 def admin_social_generate(body: SocialNoteBody, sess: dict = Depends(require_admin)):
     try:
-        return social_generate("manual", (body.note or "").strip()[:500] or None,
-                               media=body.media if body.media in ("image", "video") else None,
-                               style=body.style, character=body.character)
+        post = social_generate("manual", (body.note or "").strip()[:500] or None,
+                               media=body.media if body.media in ("image", "video", "reel") else None,
+                               style=body.style, character=body.character, topic=body.topic, look=body.look)
+        conn = get_conn(); cur = conn.cursor()
+        _social_mark_today(cur); conn.commit(); cur.close(); conn.close()
+        return post
     except social.SocialError as e:
         _social_err(e)
     except Exception as e:
         import traceback; traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"שגיאה לא צפויה ביצירת הטיוטה ({type(e).__name__}: {str(e)[:120]})")
+
+@app.post("/api/admin/social/skip-today")
+def admin_social_skip_today(sess: dict = Depends(require_admin)):
+    """The picker's "nothing today": no automatic draft until tomorrow."""
+    conn = get_conn(); cur = conn.cursor()
+    _social_mark_today(cur); conn.commit(); cur.close(); conn.close()
+    return {"ok": True}
+
+class SocialReelBody(BaseModel):
+    look: Optional[str] = None
+
+@app.post("/api/admin/social/posts/{post_id}/reel")
+def admin_social_reel(post_id: int, body: SocialReelBody, sess: dict = Depends(require_admin)):
+    """Makes a draft's product Reel again: the same words and products, in another look (free)."""
+    try:
+        ok = _social_start_reel(post_id, body.look)
+    except social.SocialError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=409, detail="הסרטון עוד בהכנה, או שהפוסט כבר טופל")
+    return {"ok": True}
 
 REVIEW_TAGS = "#לקוחותמפרגנים #לקוחותמרוצים #אפייה #עוגותמעוצבות #עוגתיוםהולדת #בייקאנדפארטי #גבעתשמואל"
 
@@ -10718,7 +10971,10 @@ def admin_social_media(post_id: int, body: SocialMediaBody, sess: dict = Depends
         raise HTTPException(status_code=409, detail="אפשר לשנות רק טיוטה שעוד לא פורסמה")
     if body.media == "video" and not r[3] and r[4] not in ("rendering", "preview"):
         try:
-            _social_set_preview(post_id, list(r[1] or []), json.loads(r[2] or "{}"))
+            if (json.loads(r[2] or "{}") or {}).get("video_style") == "reel":
+                _social_start_reel(post_id)
+            else:
+                _social_set_preview(post_id, list(r[1] or []), json.loads(r[2] or "{}"))
         except social.SocialError as e:
             _social_err(e)
     conn = get_conn(); cur = conn.cursor()
@@ -10761,7 +11017,10 @@ def admin_social_video_retry(post_id: int, sess: dict = Depends(require_admin)):
     if not r or r[0] not in ("draft", "failed"):
         raise HTTPException(status_code=409, detail="אפשר לשנות רק טיוטה שעוד לא פורסמה")
     try:
-        _social_start_video(post_id, list(r[1] or []), json.loads(r[2] or "{}"))
+        if (json.loads(r[2] or "{}") or {}).get("video_style") == "reel":
+            _social_start_reel(post_id)
+        else:
+            _social_start_video(post_id, list(r[1] or []), json.loads(r[2] or "{}"))
     except social.SocialError as e:
         _social_err(e)
     conn = get_conn(); cur = conn.cursor()
@@ -13222,6 +13481,11 @@ def serve_ui_inputs():
 @app.get("/keep-place.js")
 def serve_keep_place():
     return FileResponse(os.path.join(STATIC_DIR, "keep-place.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+@app.get("/reel-looks.jpg")
+def serve_reel_looks():
+    """The three looks of the product Reels, side by side (the picker in the admin panel)."""
+    return FileResponse(os.path.join(STATIC_DIR, "reel-looks.jpg"), headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/logo-web.jpg")
 def serve_logo_web():
