@@ -6,7 +6,7 @@ their contact is shared a second time; only they themselves can join back.
 
 There are three kinds of messages:
 - A thank-you after a purchase ("תודה"), to everyone he shared who didn't ask to be removed. The owner decided it
-  needs no agreement in advance. Its text is fixed, with no offer and no link, so it can never turn into an ad.
+  needs no agreement in advance. Its text is fixed, with no offer in it. The owner chose to add the links page.
 - A holiday greeting ("חג שמח..."), in his own words, only to people who agreed to more messages.
 - A promotion, with whatever he writes, only to people who agreed to get promotions (Israeli Communications Law, section 30A).
 
@@ -21,7 +21,8 @@ Same webhook address as the product bot. Off until these are set in Railway:
   BROADCAST_PHONE_NUMBER_ID  the Phone number ID of this bot's own number
   BROADCAST_OWNERS           who may send, e.g. "0541234567,0529876543"
 Only when the number belongs to another Meta app: BROADCAST_TOKEN and BROADCAST_APP_SECRET (otherwise WHATSAPP_*).
-Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_THANKS_TEMPLATE (shop_thanks),
+Optional: BROADCAST_TEMPLATE (default shop_update), BROADCAST_THANKS_TEMPLATE (shop_thanks_links once Meta
+approved it, until then shop_thanks), BROADCAST_WABA_ID (the WhatsApp account, to follow what Meta approves),
 BROADCAST_GREETING_TEMPLATE (shop_greeting), BROADCAST_TEMPLATE_LANG (he), BROADCAST_DAILY_LIMIT (250,
 Meta's starting limit of different people a business may write to first in 24 hours).
 main.py calls setup() once, handle_value() for each webhook event of this number, and tick() every few minutes.
@@ -42,9 +43,12 @@ JOIN_TEXT = "אני רוצה לקבל עדכונים ומבצעים מ-Bake & Pa
 # Must stay identical to the template approved in WhatsApp Manager (docs/OPERATIONS.he.md); {{1}} is what he writes
 TEMPLATE_BODY = ("פרסומת מ-Bake & Party, החנות לאפייה ולמסיבות בגבעת שמואל:\n\n{{1}}\n\n"
                  "לפרטים ולהזמנות: bakeparty.co.il\nלהסרה מהרשימה אפשר להשיב כאן: הסר")
-# The same for the thank-you template, which has no variable, and a quick-reply button "הסר". No offer and no link to the shop: that would make it an ad
+# The same for the thank-you template, which has no variable, and a quick-reply button "הסר". No offer in it: that would make it an ad
 THANKS_BODY = ("שלום, כאן Bake & Party מגבעת שמואל.\nתודה שקניתם אצלנו! שמחנו לראות אתכם.\n\n"
                "לא רוצים לקבל מאיתנו הודעות? לוחצים על הכפתור הסר.")
+
+# Used by itself once Meta approves it (shop_thanks_links); until then the one above
+THANKS_LINKS_BODY = THANKS_BODY.replace("\n\nלא רוצים", "\n\nלכל שאלה, כל הקישורים שלנו כאן: www.bakeparty.co.il/links\n\nלא רוצים")
 
 GREETING_BODY = "שלום, כאן Bake & Party מגבעת שמואל.\n{{1}}\n\nלא רוצים לקבל מאיתנו הודעות? לוחצים על הכפתור הסר."
 BUTTON = "\n[ הסר ]"                      # how the template's button looks in the preview
@@ -109,7 +113,14 @@ _HINTS = {"190": "הטוקן של וואטסאפ פג או לא תקין (WHATSA
           "132001": "התבנית לא נמצאה או עוד לא אושרה במטא",
           "132000": "התבנית במטא שונה מזו שבקוד (מספר המשתנים)",
           "132012": "התבנית במטא שונה מזו שבקוד (עם תמונה או בלי)",
+          "131037": "מטא עוד לא אישרה את השם של הבוט, ולכן הוא לא יכול לשלוח",
           "132015": "מטא השהתה את התבנית", "132016": "מטא חסמה את התבנית"}
+
+WABA_ID = "1072279995265468"      # the bot's WhatsApp account in Meta
+_META = {"APPROVED": "✅ אושר", "AVAILABLE_WITHOUT_REVIEW": "✅ אפשר להשתמש בו", "PENDING": "⏳ בבדיקה", "PENDING_REVIEW": "⏳ בבדיקה",
+         "REJECTED": "❌ נדחה", "DECLINED": "❌ נדחה", "PAUSED": "⏸️ הושהה", "DISABLED": "❌ נחסם", "EXPIRED": "❌ פג תוקף", "NONE": "❌ לא הוגש לבדיקה"}
+_META_NAMES = {"name": "השם של הבוט", "shop_thanks": "הודעת התודה", "shop_thanks_links": "הודעת התודה עם הקישור", "shop_greeting": "ברכה לחג",
+               "shop_greeting_photo": "ברכה עם תמונה", "shop_update": "מבצע", "shop_update_photo": "מבצע עם תמונה"}
 
 _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time, also during a deploy
 _deps = {}
@@ -214,10 +225,19 @@ def _say(to, text, buttons=None, image=None, rows=None):
         return False
 
 
+def _thanks():
+    """(the template's name, its text) of the thank-you."""
+    name = os.environ.get("BROADCAST_THANKS_TEMPLATE", "").strip()
+    if not name:
+        with _Db() as cur:
+            cur.execute("SELECT 1 FROM settings WHERE key = 'broadcast_meta:shop_thanks_links' AND value = 'APPROVED';")
+            name = "shop_thanks_links" if cur.fetchone() else "shop_thanks"
+    return name, THANKS_LINKS_BODY if name == "shop_thanks_links" else THANKS_BODY
+
+
 def _template(to, kind, text, image=None):
-    env, default = {"thanks": ("BROADCAST_THANKS_TEMPLATE", "shop_thanks"),
-                    "greeting": ("BROADCAST_GREETING_TEMPLATE", "shop_greeting")}.get(kind, ("BROADCAST_TEMPLATE", "shop_update"))
-    t = {"name": (os.environ.get(env, "").strip() or default) + ("_photo" if image else ""),
+    env, default = ("BROADCAST_GREETING_TEMPLATE", "shop_greeting") if kind == "greeting" else ("BROADCAST_TEMPLATE", "shop_update")
+    t = {"name": _thanks()[0] if kind == "thanks" else (os.environ.get(env, "").strip() or default) + ("_photo" if image else ""),
          "language": {"code": os.environ.get("BROADCAST_TEMPLATE_LANG", "").strip() or "he"}}
     if kind != "thanks":
         t["components"] = [{"type": "body", "parameters": [{"type": "text", "text": text}]}]
@@ -372,7 +392,34 @@ def _safe_send():
 def tick():
     """Every few minutes: goes on with what waited for the daily limit or was cut off by a restart."""
     if configured() and _good_hour():
+        _safely(_check_meta)
         _safe_send()
+
+
+def _check_meta():
+    """What Meta says about the bot's name and templates. The owner is told when something changes."""
+    waba = os.environ.get("BROADCAST_WABA_ID", "").strip() or WABA_ID
+    try:
+        found = {"name": _deps["request"]("GET", f"{GRAPH}/{phone_id()}?fields=name_status", token=_token()).get("name_status") or "NONE"}
+        for t in _deps["request"]("GET", f"{GRAPH}/{waba}/message_templates?fields=name,status&limit=100", token=_token()).get("data") or []:
+            if t.get("name") in _META_NAMES:
+                found[t["name"]] = t.get("status") or ""
+        found["error"] = ""
+    except Exception as e:
+        found = {"error": " ".join(_error(e))[:200]}
+    news = []
+    with _Db() as cur:
+        for name, status in found.items():
+            cur.execute("SELECT 1 FROM settings WHERE key = %s;", (f"broadcast_meta:{name}",))
+            known = cur.fetchone()
+            cur.execute("""INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                           WHERE settings.value <> EXCLUDED.value RETURNING 1;""", (f"broadcast_meta:{name}", status))
+            if cur.fetchone() and name != "error" and (known or name == "name" or not status.startswith("PENDING")):
+                news.append(f"{_META_NAMES[name]}: {_META.get(status, status)}")
+            elif name == "error" and status and cur.rowcount:
+                _deps["log"]("whatsapp", "בוט ההודעות", "בדיקה מה מטא אישרה", False, status)
+    if news:
+        _deps["alert"]("📋 עדכון ממטא על בוט ההודעות:\n" + "\n".join(news), "עדכון ממטא על בוט ההודעות")
 
 
 # --- Contacts and consent ---
@@ -538,7 +585,7 @@ def _draft(owner, kind, text, intro="", batch=None):
     if thanks:
         who += " שעוד לא קיבלו תודה על הקנייה" if n > 1 else " שעוד לא קיבל תודה על הקנייה"
     days = f", ב-{-(-n // _daily_limit())} ימים" if n > _daily_limit() else ""
-    body = {"thanks": THANKS_BODY, "greeting": GREETING_BODY}.get(kind, TEMPLATE_BODY).replace("{{1}}", text)
+    body = (_thanks()[1] if kind == "thanks" else GREETING_BODY if kind == "greeting" else TEMPLATE_BODY).replace("{{1}}", text)
     buttons = [(f"send:{cid}", "✅ לשלוח"), (f"cancel:{cid}", "❌ לבטל")]
     if batch:
         buttons.append((f"agree:{batch}", "הסכימו לעוד הודעות"))
