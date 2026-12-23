@@ -10,6 +10,9 @@ There are three kinds of messages:
 - A holiday greeting ("חג שמח..."), in his own words, only to people who agreed to more messages.
 - A promotion, with whatever he writes, only to people who agreed to get promotions (Israeli Communications Law, section 30A).
 
+A greeting or a promotion can have one photo. Meta approves a separate template for that, with the same text and an image
+header: the same name with "_photo" at the end (shop_greeting_photo, shop_update_photo).
+
 A customer who writes to the bot gets one automatic answer a day, and the manager gets what they wrote. The bot never
 writes first by itself.
 
@@ -50,6 +53,7 @@ HELP = ("היי! אני שולח הודעות ללקוחות שלך 📣\n\n"
         "🙏 *תודה על קנייה:* משתפים איתי את איש הקשר של הלקוח (📎 ← איש קשר, אפשר כמה ביחד), או כותבים רק את המספר, ואני מכין הודעת תודה.\n"
         "🕎 *ברכה לחג:* כותבים אותה במילים שלכם, למשל: חג שמח לכל הלקוחות שלנו!\n"
         "🎉 *מבצע או עדכון:* כותבים לי מה לשלוח.\n"
+        "📷 *עם תמונה:* שולחים לי תמונה, ובכיתוב שלה מה לכתוב בברכה או במבצע.\n"
         "ברכות ומבצעים יוצאים רק למי שהסכים לקבל עוד הודעות.\n\n"
         "תמיד אני מראה קודם איך זה ייראה, ורק אחרי לחיצה על \"לשלוח\" זה יוצא.\n\n"
         "עוד מילים שאני מבין:\n"
@@ -90,6 +94,7 @@ SCHEMA = """
     );
     ALTER TABLE broadcast_contacts ADD COLUMN IF NOT EXISTS thanks_due BOOLEAN NOT NULL DEFAULT FALSE;  -- shared since their last thank-you
     ALTER TABLE broadcast_campaigns ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'promo';        -- promo / greeting / thanks
+    ALTER TABLE broadcast_campaigns ADD COLUMN IF NOT EXISTS image TEXT;                                -- WhatsApp's id of the photo, kept there for 30 days
     CREATE INDEX IF NOT EXISTS broadcast_recipients_wamid ON broadcast_recipients (wamid);
 """
 
@@ -102,16 +107,17 @@ _HINTS = {"190": "הטוקן של וואטסאפ פג או לא תקין (WHATSA
           "131042": "חסר אמצעי תשלום בחשבון הוואטסאפ במטא",
           "132001": "התבנית לא נמצאה או עוד לא אושרה במטא",
           "132000": "התבנית במטא שונה מזו שבקוד (מספר המשתנים)",
+          "132012": "התבנית במטא שונה מזו שבקוד (עם תמונה או בלי)",
           "132015": "מטא השהתה את התבנית", "132016": "מטא חסמה את התבנית"}
 
 _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time, also during a deploy
 _deps = {}
 
 
-def setup(get_conn, request, number, log, alert, site, shop):
-    """get_conn: a new database connection. request(method, url, body, token=): a Graph API call. number: phone -> digits.
+def setup(get_conn, request, upload, number, log, alert, site, shop):
+    """get_conn: a new database connection. request(method, url, body, token=): a Graph API call. upload(name, bytes, phone_id=, token=): a file to WhatsApp, returns its id. number: phone -> digits.
     log: the notification log. alert(text, subject): tells the shop's manager when sending is stuck. site: https://... shop(): address, phone, today, hours."""
-    _deps.update(get_conn=get_conn, request=request, number=number, log=log, alert=alert, site=site, shop=shop)
+    _deps.update(get_conn=get_conn, request=request, upload=upload, number=number, log=log, alert=alert, site=site, shop=shop)
     with _Db() as cur:
         cur.execute(SCHEMA)
 
@@ -184,13 +190,15 @@ def _post(body):
     return _deps["request"]("POST", f"{GRAPH}/{phone_id()}/messages", body, token=_token())
 
 
-def _say(to, text, buttons=None):
-    """A free-text message: only inside the 24 hours after that person wrote. buttons: [(id, title)]."""
+def _say(to, text, buttons=None, image=None):
+    """A free-text message: only inside the 24 hours after that person wrote. buttons: [(id, title)]. image: shown above the buttons."""
     body = {"to": to, "type": "text", "text": {"body": text[:4000]}}
     if buttons:
         body = {"to": to, "type": "interactive", "interactive": {
             "type": "button", "body": {"text": text[:1024]},
             "action": {"buttons": [{"type": "reply", "reply": {"id": i, "title": t}} for i, t in buttons]}}}
+        if image:
+            body["interactive"]["header"] = {"type": "image", "image": {"id": image}}
     try:
         _post(body)
         return True
@@ -199,13 +207,15 @@ def _say(to, text, buttons=None):
         return False
 
 
-def _template(to, kind, text):
+def _template(to, kind, text, image=None):
     env, default = {"thanks": ("BROADCAST_THANKS_TEMPLATE", "shop_thanks"),
                     "greeting": ("BROADCAST_GREETING_TEMPLATE", "shop_greeting")}.get(kind, ("BROADCAST_TEMPLATE", "shop_update"))
-    t = {"name": os.environ.get(env, "").strip() or default,
+    t = {"name": (os.environ.get(env, "").strip() or default) + ("_photo" if image else ""),
          "language": {"code": os.environ.get("BROADCAST_TEMPLATE_LANG", "").strip() or "he"}}
     if kind != "thanks":
         t["components"] = [{"type": "body", "parameters": [{"type": "text", "text": text}]}]
+        if image:
+            t["components"].insert(0, {"type": "header", "parameters": [{"type": "image", "image": {"id": image}}]})
     return {"to": to, "type": "template", "template": t}
 
 
@@ -239,7 +249,7 @@ def send_pending(wait=0.1):
             c.execute("UPDATE broadcast_recipients SET status = 'unknown', error = 'נקטע באמצע' WHERE status = 'sending';")
         while True:
             with _Db() as c:
-                c.execute("SELECT id, kind, text, created_by FROM broadcast_campaigns WHERE status = 'sending' ORDER BY id LIMIT 1;")
+                c.execute("SELECT id, kind, text, image, created_by FROM broadcast_campaigns WHERE status = 'sending' ORDER BY id LIMIT 1;")
                 camp = c.fetchone()
             if not camp or not _send_campaign(*camp, wait=wait):
                 return
@@ -247,7 +257,7 @@ def send_pending(wait=0.1):
         lock.close()                                      # closing the connection releases the lock
 
 
-def _send_campaign(cid, kind, text, owner, wait):
+def _send_campaign(cid, kind, text, image, owner, wait):
     """True when this campaign ended and the next one may start; False to leave the rest for later."""
     failures = 0
     while True:
@@ -270,7 +280,7 @@ def _send_campaign(cid, kind, text, owner, wait):
             phone = r[0]
             cur.execute("UPDATE broadcast_recipients SET status = 'sending', sent_at = NOW() WHERE campaign_id = %s AND phone = %s;", (cid, phone))
         try:
-            wamid = ((_post(_template(phone, kind, text)).get("messages") or [{}])[0]).get("id")
+            wamid = ((_post(_template(phone, kind, text, image)).get("messages") or [{}])[0]).get("id")
             _mark(cid, phone, "sent", wamid=wamid)
             failures = 0
         except Exception as e:
@@ -440,12 +450,39 @@ def _one_line(text):
     return out
 
 
+_photos = {}                      # owner -> (WhatsApp's id of the photo he just sent, when): it goes with the next message he writes
+
+
+def _take_photo(owner):
+    image, at = _photos.pop(owner, (None, 0))
+    return image if time.time() - at < 1800 else None
+
+
+def _owner_photo(owner, media, msg_id):
+    try:
+        info = _deps["request"]("GET", f"{GRAPH}/{media['id']}", token=_token())
+        data = _deps["request"]("GET", info["url"], raw=True, token=_token())
+        # Uploaded again: the id of a photo someone sent us expires after a week
+        ext = "png" if "png" in (info.get("mime_type") or "") else "jpg"
+        image = _deps["upload"](f"photo.{ext}", data, phone_id=phone_id(), token=_token())
+    except Exception as e:
+        _deps["log"]("whatsapp", "בוט ההודעות", "קבלת תמונה", False, " ".join(_error(e)))
+        return _say(owner, "לא הצלחתי לקבל את התמונה. לשלוח אותה שוב?")
+    _photos[owner] = (image, time.time())
+    if (media.get("caption") or "").strip():
+        return _owner_text(owner, media["caption"], msg_id)
+    _say(owner, "📷 קיבלתי את התמונה. מה לכתוב איתה? (תמונה אחת בכל הודעה)")
+
+
 def _draft(owner, kind, text, intro="", batch=None):
     """intro: shown above the preview. batch: contacts he just shared, who can also be marked as agreeing to promotions."""
     thanks = kind == "thanks"
     text = _one_line(text)
     if len(text) > MAX_TEXT:
         return _say(owner, f"ההודעה ארוכה מדי ({len(text)} תווים). אפשר עד {MAX_TEXT}. לקצר ולשלוח לי שוב?")
+    image = _take_photo(owner)
+    if thanks and image:
+        image, intro = None, (intro + "\n" if intro else "") + "הודעת התודה קבועה ויוצאת בלי תמונה."
     with _Db() as cur:
         _, pending, _ = _audience(cur)
         # A thank-you goes to whoever was shared since their last one, not to the whole list each time
@@ -453,7 +490,7 @@ def _draft(owner, kind, text, intro="", batch=None):
         phones = [r[0] for r in cur.fetchall()]
         if phones:
             cur.execute("UPDATE broadcast_campaigns SET status = 'cancelled' WHERE status = 'draft' AND created_by = %s;", (owner,))
-            cur.execute("INSERT INTO broadcast_campaigns (kind, text, created_by) VALUES (%s, %s, %s) RETURNING id;", (kind, text, owner))
+            cur.execute("INSERT INTO broadcast_campaigns (kind, text, image, created_by) VALUES (%s, %s, %s, %s) RETURNING id;", (kind, text, image, owner))
             cid = cur.fetchone()[0]
             # The list is fixed now, so what he approves is what goes out
             cur.executemany("INSERT INTO broadcast_recipients (campaign_id, phone) VALUES (%s, %s);", [(cid, p) for p in phones])
@@ -471,7 +508,7 @@ def _draft(owner, kind, text, intro="", batch=None):
     buttons = [(f"send:{cid}", "✅ לשלוח"), (f"cancel:{cid}", "❌ לבטל")]
     if batch:
         buttons.append((f"agree:{batch}", "הסכימו לעוד הודעות"))
-    _say(owner, (intro + "\n\n" if intro else "") + f"כך זה ייראה:\n\n{body}{'' if kind == 'promo' else BUTTON}\n\n———\nיישלח {who}{days}. עלות: {'עד ' if thanks else ''}בערך ${max(n * PRICE_USD, 0.01):.2f}. לשלוח?", buttons)
+    _say(owner, (intro + "\n\n" if intro else "") + f"כך זה ייראה:\n\n{body}{'' if kind == 'promo' else BUTTON}\n\n———\nיישלח {who}{days}. עלות: {'עד ' if thanks else ''}בערך ${max(n * PRICE_USD, 0.01):.2f}. לשלוח?", buttons, image)
 
 
 def _approve(owner, cid):
@@ -537,6 +574,8 @@ def _owner_text(owner, text, msg_id):
         return _say(owner, _join_help())
     if word in ("שלח", "לשלוח", "תשלח", "כן", "מאשר", "אישור", "בטל", "לבטל", "לא"):
         c = _last(owner, ["draft"])
+        if word in ("בטל", "לבטל", "לא") and _take_photo(owner) and not c:
+            return _say(owner, "ביטלתי. לא נשלח כלום.")
         if not c:
             return _say(owner, "אין הודעה שמחכה לאישור. כותבים לי מה לשלוח, ואני מראה איך זה ייראה.")
         return _cancel(owner, c[0]) if word in ("בטל", "לבטל", "לא") else _approve(owner, c[0])
@@ -708,8 +747,10 @@ def _handle_message(m, name=None):
         return _owner_button(phone, ((m.get("interactive") or {}).get("button_reply") or {}).get("id"))
     if kind == "text":
         return _owner_text(phone, text, m.get("id"))
+    if kind == "image":
+        return _owner_photo(phone, m.get("image") or {}, m.get("id"))
     if kind not in ("reaction", "system"):
-        _say(phone, "אני שולח ללקוחות רק הודעות כתובות, בלי תמונות או הקלטות. לכתוב לי את ההודעה?")
+        _say(phone, "אני שולח ללקוחות רק טקסט ותמונות, בלי סרטונים, קבצים או הקלטות. לכתוב לי את ההודעה?")
 
 
 _RANK = {"sent": 1, "delivered": 2, "read": 3}
