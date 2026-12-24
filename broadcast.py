@@ -117,10 +117,9 @@ _HINTS = {"190": "הטוקן של וואטסאפ פג או לא תקין (WHATSA
           "132015": "מטא השהתה את התבנית", "132016": "מטא חסמה את התבנית"}
 
 WABA_ID = "1072279995265468"      # the bot's WhatsApp account in Meta
-_META = {"APPROVED": "✅ אושר", "AVAILABLE_WITHOUT_REVIEW": "✅ אפשר להשתמש בו", "PENDING": "⏳ בבדיקה", "PENDING_REVIEW": "⏳ בבדיקה",
-         "REJECTED": "❌ נדחה", "DECLINED": "❌ נדחה", "PAUSED": "⏸️ הושהה", "DISABLED": "❌ נחסם", "EXPIRED": "❌ פג תוקף", "NONE": "❌ לא הוגש לבדיקה",
-         "BLOCKED": "⏳ מטא עוד חוסמת", "OPEN": "✅ מטא הסירה את החסימה. לבדיקה: לכתוב לו \"רשימה\""}
-_META_NAMES = {"name": "השם של הבוט", "new_name": "השם החדש של הבוט", "send": "שליחת הודעות", "shop_thanks": "הודעת התודה", "shop_thanks_links": "הודעת התודה עם הקישור", "shop_greeting": "ברכה לחג",
+_META = {"APPROVED": "✅ אושר", "AVAILABLE_WITHOUT_REVIEW": "⏳ עוד לא אושר סופית", "PENDING": "⏳ בבדיקה", "PENDING_REVIEW": "⏳ בבדיקה",
+         "REJECTED": "❌ נדחה", "DECLINED": "❌ נדחה", "PAUSED": "⏸️ הושהה", "DISABLED": "❌ נחסם", "EXPIRED": "❌ פג תוקף", "NONE": "❌ לא הוגש לבדיקה"}
+_META_NAMES = {"name": "השם של הבוט", "new_name": "השם החדש של הבוט", "shop_thanks": "הודעת התודה", "shop_thanks_links": "הודעת התודה עם הקישור", "shop_greeting": "ברכה לחג",
                "shop_greeting_photo": "ברכה עם תמונה", "shop_update": "מבצע", "shop_update_photo": "מבצע עם תמונה"}
 
 _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time, also during a deploy
@@ -222,8 +221,31 @@ def _say(to, text, buttons=None, image=None, rows=None):
         _post(body)
         return True
     except Exception as e:
-        _deps["log"]("whatsapp", _mask(to), "בוט ההודעות: " + text[:40], False, " ".join(_error(e)))
+        code, why = _error(e)
+        _deps["log"]("whatsapp", _mask(to), "בוט ההודעות: " + text[:40], False, f"{code} {why}")
+        if code == "131037":
+            with _Db() as cur:
+                cur.execute("INSERT INTO settings (key, value) VALUES ('broadcast_blocked', '1') ON CONFLICT (key) DO NOTHING;")
         return False
+
+
+def _check_blocked():
+    """While Meta blocks the bot until its name is approved: tries to write to the owners. Meta's own status fields don't say
+    reliably that sending works, so the first message that goes through is the news. Quiet while it fails."""
+    with _Db() as cur:
+        cur.execute("SELECT 1 FROM settings WHERE key = 'broadcast_blocked';")
+        if not cur.fetchone():
+            return
+    sent = False
+    for o in _owners_here():
+        try:
+            _post({"to": o, "type": "text", "text": {"body": "✅ מטא הסירה את החסימה, ואני שוב יכול לשלוח ולענות."}})
+            sent = True
+        except Exception:
+            pass
+    if sent:
+        with _Db() as cur:
+            cur.execute("DELETE FROM settings WHERE key = 'broadcast_blocked';")
 
 
 def _thanks():
@@ -394,6 +416,7 @@ def tick():
     """Every few minutes: goes on with what waited for the daily limit or was cut off by a restart."""
     if configured() and _good_hour():
         _safely(_check_meta)
+        _safely(_check_blocked)
         _safe_send()
 
 
@@ -401,13 +424,10 @@ def _check_meta():
     """What Meta says about the bot's name and templates. The owner is told when something changes."""
     waba = os.environ.get("BROADCAST_WABA_ID", "").strip() or WABA_ID
     try:
-        me = _deps["request"]("GET", f"{GRAPH}/{phone_id()}?fields=name_status,new_name_status,health_status", token=_token())
+        me = _deps["request"]("GET", f"{GRAPH}/{phone_id()}?fields=name_status,new_name_status", token=_token())
         found = {"name": me.get("name_status") or "NONE"}
         if me.get("new_name_status"):                     # only while a change of name is waiting or was just decided
             found["new_name"] = me["new_name_status"]
-        if me.get("health_status"):                       # an unapproved name may show only as a note on a "LIMITED" number
-            health = json.dumps(me["health_status"]).lower()
-            found["send"] = "BLOCKED" if '"blocked"' in health or "display name" in health else "OPEN"
         for t in _deps["request"]("GET", f"{GRAPH}/{waba}/message_templates?fields=name,status&limit=100", token=_token()).get("data") or []:
             if t.get("name") in _META_NAMES:
                 found[t["name"]] = t.get("status") or ""
@@ -421,7 +441,8 @@ def _check_meta():
             known = cur.fetchone()
             cur.execute("""INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
                            WHERE settings.value <> EXCLUDED.value RETURNING 1;""", (f"broadcast_meta:{name}", status))
-            if cur.fetchone() and name != "error" and (known or name == "name" or not status.startswith(("PENDING", "BLOCKED"))):
+            if cur.fetchone() and name != "error" and status != "AVAILABLE_WITHOUT_REVIEW" and (
+                    known or name == "name" or not status.startswith("PENDING")):
                 news.append(f"{_META_NAMES[name]}: {_META.get(status, status)}")
             elif name == "error" and status and cur.rowcount:
                 _deps["log"]("whatsapp", "בוט ההודעות", "בדיקה מה מטא אישרה", False, status)
@@ -760,12 +781,17 @@ def _pass_on(phone, name, text):
                      "לקוח רוצה לדבר איתכם")
 
 
-def _tell_owners(text, subject):
-    """From this bot, to each owner who wrote to it in the last day. main.py finds another way to reach the others."""
+def _owners_here():
+    """The owners who wrote to this bot in the last day, so it may write to them freely."""
     with _Db() as cur:
         cur.execute("SELECT key FROM settings WHERE key LIKE 'broadcast_last_in:%%' AND value::numeric > %s;", (time.time() - WINDOW,))
         here = {k.split(":")[1] for k, in cur.fetchall()}
-    reached = [o for o in owners() if o in here and _say(o, text)]
+    return [o for o in owners() if o in here]
+
+
+def _tell_owners(text, subject):
+    """From this bot, to each owner who wrote to it in the last day. main.py finds another way to reach the others."""
+    reached = [o for o in _owners_here() if _say(o, text)]
     _deps["tell"]([o for o in owners() if o not in reached], reached, text, subject)
 
 
