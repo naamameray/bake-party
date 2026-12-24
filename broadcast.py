@@ -118,8 +118,9 @@ _HINTS = {"190": "הטוקן של וואטסאפ פג או לא תקין (WHATSA
 
 WABA_ID = "1072279995265468"      # the bot's WhatsApp account in Meta
 _META = {"APPROVED": "✅ אושר", "AVAILABLE_WITHOUT_REVIEW": "✅ אפשר להשתמש בו", "PENDING": "⏳ בבדיקה", "PENDING_REVIEW": "⏳ בבדיקה",
-         "REJECTED": "❌ נדחה", "DECLINED": "❌ נדחה", "PAUSED": "⏸️ הושהה", "DISABLED": "❌ נחסם", "EXPIRED": "❌ פג תוקף", "NONE": "❌ לא הוגש לבדיקה"}
-_META_NAMES = {"name": "השם של הבוט", "shop_thanks": "הודעת התודה", "shop_thanks_links": "הודעת התודה עם הקישור", "shop_greeting": "ברכה לחג",
+         "REJECTED": "❌ נדחה", "DECLINED": "❌ נדחה", "PAUSED": "⏸️ הושהה", "DISABLED": "❌ נחסם", "EXPIRED": "❌ פג תוקף", "NONE": "❌ לא הוגש לבדיקה",
+         "BLOCKED": "⏳ מטא עוד חוסמת", "OPEN": "✅ מטא הסירה את החסימה. לבדיקה: לכתוב לו \"רשימה\""}
+_META_NAMES = {"name": "השם של הבוט", "new_name": "השם החדש של הבוט", "send": "שליחת הודעות", "shop_thanks": "הודעת התודה", "shop_thanks_links": "הודעת התודה עם הקישור", "shop_greeting": "ברכה לחג",
                "shop_greeting_photo": "ברכה עם תמונה", "shop_update": "מבצע", "shop_update_photo": "מבצע עם תמונה"}
 
 _LOCK_KEY = 7203155               # Postgres advisory lock: one sender at a time, also during a deploy
@@ -400,7 +401,13 @@ def _check_meta():
     """What Meta says about the bot's name and templates. The owner is told when something changes."""
     waba = os.environ.get("BROADCAST_WABA_ID", "").strip() or WABA_ID
     try:
-        found = {"name": _deps["request"]("GET", f"{GRAPH}/{phone_id()}?fields=name_status", token=_token()).get("name_status") or "NONE"}
+        me = _deps["request"]("GET", f"{GRAPH}/{phone_id()}?fields=name_status,new_name_status,health_status", token=_token())
+        found = {"name": me.get("name_status") or "NONE"}
+        if me.get("new_name_status"):                     # only while a change of name is waiting or was just decided
+            found["new_name"] = me["new_name_status"]
+        if me.get("health_status"):                       # an unapproved name may show only as a note on a "LIMITED" number
+            health = json.dumps(me["health_status"]).lower()
+            found["send"] = "BLOCKED" if '"blocked"' in health or "display name" in health else "OPEN"
         for t in _deps["request"]("GET", f"{GRAPH}/{waba}/message_templates?fields=name,status&limit=100", token=_token()).get("data") or []:
             if t.get("name") in _META_NAMES:
                 found[t["name"]] = t.get("status") or ""
@@ -414,7 +421,7 @@ def _check_meta():
             known = cur.fetchone()
             cur.execute("""INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
                            WHERE settings.value <> EXCLUDED.value RETURNING 1;""", (f"broadcast_meta:{name}", status))
-            if cur.fetchone() and name != "error" and (known or name == "name" or not status.startswith("PENDING")):
+            if cur.fetchone() and name != "error" and (known or name == "name" or not status.startswith(("PENDING", "BLOCKED"))):
                 news.append(f"{_META_NAMES[name]}: {_META.get(status, status)}")
             elif name == "error" and status and cur.rowcount:
                 _deps["log"]("whatsapp", "בוט ההודעות", "בדיקה מה מטא אישרה", False, status)
