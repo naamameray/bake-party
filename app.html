@@ -292,7 +292,7 @@ function render() {
   const cnt = { all: inCat.length, in: inCat.filter(p => p.active && p.in_stock).length,
                 out: inCat.filter(p => p.active && !p.in_stock).length, inactive: inCat.filter(p => !p.active).length,
                 pending: inCat.filter(p => p.pending_by).length, nobarcode: inCat.filter(p => !p.barcode).length,
-                review: inCat.filter(toReview).length, recent: inCat.filter(isRecent).length };
+                review: inCat.filter(toReview).length, recent: inCat.filter(p => isRecent(p) && !p.reviewed).length };
   $('chip-pending').hidden = !products.some(p => p.pending_by);
   $('chip-review').hidden = !products.some(p => p.uploaded_by || p.suggested_image);
   $('chip-recent').hidden = !products.some(isRecent);
@@ -300,7 +300,7 @@ function render() {
   const list = inCat.filter(p => stSel === 'all' || (stSel === 'in' && p.active && p.in_stock) || (stSel === 'out' && p.active && !p.in_stock) || (stSel === 'inactive' && !p.active) || (stSel === 'pending' && p.pending_by) || (stSel === 'nobarcode' && !p.barcode) || (stSel === 'review' && toReview(p)) || (stSel === 'recent' && isRecent(p)));
   // The weekly check: newest uploads first, not grouped by category
   if (stSel === 'review') list.sort((a, b) => (b.uploaded_at || '').localeCompare(a.uploaded_at || ''));
-  if (stSel === 'recent') list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
+  if (stSel === 'recent') list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id).sort((a, b) => !!a.reviewed - !!b.reviewed);   // the ones already checked go to the end
   visible = list; updateSelBar();
   const wrap = $('list'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="empty">אין מוצרים להצגה.</div>'; return; }
@@ -327,12 +327,13 @@ function more() {
 // Everything added in the last 14 days, by anyone (also the owner herself), newest first: to go over it all
 const RECENT_DAYS = 14;
 function isRecent(p) { return !!p.created_at && Date.now() - Date.parse(p.created_at) < RECENT_DAYS * 864e5; }
-function recentGroup(p) { return new Date(p.created_at).toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'numeric' }); }
+function recentGroup(p) { return (p.reviewed ? '✓ כבר נבדקו · ' : '') + new Date(p.created_at).toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'numeric' }); }
 function toReview(p) { return !!(p.uploaded_by && !p.reviewed) || !!p.suggested_image; }
 function upDate(p) { return p.uploaded_at ? new Date(p.uploaded_at).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) : ''; }
 function reviewGroup(p) { return p.uploaded_by ? `${p.uploaded_by} · ${upDate(p)}` : '🖼 תמונות יצרן מוצעות'; }
 function uploadedHtml(p) {
-  return p.uploaded_by ? `<span class="badge-st up${p.reviewed ? ' done' : ''}">${p.reviewed ? '✓ נבדק · ' : ''}העלה/תה ${esc(p.uploaded_by)} · ${upDate(p)}</span>` : '';
+  return p.uploaded_by ? `<span class="badge-st up${p.reviewed ? ' done' : ''}">${p.reviewed ? '✓ נבדק · ' : ''}העלה/תה ${esc(p.uploaded_by)} · ${upDate(p)}</span>`
+    : p.reviewed ? '<span class="badge-st up done">✓ נבדק</span>' : '';
 }
 async function setReviewed(p, on) {
   try {
@@ -391,7 +392,7 @@ function actions(p) {
     <div class="pcard-meta">₪${p.price.toFixed(2)} · מק״ט ${sku(p.id)}${p.category ? ' · ' + esc(p.category) : ''}</div>
     ${p.pending_by ? (me.role === 'admin' ? '<button type="button" class="primary" data-a="active">✅ לאשר ולפרסם באתר</button><a class="pcard-edit" href="/#p=' + p.id + '" style="display:block;text-align:center;margin:6px 0;">✏️ לבדוק ולערוך (גם התמונה) לפני האישור</a>' : '<p style="margin:6px 0;color:#5B3CC4;">המוצר מחכה לאישור של המנהלת.</p>')
       : p.active ? '<button type="button" data-a="inactive">🚫 הפכו ללא פעיל</button>' : '<button type="button" class="primary" data-a="active">✅ הפכו לפעיל</button>'}
-    ${me.role === 'admin' && p.uploaded_by && !p.pending_by ? `${p.reviewed ? '<button type="button" data-a="unreview">↩️ להחזיר לרשימת הבדיקה</button>'
+    ${me.role === 'admin' && (p.uploaded_by || isRecent(p)) && !p.pending_by ? `${p.reviewed ? '<button type="button" data-a="unreview">↩️ לבטל את הסימון "נבדק"</button>'
         : '<button type="button" class="primary" data-a="review">✓ בדקתי, הכול תקין</button>'}
       <a class="pcard-edit" href="/#p=${p.id}" style="display:block;text-align:center;margin:6px 0;">✏️ לתקן שם, תמונה, מחיר או קטגוריה</a>` : ''}
     ${me.role === 'admin' && p.suggested_image ? `<div class="sugg-img" style="border:1.5px dashed #C9B6F2;border-radius:14px;padding:10px;margin:8px 0;text-align:center;">
