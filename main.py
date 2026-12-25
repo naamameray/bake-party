@@ -4755,8 +4755,9 @@ def staff_products(sess: dict = Depends(require_staff)):
             "colors": _colors(r[9]), "colors_out": _colors_out(r[10], r[9]),
             **({"suggested_image": r[12], "suggested_image_source": r[13]} if r[12] and sess.get("role") == "admin" else {}),
             **({"created_at": r[14].isoformat()} if r[14] else {}),
-            **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat(), "reviewed": bool(r[11])}
-               if r[0] in uploads else {})} for r in rows]
+            **({"uploaded_by": uploads[r[0]][0], "uploaded_at": uploads[r[0]][1].isoformat()}
+               if r[0] in uploads else {}),
+            **({"reviewed": bool(r[11])} if sess.get("role") == "admin" else {})} for r in rows]
     rank = {c: i for i, c in enumerate(mains)}
     sub_rank = lambda c: (0 if not cats.get(c, {}).get("parent") else 1, cats.get(c, {}).get("sort", 0), c)
     pos = {r[0]: i for i, r in enumerate(rows)}       # rows are already in the store's manual order
